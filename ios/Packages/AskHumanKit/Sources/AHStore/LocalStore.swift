@@ -51,6 +51,8 @@ public final class LocalStore: @unchecked Sendable {
     public static let historyMaxAge: TimeInterval = 90 * 24 * 3600
     /// How many sessions' title histories are kept (the most recently told ones).
     public static let titleTimelineLimit = 300
+    /// Maximum cached todo projects kept for offline AppIntents picker resolution.
+    public static let cachedTodoProjectLimit = 200
 
     public let root: URL
     private let requests: JSONDirectory<CachedRequest>
@@ -62,6 +64,8 @@ public final class LocalStore: @unchecked Sendable {
     private let trafficFile: JSONFile<TrafficStats>
     private let trafficLedgerFile: JSONFile<TrafficLedger>
     private let phoneTrafficFile: JSONFile<[String: TrafficStats]>
+    private let todoProjectsCacheFile: JSONFile<[CachedTodoProject]>
+    private let focusFilterFile: JSONFile<FocusFilterState>
     private let lock = NSLock()
     private let ioQueue = DispatchQueue(label: "com.askhuman.localstore.io", qos: .utility)
     private var draftCache: [String: Draft] = [:]
@@ -71,6 +75,8 @@ public final class LocalStore: @unchecked Sendable {
     private var cachedHistory: [HistoryEntry]?
     private var cachedTitleTimelines: [SavedTitleTimeline]?
     private var cachedTrafficLedger: TrafficLedger?
+    private var cachedTodoProjectsList: [CachedTodoProject]?
+    private var cachedFocusFilterState: FocusFilterState??
 
     public init(root: URL) {
         self.root = root
@@ -83,6 +89,8 @@ public final class LocalStore: @unchecked Sendable {
         trafficFile = JSONFile(url: root.appendingPathComponent("traffic.json"))
         trafficLedgerFile = JSONFile(url: root.appendingPathComponent("traffic-ledger.json"))
         phoneTrafficFile = JSONFile(url: root.appendingPathComponent("phone-traffic.json"))
+        todoProjectsCacheFile = JSONFile(url: root.appendingPathComponent("todo-projects-cache.json"))
+        focusFilterFile = JSONFile(url: root.appendingPathComponent("focus-filter.json"))
     }
 
     // MARK: request cache
@@ -264,6 +272,8 @@ public final class LocalStore: @unchecked Sendable {
         saveHistory(kept)
         lock.unlock()
         removeTitleTimelines { $0.macId == macId }
+        forgetCachedTodoProjects(macId: macId)
+        forgetFocusFilterDevice(macId: macId)
     }
 
     // MARK: history
@@ -439,6 +449,123 @@ public final class LocalStore: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         cachedTrafficLedger = ledger
         return trafficLedgerFile.save(ledger)
+    }
+
+    // MARK: cached todo projects (AppIntents offline picker)
+
+    public func cachedTodoProjects() -> [CachedTodoProject] {
+        lock.lock(); defer { lock.unlock() }
+        if let cachedTodoProjectsList { return cachedTodoProjectsList }
+        let loaded = todoProjectsCacheFile.load() ?? []
+        cachedTodoProjectsList = loaded
+        return loaded
+    }
+
+    @discardableResult
+    public func saveCachedTodoProjects(_ projects: [CachedTodoProject]) -> Bool {
+        let sorted = Self.sortCachedTodoProjects(projects)
+        lock.lock()
+        cachedTodoProjectsList = sorted
+        lock.unlock()
+        if sorted.isEmpty {
+            todoProjectsCacheFile.remove()
+            return true
+        }
+        return todoProjectsCacheFile.save(sorted)
+    }
+
+    /// Merges a fresh `todo.projects` reply into the lightweight offline cache.
+    public func mergeTodoProjects(
+        _ reply: TodoProjects, macId: String, macName: String, now: Date = Date()
+    ) {
+        let isICloud = reply.mode == "icloud"
+        lock.lock()
+        var current = cachedTodoProjectsList ?? todoProjectsCacheFile.load() ?? []
+        // Remove previous non-iCloud entries for this Mac so renamed/deleted local projects disappear.
+        current.removeAll { !$0.viaICloud && $0.macId == macId }
+        var byId = Dictionary(current.map { ($0.id, $0) }, uniquingKeysWith: { _, newer in newer })
+        for row in reply.projects {
+            if !isICloud && row.scope == "cloudOnly" { continue }
+            let isOnlyLocal = row.scope == "localOnly" || row.scope == "local"
+            let repo = (isICloud && !isOnlyLocal) ? row.repo?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+            let normalizedRepo = (repo?.isEmpty == false) ? repo : nil
+            let entry = CachedTodoProject(
+                macId: macId, macName: macName, projectId: row.id, name: row.name,
+                hint: row.hint, icloudRepo: normalizedRepo, pending: row.pending, updatedAt: now
+            )
+            byId[entry.id] = entry
+        }
+        let sorted = Self.sortCachedTodoProjects(Array(byId.values))
+        let changed = sorted != cachedTodoProjectsList
+        cachedTodoProjectsList = sorted
+        lock.unlock()
+        if changed {
+            if sorted.isEmpty { todoProjectsCacheFile.remove() } else { todoProjectsCacheFile.save(sorted) }
+        }
+    }
+
+    private func forgetCachedTodoProjects(macId: String) {
+        lock.lock()
+        let current = cachedTodoProjectsList ?? todoProjectsCacheFile.load() ?? []
+        let kept = current.filter { $0.viaICloud || $0.macId != macId }
+        guard kept.count != current.count else {
+            lock.unlock()
+            return
+        }
+        cachedTodoProjectsList = kept
+        lock.unlock()
+        if kept.isEmpty { todoProjectsCacheFile.remove() } else { todoProjectsCacheFile.save(kept) }
+    }
+
+    private static func sortCachedTodoProjects(_ projects: [CachedTodoProject]) -> [CachedTodoProject] {
+        Array(
+            projects.sorted { lhs, rhs in
+                if (lhs.pending > 0) != (rhs.pending > 0) { return lhs.pending > 0 }
+                if lhs.pending != rhs.pending { return lhs.pending > rhs.pending }
+                let nameCmp = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+                if nameCmp != .orderedSame { return nameCmp == .orderedAscending }
+                return lhs.id < rhs.id
+            }.prefix(cachedTodoProjectLimit)
+        )
+    }
+
+    // MARK: Focus Filter state (AfterFirstUnlock)
+
+    public func focusFilterState() -> FocusFilterState? {
+        lock.lock(); defer { lock.unlock() }
+        if let cached = cachedFocusFilterState { return cached }
+        let loaded = focusFilterFile.load()
+        cachedFocusFilterState = .some(loaded)
+        return loaded
+    }
+
+    @discardableResult
+    public func saveFocusFilterState(_ state: FocusFilterState?) -> Bool {
+        lock.lock()
+        let effective = state?.isEmpty == true ? nil : state
+        cachedFocusFilterState = .some(effective)
+        lock.unlock()
+        guard let effective else {
+            focusFilterFile.remove()
+            return true
+        }
+        return focusFilterFile.save(effective)
+    }
+
+    private func forgetFocusFilterDevice(macId: String) {
+        lock.lock()
+        let current = (cachedFocusFilterState ?? focusFilterFile.load()) ?? nil
+        lock.unlock()
+        guard var state = current else { return }
+        var changed = false
+        if state.appliedDevices.removeValue(forKey: macId) != nil { changed = true }
+        if var targets = state.targetMacIds, targets.contains(macId) {
+            targets.removeAll { $0 == macId }
+            state.targetMacIds = targets.isEmpty ? nil : targets
+            changed = true
+        }
+        guard changed else { return }
+        saveFocusFilterState(state)
     }
 }
 

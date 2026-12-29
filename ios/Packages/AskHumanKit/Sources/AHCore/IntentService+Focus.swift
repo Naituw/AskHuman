@@ -1,0 +1,389 @@
+import Foundation
+import AHProtocol
+import AHStore
+
+// Focus Filter state machine (`SetFocusFilterIntent`):
+// - On Focus ON: applies configured mode / urgent notifications override while tracking ONLY what
+//   Focus Filter itself turned on, never clobbering manual Away or Pause on Mac/in-app.
+// - On Focus OFF (iOS re-invokes with default parameters): by default reverts ONLY devices/settings
+//   that Focus Filter changed and are still in the Focus-applied state; if the user opted into
+//   `alwaysReturnToNormalOnExit`, explicitly resets targeted devices to Normal.
+
+public enum FocusComputerModeChoice: String, Sendable, Equatable, Hashable {
+    case unchanged
+    case normal
+    case away
+    case paused
+}
+
+public enum FocusUrgentChoice: String, Sendable, Equatable, Hashable {
+    case unchanged
+    case on
+    case off
+}
+
+public struct FocusFilterRequest: Sendable, Equatable {
+    public var computerMode: FocusComputerModeChoice
+    public var note: String?
+    /// `nil` or empty targets all paired devices.
+    public var targetMacIds: [String]?
+    public var urgentNotifications: FocusUrgentChoice
+    /// When true, Focus exit explicitly resets targeted devices to `.normal`.
+    public var alwaysReturnToNormalOnExit: Bool
+
+    public init(
+        computerMode: FocusComputerModeChoice = .unchanged,
+        note: String? = nil,
+        targetMacIds: [String]? = nil,
+        urgentNotifications: FocusUrgentChoice = .unchanged,
+        alwaysReturnToNormalOnExit: Bool = false
+    ) {
+        self.computerMode = computerMode
+        self.note = note
+        self.targetMacIds = targetMacIds
+        self.urgentNotifications = urgentNotifications
+        self.alwaysReturnToNormalOnExit = alwaysReturnToNormalOnExit
+    }
+
+    /// iOS signals Focus deactivation by invoking `SetFocusFilterIntent.perform()` with default values.
+    public var isDefaultExitInvocation: Bool {
+        computerMode == .unchanged && urgentNotifications == .unchanged && !alwaysReturnToNormalOnExit
+    }
+}
+
+public struct FocusFilterReport: Sendable, Equatable {
+    public enum Phase: Sendable, Equatable {
+        case activated
+        case deactivated
+        case noOp
+    }
+
+    public var phase: Phase
+    public var changedMacIds: [String]
+    public var skippedManualMacIds: [String]
+    public var unreachableMacIds: [String]
+    public var urgentNotificationsChangedTo: Bool?
+
+    public init(
+        phase: Phase,
+        changedMacIds: [String] = [],
+        skippedManualMacIds: [String] = [],
+        unreachableMacIds: [String] = [],
+        urgentNotificationsChangedTo: Bool? = nil
+    ) {
+        self.phase = phase
+        self.changedMacIds = changedMacIds
+        self.skippedManualMacIds = skippedManualMacIds
+        self.unreachableMacIds = unreachableMacIds
+        self.urgentNotificationsChangedTo = urgentNotificationsChangedTo
+    }
+}
+
+extension IntentService {
+    @discardableResult
+    public func applyFocusFilter(
+        _ request: FocusFilterRequest, timeout: TimeInterval = 13
+    ) async throws -> FocusFilterReport {
+        if request.isDefaultExitInvocation {
+            return try await deactivateFocusFilter(timeout: timeout)
+        }
+        return try await activateFocusFilter(request, timeout: timeout)
+    }
+
+    // MARK: activate (Focus ON or switching between two Focus Filters)
+
+    private func activateFocusFilter(
+        _ request: FocusFilterRequest, timeout: TimeInterval
+    ) async throws -> FocusFilterReport {
+        let previousState = store.focusFilterState()
+        let startedAt = clock.now()
+        var changedMacIds: [String] = []
+        var skippedManualMacIds: [String] = []
+        var unreachableMacIds: [String] = []
+
+        // 1. Local Urgent Notifications override (works offline with zero network latency).
+        var nextUrgentOverride = previousState?.urgentNotificationsOverride
+        var urgentChangedTo: Bool?
+        switch request.urgentNotifications {
+        case .on, .off:
+            let desired = request.urgentNotifications == .on
+            let current = vault.urgentNotifications
+            let baseline = previousState?.urgentNotificationsOverride?.previousValue ?? current
+            if desired == baseline {
+                nextUrgentOverride = nil
+            } else {
+                nextUrgentOverride = FocusUrgentOverride(previousValue: baseline, appliedValue: desired)
+            }
+            if current != desired {
+                _ = try await setUrgentNotifications(desired ? .on : .off)
+                urgentChangedTo = desired
+            }
+        case .unchanged:
+            // Switching from Focus A (which overrode urgent notifications) to Focus B (which leaves it unchanged).
+            if let prior = previousState?.urgentNotificationsOverride {
+                if vault.urgentNotifications == prior.appliedValue {
+                    _ = try await setUrgentNotifications(prior.previousValue ? .on : .off)
+                    urgentChangedTo = prior.previousValue
+                }
+                nextUrgentOverride = nil
+            }
+        }
+
+        // 2. Computer mode changes on paired devices (skip network altogether if untouched & nothing to restore).
+        let normalizedRequestedTargets = (request.targetMacIds ?? []).filter { !$0.isEmpty }
+        let priorDevices = previousState?.appliedDevices ?? [:]
+        var nextAppliedDevices: [String: FocusAppliedDevice] = [:]
+
+        let needsNetwork = request.computerMode != .unchanged || !priorDevices.isEmpty
+        if needsNetwork {
+            let allDevices = await pairedDevices()
+            let allIds = Set(allDevices.map(\.id))
+            let targetOrdered: [String]
+            if request.computerMode == .unchanged {
+                targetOrdered = []
+            } else if normalizedRequestedTargets.isEmpty {
+                targetOrdered = allDevices.map(\.id)
+            } else {
+                targetOrdered = normalizedRequestedTargets.filter { allIds.contains($0) }
+            }
+            let targetSet = Set(targetOrdered)
+            // Any device previously owned by Focus A that is no longer targeted by Focus B gets smart-restored.
+            let droppedFromPrior = priorDevices.keys.filter { allIds.contains($0) && !targetSet.contains($0) }.sorted()
+            let leaseTargets = targetSet.union(droppedFromPrior)
+
+            if !leaseTargets.isEmpty {
+                let leaseArg: Set<String>? = (request.computerMode != .unchanged && normalizedRequestedTargets.isEmpty)
+                    ? nil : leaseTargets
+                try await backend.withBackgroundLease(macIds: leaseArg, readiness: .away, timeout: timeout) { snapshot in
+                    let macsById = Dictionary(snapshot.state.macs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+
+                    // Smart-restore any devices dropped when switching between Focus Filters.
+                    for id in droppedFromPrior {
+                        guard let record = priorDevices[id] else { continue }
+                        guard snapshot.readyMacIds.contains(id), let mac = macsById[id] else {
+                            unreachableMacIds.append(id)
+                            continue
+                        }
+                        let remaining = max(2, timeout - clock.now().timeIntervalSince(startedAt))
+                        if await smartRestoreDevice(mac: mac, record: record, timeout: remaining) {
+                            changedMacIds.append(id)
+                        } else {
+                            skippedManualMacIds.append(id)
+                        }
+                    }
+
+                    // Apply requested mode to target devices.
+                    if let desiredMode = Self.computerMode(for: request.computerMode) {
+                        let cleanedNote = desiredMode == .away ? AwayNote.clean(request.note) : nil
+                        for id in targetOrdered {
+                            guard snapshot.readyMacIds.contains(id), let mac = macsById[id] else {
+                                unreachableMacIds.append(id)
+                                continue
+                            }
+                            guard mac.caps.away else { continue }
+                            if desiredMode == .paused && mac.away?.muteAll == nil { continue }
+
+                            let currentMode = Self.computerMode(of: mac)
+                            let currentNote = mac.away?.global?.note
+                            let prior = priorDevices[id]
+
+                            // Never clobber an Away or Pause mode that the user enabled manually before Focus.
+                            if prior == nil {
+                                if desiredMode == .away && (currentMode == .away || currentMode == .paused) {
+                                    skippedManualMacIds.append(id)
+                                    continue
+                                }
+                                if desiredMode == .paused && currentMode == .paused {
+                                    skippedManualMacIds.append(id)
+                                    continue
+                                }
+                                if desiredMode == .normal && currentMode == .normal {
+                                    continue
+                                }
+                            } else if currentMode == desiredMode,
+                                      desiredMode != .away || currentNote == cleanedNote {
+                                // Already in the Focus-applied mode from prior Focus; keep tracking ownership.
+                                nextAppliedDevices[id] = prior
+                                continue
+                            }
+
+                            let muteAll: Bool? = desiredMode == .paused
+                                ? true
+                                : (currentMode == .paused ? false : nil)
+                            let remaining = max(2, timeout - clock.now().timeIntervalSince(startedAt))
+                            do {
+                                let confirmed = try await backend.setAwayConfirmed(
+                                    macId: id, on: desiredMode == .away, note: cleanedNote,
+                                    muteAll: muteAll, timeout: remaining
+                                )
+                                let actualMode = Self.computerMode(from: confirmed)
+                                changedMacIds.append(id)
+                                let baselineMode = prior?.previousMode ?? Self.modeWireName(currentMode)
+                                let baselineNote = prior?.previousNote ?? currentNote
+                                if Self.modeWireName(actualMode) != baselineMode ||
+                                    (actualMode == .away && confirmed.global?.note != baselineNote) {
+                                    nextAppliedDevices[id] = FocusAppliedDevice(
+                                        macId: id,
+                                        appliedMode: Self.modeWireName(actualMode),
+                                        previousMode: baselineMode,
+                                        appliedNote: confirmed.global?.note,
+                                        previousNote: baselineNote,
+                                        appliedAt: clock.now()
+                                    )
+                                }
+                            } catch {
+                                unreachableMacIds.append(id)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let persistedTargets: [String]? = normalizedRequestedTargets.isEmpty ? nil : normalizedRequestedTargets
+        let nextState = FocusFilterState(
+            appliedDevices: nextAppliedDevices,
+            urgentNotificationsOverride: nextUrgentOverride,
+            alwaysRestoreNormal: request.alwaysReturnToNormalOnExit,
+            targetMacIds: persistedTargets,
+            updatedAt: clock.now()
+        )
+        store.saveFocusFilterState(nextState)
+
+        return FocusFilterReport(
+            phase: .activated,
+            changedMacIds: changedMacIds,
+            skippedManualMacIds: skippedManualMacIds,
+            unreachableMacIds: unreachableMacIds,
+            urgentNotificationsChangedTo: urgentChangedTo
+        )
+    }
+
+    // MARK: deactivate (Focus OFF)
+
+    private func deactivateFocusFilter(timeout: TimeInterval) async throws -> FocusFilterReport {
+        guard let saved = store.focusFilterState() else {
+            return FocusFilterReport(phase: .noOp)
+        }
+        let startedAt = clock.now()
+        var changedMacIds: [String] = []
+        var skippedManualMacIds: [String] = []
+        var unreachableMacIds: [String] = []
+        var urgentChangedTo: Bool?
+
+        // 1. Restore local Urgent Notifications only if it still holds the Focus-applied value.
+        if let override = saved.urgentNotificationsOverride, vault.urgentNotifications == override.appliedValue {
+            _ = try await setUrgentNotifications(override.previousValue ? .on : .off)
+            urgentChangedTo = override.previousValue
+        }
+
+        // 2. Restore computer modes only when needed (skip network if no devices were changed and not always-reset).
+        let allDevices = await pairedDevices()
+        let allIds = Set(allDevices.map(\.id))
+        let restoreIds: [String]
+        let leaseArg: Set<String>?
+        if saved.alwaysRestoreNormal {
+            if let targets = saved.targetMacIds, !targets.isEmpty {
+                restoreIds = targets.filter { allIds.contains($0) }
+                leaseArg = Set(restoreIds)
+            } else {
+                restoreIds = allDevices.map(\.id)
+                leaseArg = nil
+            }
+        } else {
+            restoreIds = saved.appliedDevices.keys.filter { allIds.contains($0) }.sorted()
+            leaseArg = Set(restoreIds)
+        }
+
+        if !restoreIds.isEmpty {
+            try await backend.withBackgroundLease(macIds: leaseArg, readiness: .away, timeout: timeout) { snapshot in
+                let macsById = Dictionary(snapshot.state.macs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                for id in restoreIds {
+                    guard snapshot.readyMacIds.contains(id), let mac = macsById[id] else {
+                        unreachableMacIds.append(id)
+                        continue
+                    }
+                    guard mac.caps.away else { continue }
+                    let remaining = max(2, timeout - clock.now().timeIntervalSince(startedAt))
+                    if saved.alwaysRestoreNormal {
+                        let current = Self.computerMode(of: mac)
+                        guard current != .normal else { continue }
+                        let muteAll: Bool? = current == .paused ? false : nil
+                        do {
+                            _ = try await backend.setAwayConfirmed(
+                                macId: id, on: false, note: nil, muteAll: muteAll, timeout: remaining
+                            )
+                            changedMacIds.append(id)
+                        } catch {
+                            unreachableMacIds.append(id)
+                        }
+                    } else if let record = saved.appliedDevices[id] {
+                        if await smartRestoreDevice(mac: mac, record: record, timeout: remaining) {
+                            changedMacIds.append(id)
+                        } else {
+                            skippedManualMacIds.append(id)
+                        }
+                    }
+                }
+            }
+        }
+
+        store.saveFocusFilterState(nil)
+        return FocusFilterReport(
+            phase: .deactivated,
+            changedMacIds: changedMacIds,
+            skippedManualMacIds: skippedManualMacIds,
+            unreachableMacIds: unreachableMacIds,
+            urgentNotificationsChangedTo: urgentChangedTo
+        )
+    }
+
+    /// Reverts a device ONLY if its live mode still matches what Focus Filter applied.
+    /// Returns `true` if a restore command succeeded, `false` if skipped due to manual change or failure.
+    private func smartRestoreDevice(
+        mac: MacState, record: FocusAppliedDevice, timeout: TimeInterval
+    ) async -> Bool {
+        let currentMode = Self.computerMode(of: mac)
+        guard Self.modeWireName(currentMode) == record.appliedMode else {
+            return false
+        }
+        // If Focus applied Away with a specific note and the user manually changed the away note,
+        // treat that as a manual override and preserve it.
+        if currentMode == .away, mac.away?.global?.note != record.appliedNote {
+            return false
+        }
+        let targetMode = Self.parseModeWireName(record.previousMode)
+        if targetMode == .paused && mac.away?.muteAll == nil {
+            return false
+        }
+        let muteAll: Bool?
+        switch targetMode {
+        case .paused:
+            muteAll = true
+        case .away, .normal:
+            // Only send `muteAll: false` when Focus Filter itself enabled Pause.
+            muteAll = (record.appliedMode == "paused") ? false : nil
+        }
+        do {
+            _ = try await backend.setAwayConfirmed(
+                macId: mac.id,
+                on: targetMode == .away,
+                note: targetMode == .away ? record.previousNote : nil,
+                muteAll: muteAll,
+                timeout: timeout
+            )
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private static func computerMode(for choice: FocusComputerModeChoice) -> ComputerMode? {
+        switch choice {
+        case .unchanged: nil
+        case .normal: .normal
+        case .away: .away
+        case .paused: .paused
+        }
+    }
+}

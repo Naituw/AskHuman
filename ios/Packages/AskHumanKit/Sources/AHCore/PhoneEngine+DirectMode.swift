@@ -23,7 +23,7 @@ extension PhoneEngine {
     static let directAuthTimeout: TimeInterval = 3
 
     func wantsDirectPeer(_ id: String) -> Bool {
-        isDirectMac(id) && (foreground || exportingMacIds.contains(id))
+        isDirectMac(id) && (foreground || leasedMacIds.contains(id))
     }
 
     func updateDirectBrowser() {

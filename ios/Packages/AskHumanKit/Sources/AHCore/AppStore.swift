@@ -235,6 +235,8 @@ public final class AppStore {
     public var taskComposer: TaskComposer? {
         didSet { lastTaskSkillsKey = nil }
     }
+    /// Deferred New Task prefill queued when an AppIntent launches cold before Macs finish syncing.
+    public internal(set) var pendingNewTaskPrefill: PendingNewTaskPrefill?
     @ObservationIgnored var lastTaskSkillsKey: TaskSkillsKey?
     /// The task whose progress the sheet shows (after sending it, or when opened from the list).
     public var viewingTask: String?
@@ -581,6 +583,7 @@ public final class AppStore {
             todoPickers[key] = nil
         }
         taskOptionsArrived()
+        consumePendingNewTaskPrefillIfReady()
         for item in next.agents { retainedAgents[item.id] = (item, now) }
         for (key, entry) in retainedAgents where now.timeIntervalSince(entry.at) > 600 && !agentPath.contains(key) {
             retainedAgents[key] = nil

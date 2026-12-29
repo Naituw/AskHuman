@@ -5,7 +5,13 @@ import AHCore
 struct AskHumanApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @Environment(\.scenePhase) private var scenePhase
-    @State private var environment = AppEnvironment()
+    @State private var environment: AppEnvironment
+
+    init() {
+        let env = AppEnvironment.shared
+        _environment = State(initialValue: env)
+        IntentRuntime.register(environment: env)
+    }
 
     var body: some Scene {
         WindowGroup {

@@ -135,7 +135,7 @@ extension PhoneEngine {
         cancelTimer("connect")
         cancelTimer("reconnect")
         disconnectBroker()
-        resetConnectionState(preserveTransfers: !assetExports.isEmpty && !downloads.isEmpty)
+        resetConnectionState(preserveTransfers: hasAssetExportLeases && !downloads.isEmpty)
         phase = .idle
         backoff.reset()
         startConnecting()

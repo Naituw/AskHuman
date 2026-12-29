@@ -62,6 +62,20 @@ PLURAL_EN = {
         "This device still holds %lld pairing from before AskHuman was reinstalled. Keep using it, or start fresh?",
         "This device still holds %lld pairings from before AskHuman was reinstalled. Keep using them, or start fresh?",
     ),
+    # AppIntents plurals
+    "%lld agent sessions": ("%lld agent session", "%lld agent sessions"),
+    "%lld automatic replies.": ("%lld automatic reply.", "%lld automatic replies."),
+    "%lld matching agent sessions.": ("%lld matching agent session.", "%lld matching agent sessions."),
+    "%lld notes could not be acknowledged.": ("%lld note could not be acknowledged.", "%lld notes could not be acknowledged."),
+    "%lld paired devices": ("%lld paired device", "%lld paired devices"),
+    "%lld pending questions": ("%lld pending question", "%lld pending questions"),
+    "%lld pending questions.": ("%lld pending question.", "%lld pending questions."),
+    "%lld todo projects": ("%lld todo project", "%lld todo projects"),
+    "%lld todos": ("%lld todo", "%lld todos"),
+    "%lld working agents.": ("%lld working agent.", "%lld working agents."),
+    "%llu open todos in %@.": ("%llu open todo in %@.", "%llu open todos in %@."),
+    "Marked %lld notes as received.": ("Marked %lld note as received.", "Marked %lld notes as received."),
+    "Skipped %lld notes with reply drafts.": ("Skipped %lld note with a reply draft.", "Skipped %lld notes with reply drafts."),
 }
 
 # Entries shipped with an explicit English translation identical to the source key.
@@ -1138,6 +1152,307 @@ ZH = {
     "Updated": "已更新",
     "Violet": "紫色",
     "Wrench": "扳手",
+    # AppIntents, Shortcuts, Focus Filter, and Siri dialogs
+    "%@: %@.": "%1$@：%2$@。",
+    "%lld agent sessions": "%lld 个 Agent 会话",
+    "%lld automatic replies.": "已自动回复 %lld 次。",
+    "%lld escalated.": "%lld 条已升级等待处理。",
+    "%lld matching agent sessions.": "找到 %lld 个匹配的 Agent 会话。",
+    "%lld notes could not be acknowledged.": "%lld 条留言未能标记为已收到。",
+    "%lld of %lld devices online, mode %@.": "%2$lld 台设备中有 %1$lld 台在线，当前为%3$@模式。",
+    "%lld paired devices": "%lld 台已配对设备",
+    "%lld pending questions": "%lld 条待处理提问",
+    "%lld pending questions.": "共有 %lld 条待处理提问。",
+    "%lld todo projects": "%lld 个待办项目",
+    "%lld todos": "%lld 条待办",
+    "%lld working agents.": "%lld 个 Agent 正在工作。",
+    "%llu open todos in %@.": "%2$@ 有 %1$llu 条未完成待办。",
+    "Acknowledge All Notes": "确认全部留言",
+    "Acknowledge Notes": "确认留言",
+    "Action": "操作",
+    "Active": "活跃",
+    "Active Agents": "活跃 Agent",
+    "Add Todo": "添加待办",
+    "Add a todo to a project or your default Quick Todo project. Fails cleanly if unreachable.": "将待办添加到指定项目或默认的快速待办项目。设备不可达时会直接失败而不排队。",
+    "Added to %@.": "已添加到 %@。",
+    "Agent Session": "Agent 会话",
+    "Agent State": "Agent 状态",
+    "Agent Type": "Agent 类型",
+    "All paired devices are offline.": "所有已配对设备均离线。",
+    "Always Ask Normally": "始终正常提问",
+    "Always Return to Normal When Focus Ends": "专注模式结束时始终恢复正常",
+    "Antigravity": "Antigravity",
+    "AskHuman paused on %@.": "已在 %@ 上暂停 AskHuman 接管。",
+    "Auto-Replies": "自动回复次数",
+    "Automatically adjust AskHuman computer mode and urgent notifications while a Focus is active.": "在专注模式开启期间自动调整 AskHuman 电脑模式与紧急通知设置。",
+    "Away & Focus": "离开与专注",
+    "Away Action": "离开模式操作",
+    "Away Mode": "离开模式",
+    "Away Note": "离开备注",
+    "Away mode on for %@.": "已为 %@ 开启离开模式。",
+    "By default, Focus exit only reverts modes turned on by this Focus Filter and preserves manual Away or Pause.": "默认情况下，退出专注模式只会恢复由本专注过滤条件开启的模式，不会覆盖你手动开启的离开或暂停。",
+    "Check online state, Away or Pause mode, pending questions, escalations, and working agents.": "查询设备在线状态、离开或暂停模式、待处理提问、升级提问以及正在工作的 Agent。",
+    "Check whether Time Sensitive urgent notifications are enabled on this device.": "查询本机是否已开启即时紧急通知。",
+    "Choose a todo project, or pick a default project in AskHuman Quick Todo first.": "请先选择一个待办项目，或在 AskHuman 快速待办中设置默认项目。",
+    "Claude Code": "Claude Code",
+    "Codex": "Codex",
+    "Complete Todo": "完成待办",
+    "Completed “%@”.": "已完成「%@」。",
+    "Computer Mode": "电脑模式",
+    "Computer Status": "电脑状态",
+    "Cursor": "Cursor",
+    "DeepSeek Harness": "DeepSeek Harness",
+    "Device “%@” is no longer paired.": "设备「%@」已不再配对。",
+    "Devices": "设备",
+    "Escalated": "已升级",
+    "Escalated Waiting": "升级待处理",
+    "Failed on: %@.": "以下设备执行失败：%@。",
+    "Fetch open todos from a project or your default Quick Todo project.": "获取指定项目或默认快速待办项目中的未完成待办。",
+    "Follow Global Mode": "跟随全局模式",
+    "Get Active Agents": "获取活跃 Agent",
+    "Get Computer Status": "获取电脑状态",
+    "Get Pending Questions": "获取待处理提问",
+    "Get Todos": "获取待办",
+    "Get Urgent Notifications": "获取紧急通知状态",
+    "Grok": "Grok",
+    "Include Completed": "包含已完成",
+    "Include Notes": "包含留言",
+    "Kept %@ paused.": "已保持 %@ 处于暂停状态。",
+    "Leave empty to acknowledge notes across all paired devices.": "留空则确认所有已配对设备上的留言。",
+    "Leave empty to apply to all paired devices.": "留空则应用于所有已配对设备。",
+    "Leave empty to check all paired devices.": "留空则查询所有已配对设备。",
+    "Leave empty to open the top pending item.": "留空则打开最顶部的待处理请求。",
+    "Leave empty to use your default Quick Todo project.": "留空则使用默认的快速待办项目。",
+    "List Agent sessions with optional device, agent type, and state filters.": "列出 Agent 会话，可按设备、Agent 类型与状态筛选。",
+    "List pending questions, confirmations, and notes waiting in your inbox.": "列出收件箱中等待处理的提问、确认和留言。",
+    "Mark a todo as completed on its paired device or via iCloud sync.": "在已配对设备上或通过 iCloud 同步将一条待办标记为已完成。",
+    "Mark non-blocking notes and away reports as received without affecting interactive questions or running agents.": "将非阻塞留言和离开汇报批量标为已收到，不影响交互式提问和运行中的 Agent。",
+    "Marked %lld notes as received.": "已将 %lld 条留言标为已收到。",
+    "Mode": "模式",
+    "Navigation": "导航",
+    "New Task": "新建任务",
+    "No changes": "不更改",
+    "No device changes were made.": "未更改任何设备状态。",
+    "No matching agent sessions.": "没有匹配的 Agent 会话。",
+    "No open todos in %@.": "%@ 中没有未完成待办。",
+    "No paired devices yet.": "还没有已配对的设备。",
+    "No paired devices yet. Open AskHuman to pair a computer first.": "还没有已配对的设备。请先打开 AskHuman 配对一台电脑。",
+    "No pending notes to acknowledge.": "没有待确认的留言。",
+    "No pending questions.": "没有待处理提问。",
+    "Normal mode set for %@.": "已将 %@ 设为正常模式。",
+    "Note Only": "仅留言",
+    "Open Agent Session": "打开 Agent 会话",
+    "Open AskHuman Section": "打开 AskHuman 页面",
+    "Open AskHuman directly to Inbox, Agents, Todos, History, or Connect.": "直接打开 AskHuman 的收件箱、Agents、待办、历史或互联页面。",
+    "Open New Task": "打开新建任务",
+    "Open Pending Question": "打开待处理提问",
+    "Open Todos": "未完成待办",
+    "Open a specific pending question in AskHuman, or jump to the top pending item in Inbox.": "在 AskHuman 中打开指定待处理提问，或跳转到收件箱顶部的待处理请求。",
+    "Open an Agent session's live view in AskHuman.": "在 AskHuman 中打开指定 Agent 会话的实时视图。",
+    "Open the New Task form with an optional device and prompt prefilled. Workspace, permissions, and Face ID confirmation stay manual.": "打开新建任务表单并预填可选设备与提示词。工作目录、权限和面容 ID 确认仍需手动完成。",
+    "Optional note included in automatic replies (up to 500 characters).": "自动回复中附带的可选备注（最多 500 个字符）。",
+    "Optional note included when Focus turns on Away mode.": "专注模式开启离开模式时附带的可选备注。",
+    "Optional note used when setting Away mode (up to 500 characters).": "设为离开模式时附带的可选备注（最多 500 个字符）。",
+    "Optional note used when setting this session to Away.": "将此会话设为离开模式时附带的可选备注。",
+    "Override Away Mode for a single Agent session.": "单独设置某个 Agent 会话的离开模式。",
+    "Paired Device": "已配对设备",
+    "Paused": "已暂停",
+    "Pending Question": "待处理提问",
+    "Pending Questions": "待处理提问",
+    "Pi": "Pi",
+    "Prompt": "提示词",
+    "Section": "页面",
+    "Session": "会话",
+    "Session Mode": "会话模式",
+    "Set %@ to Away.": "已将 %@ 设为离开模式。",
+    "Set %@ to always ask normally.": "已将 %@ 设为始终正常提问。",
+    "Set AskHuman Focus Filter": "设置 AskHuman 专注过滤条件",
+    "Set Away Mode": "设置离开模式",
+    "Set Computer Mode": "设置电脑模式",
+    "Set Session Away Mode": "设置会话离开模式",
+    "Set Urgent Notifications": "设置紧急通知",
+    "Set paired devices to Normal, Away, or Paused mode.": "将已配对设备设为正常、离开或暂停模式。",
+    "Skipped %lld notes with reply drafts.": "已跳过 %lld 条包含回复草稿的留言。",
+    "State": "状态",
+    "Stop Using AskHuman": "不再使用 AskHuman",
+    "Stopped using AskHuman for %@.": "已对 %@ 停用 AskHuman。",
+    "Synced via iCloud": "通过 iCloud 同步",
+    "Text": "内容",
+    "That todo is too long (limit %lld characters).": "这条待办太长了（上限 %lld 个字符）。",
+    "That todo was already handled elsewhere.": "这条待办已在别处处理。",
+    "The device is offline.": "设备已离线。",
+    "This project is no longer available.": "这个项目已不可用。",
+    "This project is no longer on %@.": "这个项目已不在 %@ 上。",
+    "Todo Item": "待办条目",
+    "Todo Project": "待办项目",
+    "Toggle": "切换",
+    "Turn Away Mode on, off, or toggle it on paired devices without clearing Pause.": "开启、关闭或切换已配对设备的离开模式，不会清除手动开启的暂停状态。",
+    "Turn Off": "关闭",
+    "Turn On": "开启",
+    "Turn Time Sensitive urgent notifications on, off, or toggle them locally on this device.": "在本机本地开启、关闭或切换即时紧急通知。",
+    "Unchanged": "保持不变",
+    "Unreachable: %@.": "无法连接：%@。",
+    "Update AskHuman on %@ to use this action.": "请先更新 %@ 上的 AskHuman 再使用此操作。",
+    "Update required: %@.": "需要更新：%@。",
+    "Updated %@ to follow global mode.": "已将 %@ 设为跟随全局模式。",
+    "Urgent Notifications": "紧急通知",
+    "Urgent Notifications Action": "紧急通知操作",
+    "Urgent notifications are off.": "紧急通知当前已关闭。",
+    "Urgent notifications are on.": "紧急通知当前已开启。",
+    "Urgent notifications off": "关闭紧急通知",
+    "Urgent notifications on": "开启紧急通知",
+    "Urgent notifications turned off.": "已关闭紧急通知。",
+    "Urgent notifications turned on.": "已开启紧急通知。",
+    "Waiting for You": "等你处理",
+    "Working Agents": "工作中的 Agent",
+}
+
+# ParameterSummary format strings extracted by AppIntents metadata (not .stringsdata).
+APP_INTENT_SUMMARIES = {
+    "Acknowledge all notes on ${devices}": (
+        "Acknowledge all notes on ${devices}",
+        "确认 ${devices} 上的全部留言",
+    ),
+    "Add ${text} to ${project}": (
+        "Add ${text} to ${project}",
+        "将 ${text} 添加到 ${project}",
+    ),
+    "Complete ${todo}": (
+        "Complete ${todo}",
+        "完成 ${todo}",
+    ),
+    "Get ${state} ${agentKind} agents on ${device}": (
+        "Get ${state} ${agentKind} agents on ${device}",
+        "获取 ${device} 上 ${state} 的 ${agentKind} Agent",
+    ),
+    "Get pending questions from ${device}": (
+        "Get pending questions from ${device}",
+        "获取 ${device} 的待处理提问",
+    ),
+    "Get status of ${devices}": (
+        "Get status of ${devices}",
+        "获取 ${devices} 的状态",
+    ),
+    "Get todos from ${project}": (
+        "Get todos from ${project}",
+        "获取 ${project} 的待办",
+    ),
+    "Open ${request}": (
+        "Open ${request}",
+        "打开 ${request}",
+    ),
+    "Open ${section} in AskHuman": (
+        "Open ${section} in AskHuman",
+        "在 AskHuman 中打开 ${section}",
+    ),
+    "Open ${session}": (
+        "Open ${session}",
+        "打开 ${session}",
+    ),
+    "Set ${devices} to ${mode}": (
+        "Set ${devices} to ${mode}",
+        "将 ${devices} 设为 ${mode}",
+    ),
+    "Set ${devices} to ${mode} with note ${note}": (
+        "Set ${devices} to ${mode} with note ${note}",
+        "将 ${devices} 设为 ${mode}，备注 ${note}",
+    ),
+    "Set ${session} to ${mode}": (
+        "Set ${session} to ${mode}",
+        "将 ${session} 设为 ${mode}",
+    ),
+    "Set ${session} to ${mode} with note ${note}": (
+        "Set ${session} to ${mode} with note ${note}",
+        "将 ${session} 设为 ${mode}，备注 ${note}",
+    ),
+    "Set urgent notifications ${action}": (
+        "Set urgent notifications ${action}",
+        "${action}紧急通知",
+    ),
+    "Start a new task on ${device} with ${prompt}": (
+        "Start a new task on ${device} with ${prompt}",
+        "在 ${device} 上以 ${prompt} 新建任务",
+    ),
+    "Turn away mode ${action} on ${devices}": (
+        "Turn away mode ${action} on ${devices}",
+        "在 ${devices} 上${action}离开模式",
+    ),
+    "Turn away mode ${action} on ${devices} with note ${note}": (
+        "Turn away mode ${action} on ${devices} with note ${note}",
+        "在 ${devices} 上${action}离开模式，备注 ${note}",
+    ),
+}
+
+# Bilingual Siri & Spotlight phrases compiled into AppShortcuts.xcstrings.
+APP_SHORTCUT_PHRASES = {
+    "Toggle away mode in ${applicationName}": (
+        "Toggle away mode in ${applicationName}",
+        "切换 ${applicationName} 离开模式",
+    ),
+    "Switch away mode in ${applicationName}": (
+        "Switch away mode in ${applicationName}",
+        "开关 ${applicationName} 离开模式",
+    ),
+    "Set ${applicationName} to ${mode}": (
+        "Set ${applicationName} to ${mode}",
+        "将 ${applicationName} 设为 ${mode}",
+    ),
+    "Switch ${applicationName} mode to ${mode}": (
+        "Switch ${applicationName} mode to ${mode}",
+        "把 ${applicationName} 模式设为 ${mode}",
+    ),
+    "Check status in ${applicationName}": (
+        "Check status in ${applicationName}",
+        "查看 ${applicationName} 状态",
+    ),
+    "Get computer status in ${applicationName}": (
+        "Get computer status in ${applicationName}",
+        "查看 ${applicationName} 电脑状态",
+    ),
+    "How are my agents in ${applicationName}": (
+        "How are my agents in ${applicationName}",
+        "查看 ${applicationName} 的 Agent 状态",
+    ),
+    "Check pending questions in ${applicationName}": (
+        "Check pending questions in ${applicationName}",
+        "查看 ${applicationName} 待处理提问",
+    ),
+    "Any pending questions in ${applicationName}": (
+        "Any pending questions in ${applicationName}",
+        "${applicationName} 有待处理提问吗",
+    ),
+    "Check active agents in ${applicationName}": (
+        "Check active agents in ${applicationName}",
+        "查看 ${applicationName} 活跃 Agent",
+    ),
+    "List agents in ${applicationName}": (
+        "List agents in ${applicationName}",
+        "列出 ${applicationName} 的 Agent",
+    ),
+    "Add a todo in ${applicationName}": (
+        "Add a todo in ${applicationName}",
+        "在 ${applicationName} 添加待办",
+    ),
+    "New todo in ${applicationName}": (
+        "New todo in ${applicationName}",
+        "新建 ${applicationName} 待办",
+    ),
+    "Acknowledge notes in ${applicationName}": (
+        "Acknowledge notes in ${applicationName}",
+        "确认 ${applicationName} 全部留言",
+    ),
+    "Mark notes received in ${applicationName}": (
+        "Mark notes received in ${applicationName}",
+        "标记 ${applicationName} 留言已收到",
+    ),
+    "Start a new task in ${applicationName}": (
+        "Start a new task in ${applicationName}",
+        "在 ${applicationName} 新建任务",
+    ),
+    "New agent task in ${applicationName}": (
+        "New agent task in ${applicationName}",
+        "在 ${applicationName} 启动新 Agent 任务",
+    ),
 }
 
 # Shown by iOS itself when a push cannot be decrypted by the notification extension.
@@ -1263,9 +1578,19 @@ def main():
         problems.append("translation without a source key: %r" % key)
     for key, (en, zh) in PUSH.items():
         strings[key] = {"extractionState": "manual", "localizations": {"en": unit(en), "zh-Hans": unit(zh)}}
+    for key, (en, zh) in APP_INTENT_SUMMARIES.items():
+        strings[key] = {"extractionState": "manual", "localizations": {"en": unit(en), "zh-Hans": unit(zh)}}
     info = {k: {"extractionState": "manual", "localizations": {"en": unit(en), "zh-Hans": unit(zh)}} for k, (en, zh) in INFO_PLIST.items()}
+    shortcuts = {
+        k: {"extractionState": "manual", "localizations": {"en": unit(en), "zh-Hans": unit(zh)}}
+        for k, (en, zh) in APP_SHORTCUT_PHRASES.items()
+    }
     out = ROOT / "AskHuman/Resources"
-    outputs = {out / "Localizable.xcstrings": catalog(strings), out / "InfoPlist.xcstrings": catalog(info)}
+    outputs = {
+        out / "Localizable.xcstrings": catalog(strings),
+        out / "InfoPlist.xcstrings": catalog(info),
+        out / "AppShortcuts.xcstrings": catalog(shortcuts),
+    }
     # Check both files before writing either. A catalog-only addition must be reconciled first.
     for path, generated in outputs.items():
         existing = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None

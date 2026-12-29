@@ -39,6 +39,11 @@ final class PushCoordinator {
         urgentNotifications = enabled
     }
 
+    /// Mirrors a local Keychain change made outside the settings UI (e.g. AppIntents / Focus Filter).
+    func syncUrgentNotifications() {
+        urgentNotifications = vault.urgentNotifications
+    }
+
     /// Reads the current permission; registers for remote notifications when it is granted.
     func refreshAuthorization() async {
         guard !simulated else { return }

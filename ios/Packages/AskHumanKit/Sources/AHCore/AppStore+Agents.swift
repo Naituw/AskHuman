@@ -200,6 +200,17 @@ public struct AgentSection: Identifiable, Equatable, Sendable {
     }
 }
 
+/// Deferred New Task prefill request when a foreground AppIntent opens before Macs finish connecting.
+public struct PendingNewTaskPrefill: Equatable, Sendable {
+    public var macId: String?
+    public var prompt: String?
+
+    public init(macId: String? = nil, prompt: String? = nil) {
+        self.macId = macId
+        self.prompt = prompt
+    }
+}
+
 extension AppStore {
     // MARK: list
 
@@ -472,18 +483,92 @@ extension AppStore {
     private static let taskMacKey = "ah.task.mac"
 
     /// Opens on an explicit Mac, else the last manually picked Mac that can start tasks, else the first available.
-    public func presentNewTask(macId: String? = nil) {
+    /// Optional `prompt` prefills the text editor without skipping workspace/permission review or Face ID confirmation.
+    public func presentNewTask(macId: String? = nil, prompt: String? = nil) {
+        pendingNewTaskPrefill = nil
         let available = taskMacs
         let remembered = defaults.string(forKey: Self.taskMacKey)
         guard let target = macId ?? available.first(where: { $0.id == remembered })?.id ?? available.first?.id else { return }
         let composer = TaskComposer(macId: target)
+        if let cleaned = Self.cleanTaskPrompt(prompt) {
+            composer.text = cleaned
+        }
         taskComposer = composer
         let backend = backend
         Task { await backend.loadTaskOptions(macId: target) }
     }
 
+    /// Foreground intent entry point: switches to `.agents` and opens `NewTaskSheet` with optional
+    /// device/prompt prefill. If Macs are still connecting on cold launch, queues the prefill until ready.
+    public func openNewTask(macId: String? = nil, prompt: String? = nil) {
+        tab = .agents
+        let cleaned = Self.cleanTaskPrompt(prompt)
+        if let macId {
+            if let mac = state.macs.first(where: { $0.id == macId }), mac.link == .online, mac.caps.newTask {
+                presentNewTask(macId: macId, prompt: cleaned)
+                return
+            }
+            if !hasState || state.macs.first(where: { $0.id == macId })?.link == .connecting {
+                pendingNewTaskPrefill = PendingNewTaskPrefill(macId: macId, prompt: cleaned)
+                return
+            }
+            pendingNewTaskPrefill = nil
+            return
+        }
+        if !taskMacs.isEmpty {
+            presentNewTask(macId: nil, prompt: cleaned)
+            return
+        }
+        if !hasState || state.macs.contains(where: { $0.link == .connecting }) {
+            pendingNewTaskPrefill = PendingNewTaskPrefill(macId: nil, prompt: cleaned)
+            return
+        }
+        pendingNewTaskPrefill = nil
+    }
+
+    /// Opens the top pending inbox item, or switches to the Inbox tab when empty.
+    public func openTopPendingRequest() {
+        tab = .inbox
+        if let top = nextPending(after: nil) ?? state.inbox.first {
+            open(macId: top.macId, requestId: top.requestId)
+        }
+    }
+
+    func consumePendingNewTaskPrefillIfReady() {
+        guard let prefill = pendingNewTaskPrefill, !isTaskSheetPresented else { return }
+        if let macId = prefill.macId {
+            guard let mac = state.macs.first(where: { $0.id == macId }) else {
+                if hasState { pendingNewTaskPrefill = nil }
+                return
+            }
+            if mac.link == .online && mac.caps.newTask {
+                presentNewTask(macId: macId, prompt: prefill.prompt)
+            } else if mac.link != .connecting {
+                pendingNewTaskPrefill = nil
+            }
+            return
+        }
+        if !taskMacs.isEmpty {
+            presentNewTask(macId: nil, prompt: prefill.prompt)
+        } else if hasState && !state.macs.contains(where: { $0.link == .connecting }) {
+            pendingNewTaskPrefill = nil
+        }
+    }
+
+    private static func cleanTaskPrompt(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        var remaining = TaskComposer.maxChars
+        return String(trimmed.prefix { character in
+            remaining -= character.unicodeScalars.count
+            return remaining >= 0
+        })
+    }
+
     /// Closes the new task sheet. A task that was sent keeps going.
     public func dismissNewTask() {
+        pendingNewTaskPrefill = nil
         taskComposer?.discard()
         taskComposer = nil
         viewingTask = nil

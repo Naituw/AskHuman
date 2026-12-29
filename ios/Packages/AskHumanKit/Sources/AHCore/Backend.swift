@@ -2,6 +2,41 @@ import Foundation
 import AHProtocol
 import AHStore
 
+/// Streams a background command lease waits for before considering a Mac ready.
+public struct BackgroundReadiness: OptionSet, Sendable, Hashable {
+    public let rawValue: Int
+    public init(rawValue: Int) { self.rawValue = rawValue }
+
+    /// `mac.sync == .synced` (inbox snapshot received).
+    public static let inbox = BackgroundReadiness(rawValue: 1 << 0)
+    /// `agents.snapshot` received for the current session.
+    public static let agents = BackgroundReadiness(rawValue: 1 << 1)
+    /// `away.state` received for the current session (or Mac does not advertise `caps.away`).
+    public static let away = BackgroundReadiness(rawValue: 1 << 2)
+    /// `mac.sync == .synced` (ready for `todo.*` requests).
+    public static let todos = BackgroundReadiness(rawValue: 1 << 3)
+}
+
+/// Snapshot captured after waiting on a background command lease.
+public struct BackgroundLeaseSnapshot: Sendable, Equatable {
+    public var state: EngineState
+    /// Targeted Mac IDs that reached the requested readiness within the timeout.
+    public var readyMacIds: Set<String>
+    /// Targeted Mac IDs that were unreachable or did not become ready before timeout.
+    public var unreachableMacIds: Set<String>
+    /// Whether waiting stopped due to timeout rather than every targeted Mac settling.
+    public var timedOut: Bool
+
+    public init(
+        state: EngineState, readyMacIds: Set<String>, unreachableMacIds: Set<String>, timedOut: Bool
+    ) {
+        self.state = state
+        self.readyMacIds = readyMacIds
+        self.unreachableMacIds = unreachableMacIds
+        self.timedOut = timedOut
+    }
+}
+
 /// What the UI layer needs from the world behind the phone: the real session engine
 /// (`PhoneEngine`) or the in-memory mock (`AHMock`). Everything is `async`; results flow back as
 /// `EngineState` snapshots and `EngineEvent`s.
@@ -12,6 +47,18 @@ public protocol RemoteBackend: AnyObject, Sendable {
 
     /// Loads persisted data and publishes the first state.
     func start() async
+    /// Returns the backend's current snapshot immediately without waiting on the async state stream.
+    func currentState() async -> EngineState
+    /// Acquires a ref-counted background command lease (`macIds == nil` targets all paired devices)
+    /// without ever publishing foreground presence (`fg: 1`). Must be paired with `releaseBackgroundLease`.
+    func acquireBackgroundLease(macIds: Set<String>?) async -> UUID
+    /// Waits up to `timeout` seconds for targeted devices (`macIds == nil` means all paired) to reach
+    /// `readiness` or settle as unreachable.
+    func waitForReadiness(
+        macIds: Set<String>?, readiness: BackgroundReadiness, timeout: TimeInterval
+    ) async -> BackgroundLeaseSnapshot
+    /// Releases a background command lease previously returned by `acquireBackgroundLease`.
+    func releaseBackgroundLease(_ token: UUID) async
     /// `true` connects to the broker; `false` says goodbye and disconnects after any active file exports finish.
     func setForeground(_ foreground: Bool) async
     /// The app is on screen but not receiving events (Control Center, the notification center, the app
@@ -125,8 +172,15 @@ public protocol RemoteBackend: AnyObject, Sendable {
     /// Turns the Mac's global away switch on (with a note the Agents see) or off. The new state comes back as
     /// `MacState.away`. Throws `.macOffline` when the Mac cannot be reached.
     func setAway(macId: String, on: Bool, note: String?, muteAll: Bool?) async throws
+    /// Sends a global away/mode change and confirms persistence via `Resync("away")` so background (`fg == 0`)
+    /// and no-op calls receive authoritative confirmation from deployed Macs.
+    func setAwayConfirmed(macId: String, on: Bool, note: String?, muteAll: Bool?, timeout: TimeInterval) async throws -> AwayState
     /// Sets or clears what one Agent session does on its own (`sessionId` is the Agent's own id).
     func setSessionAway(macId: String, sessionId: String, setting: AwaySessionSetting, note: String?) async throws
+    /// Sends a per-session away override and confirms persistence via `Resync("away")`.
+    func setSessionAwayConfirmed(
+        macId: String, sessionId: String, setting: AwaySessionSetting, note: String?, timeout: TimeInterval
+    ) async throws -> AwayState
 
     // session marks and titles
     /// Puts a mark on a session of a Mac, or takes it off (`mark == nil`); the Mac that owns the session is the one that
@@ -183,6 +237,54 @@ public protocol RemoteBackend: AnyObject, Sendable {
 }
 
 public extension RemoteBackend {
+    func acquireBackgroundLease(macIds: Set<String>?) async -> UUID { UUID() }
+
+    func waitForReadiness(
+        macIds: Set<String>?, readiness: BackgroundReadiness, timeout: TimeInterval
+    ) async -> BackgroundLeaseSnapshot {
+        let state = await currentState()
+        let targets = macIds.map { Set($0).intersection(state.macs.map(\.id)) } ?? Set(state.macs.map(\.id))
+        let ready = Set(state.macs.filter { targets.contains($0.id) && $0.link == .online }.map(\.id))
+        return BackgroundLeaseSnapshot(
+            state: state, readyMacIds: ready, unreachableMacIds: targets.subtracting(ready), timedOut: false
+        )
+    }
+
+    func releaseBackgroundLease(_ token: UUID) async {}
+
+    func withBackgroundLease<T: Sendable>(
+        macIds: Set<String>? = nil,
+        readiness: BackgroundReadiness = .inbox,
+        timeout: TimeInterval = 13,
+        _ body: (BackgroundLeaseSnapshot) async throws -> T
+    ) async throws -> T {
+        await start()
+        let token = await acquireBackgroundLease(macIds: macIds)
+        do {
+            let snapshot = await waitForReadiness(macIds: macIds, readiness: readiness, timeout: timeout)
+            let result = try await body(snapshot)
+            await releaseBackgroundLease(token)
+            return result
+        } catch {
+            await releaseBackgroundLease(token)
+            throw error
+        }
+    }
+
+    func setAwayConfirmed(
+        macId: String, on: Bool, note: String?, muteAll: Bool? = nil, timeout: TimeInterval = 8
+    ) async throws -> AwayState {
+        try await setAway(macId: macId, on: on, note: note, muteAll: muteAll)
+        return await currentState().macs.first { $0.id == macId }?.away ?? AwayState(rev: 0)
+    }
+
+    func setSessionAwayConfirmed(
+        macId: String, sessionId: String, setting: AwaySessionSetting, note: String?, timeout: TimeInterval = 8
+    ) async throws -> AwayState {
+        try await setSessionAway(macId: macId, sessionId: sessionId, setting: setting, note: note)
+        return await currentState().macs.first { $0.id == macId }?.away ?? AwayState(rev: 0)
+    }
+
     func queryInterject(macId: String, agentKey: String, editable: Bool = false, take: Bool = false, clientMsgId: String? = nil) async throws -> InterjectInfo {
         try await queryInterject(macId: macId, agentKey: agentKey, editable: editable, take: take, clientMsgId: clientMsgId)
     }

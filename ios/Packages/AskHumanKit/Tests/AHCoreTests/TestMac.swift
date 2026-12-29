@@ -92,6 +92,12 @@ final class TestMac: @unchecked Sendable {
     var awayEscalated = 0
     /// Whether the Mac replies to a change with a fresh `away.state` (a Mac that lost the message does not).
     var answersAway = true
+    /// Mirrors production Mac `AwayEngine`: away-only commands (`muteAll == nil`) never clear manual Pause.
+    var preservePauseOnAwayOnly = false
+    /// Mirrors production Mac `tick_away()`: a no-op away command leaves `awayRev` unchanged.
+    var skipAwayRevBumpOnNoOp = false
+    /// Automatically acknowledges `NoteAckBatch` messages in tests that exercise full batch flows.
+    var autoAckNoteBatches = false
     // Session marks and titles: see `TestMac+Marks.swift`.
     var marksRev: UInt64 = 0
     var marks: [MarkEntry] = []
@@ -527,6 +533,23 @@ final class TestMac: @unchecked Sendable {
             guard !ignoreAnswers, let decide = try? plain.body(as: ConfirmDecide.self) else { return }
             await sendDown(ConfirmAck(clientMsgId: decide.clientMsgId, requestId: decide.requestId, status: answerStatus, reason: nil), to: phoneId)
             if answerStatus == "accepted" { await resolve(decide.requestId, how: "answered", by: nil) }
+        case NoteAckBatch.type:
+            guard autoAckNoteBatches, !ignoreAnswers, let batch = try? plain.body(as: NoteAckBatch.self) else { return }
+            var results: [NoteAckBatchItem] = []
+            var nextRev: UInt64 = 0
+            lock.withLock {
+                for id in batch.requestIds {
+                    if let idx = inbox.firstIndex(where: { $0.id == id }) {
+                        inbox.remove(at: idx)
+                        rev += 1
+                        results.append(NoteAckBatchItem(requestId: id, status: "accepted"))
+                    } else {
+                        results.append(NoteAckBatchItem(requestId: id, status: "lost"))
+                    }
+                }
+                nextRev = rev
+            }
+            await sendDown(NoteAckBatchAck(clientMsgId: batch.clientMsgId, results: results, rev: nextRev), to: phoneId)
         case AssetGet.type:
             if dropAssetGets > 0 { dropAssetGets -= 1; return }
             if let get = try? plain.body(as: AssetGet.self) { await serveAsset(get, to: phoneId) }

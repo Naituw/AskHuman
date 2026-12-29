@@ -399,3 +399,98 @@ public struct TrafficStats: Codable, Equatable, Sendable {
     /// Each endpoint records its own broker-facing leg. The device ledger adds those legs.
     public var brokerEstimateBytes: UInt64 { BrokerTraffic.add(sentBytes, receivedBytes) }
 }
+
+/// Lightweight cached metadata for a todo project so AppIntents pickers resolve immediately offline.
+/// Never stores raw filesystem paths — only display names, hints, opaque IDs, and normalized repo names.
+public struct CachedTodoProject: Codable, Equatable, Hashable, Sendable, Identifiable {
+    public var id: String
+    public var macId: String
+    public var macName: String
+    public var projectId: String
+    public var name: String
+    public var hint: String?
+    public var icloudRepo: String?
+    public var pending: UInt64
+    public var updatedAt: Date
+
+    public var viaICloud: Bool { icloudRepo != nil }
+
+    public static func icloudKey(repo: String) -> String { "icloud|" + repo }
+    public static func macKey(macId: String, projectId: String) -> String { "mac|" + macId + "|" + projectId }
+
+    public init(
+        id: String? = nil, macId: String, macName: String, projectId: String, name: String,
+        hint: String? = nil, icloudRepo: String? = nil, pending: UInt64 = 0, updatedAt: Date = Date()
+    ) {
+        self.id = id ?? (icloudRepo.map(Self.icloudKey) ?? Self.macKey(macId: macId, projectId: projectId))
+        self.macId = macId
+        self.macName = macName
+        self.projectId = projectId
+        self.name = name
+        self.hint = hint
+        self.icloudRepo = icloudRepo
+        self.pending = pending
+        self.updatedAt = updatedAt
+    }
+}
+
+/// Per-device computer mode change applied by the active Focus Filter, persisted so Focus exit
+/// only reverts modes that Focus Filter itself turned on.
+public struct FocusAppliedDevice: Codable, Equatable, Sendable {
+    public var macId: String
+    public var appliedMode: String
+    public var previousMode: String
+    public var appliedNote: String?
+    public var previousNote: String?
+    public var appliedAt: Date
+
+    public init(
+        macId: String, appliedMode: String, previousMode: String,
+        appliedNote: String? = nil, previousNote: String? = nil, appliedAt: Date = Date()
+    ) {
+        self.macId = macId
+        self.appliedMode = appliedMode
+        self.previousMode = previousMode
+        self.appliedNote = appliedNote
+        self.previousNote = previousNote
+        self.appliedAt = appliedAt
+    }
+}
+
+/// Local Urgent Notifications override applied by the active Focus Filter.
+public struct FocusUrgentOverride: Codable, Equatable, Sendable {
+    public var previousValue: Bool
+    public var appliedValue: Bool
+
+    public init(previousValue: Bool, appliedValue: Bool) {
+        self.previousValue = previousValue
+        self.appliedValue = appliedValue
+    }
+}
+
+/// Persistent tracking for the currently active iOS Focus Filter (`AfterFirstUnlock`-accessible).
+public struct FocusFilterState: Codable, Equatable, Sendable {
+    public var appliedDevices: [String: FocusAppliedDevice]
+    public var urgentNotificationsOverride: FocusUrgentOverride?
+    public var alwaysRestoreNormal: Bool
+    public var targetMacIds: [String]?
+    public var updatedAt: Date
+
+    public init(
+        appliedDevices: [String: FocusAppliedDevice] = [:],
+        urgentNotificationsOverride: FocusUrgentOverride? = nil,
+        alwaysRestoreNormal: Bool = false,
+        targetMacIds: [String]? = nil,
+        updatedAt: Date = Date()
+    ) {
+        self.appliedDevices = appliedDevices
+        self.urgentNotificationsOverride = urgentNotificationsOverride
+        self.alwaysRestoreNormal = alwaysRestoreNormal
+        self.targetMacIds = targetMacIds
+        self.updatedAt = updatedAt
+    }
+
+    public var isEmpty: Bool {
+        appliedDevices.isEmpty && urgentNotificationsOverride == nil && !alwaysRestoreNormal
+    }
+}

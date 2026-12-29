@@ -87,9 +87,8 @@ public actor PhoneEngine: RemoteBackend {
 
     var started = false
     var foreground = false
-    /// Only exports actively requested by another app may keep the transport alive in the background.
-    var assetExports: [UUID: String] = [:]
-    var exportingMacIds: Set<String> { Set(assetExports.values) }
+    /// Ref-counted background leases (asset exports and headless AppIntent commands) keep transport alive with `fg: 0`.
+    var backgroundLeases: [UUID: BackgroundLease] = [:]
     var phase: ConnectionPhase = .idle
     var settings: BrokerSettings?
     var endpoints: [BrokerEndpoint] = []
@@ -105,7 +104,7 @@ public actor PhoneEngine: RemoteBackend {
     var subscribed = false
     var presenceSettled = false
     var foregroundPublished = false
-    var exportPresencePublished = false
+    var backgroundPresencePublished = false
     /// A new file promise waits until an already-started goodbye has released the old connection.
     var departing = false
     /// The token of the link probe in flight until it comes back (`PhoneEngine+Repair.swift`).
@@ -182,6 +181,8 @@ public actor PhoneEngine: RemoteBackend {
     /// Todo requests waiting for their answer (`PhoneEngine+Todos.swift`), and the Macs whose todo
     /// changes the screen wants to hear about.
     var todoBoxes: [String: ReplyMailbox<TodoReply>] = [:]
+    /// Pending `away.set` / `away.session.set` + `resync("away")` confirmation waiters (`PhoneEngine+Away.swift`).
+    var awayConfirmBoxes: [UUID: AwayConfirmMailbox] = [:]
     /// The project screen and answer forms can be waiting for the same Mac's list.
     var todoListReaders: [String: [UUID: CheckedContinuation<ProjectTodos, Error>]] = [:]
     var wantedTodoWatches: Set<String> = []
@@ -235,8 +236,8 @@ public actor PhoneEngine: RemoteBackend {
             runtime.marks = Dictionary((meta.marks ?? []).map { ($0.key, $0) }, uniquingKeysWith: { _, later in later })
             macs[record.macId] = runtime
         }
-        // If setForeground(true) ran before start() finished loading vault settings/pairings, connect now.
-        if foreground || !assetExports.isEmpty {
+        // If setForeground(true) or a background lease ran before start() finished loading vault settings/pairings, connect now.
+        if foreground || hasBackgroundLeases {
             startDirectPeers()
             startConnecting()
         }
@@ -289,7 +290,7 @@ public actor PhoneEngine: RemoteBackend {
         if !value, pairingFlow?.isDirect == true { await cancelPairing() }
         foreground = value
         if value {
-            for id in exportingMacIds where isDirectMac(id) && directSockets[id] != nil {
+            for id in leasedMacIds where isDirectMac(id) && directSockets[id] != nil {
                 await sendHello(id, attempt: 1)
             }
             startDirectPeers()
@@ -299,12 +300,12 @@ public actor PhoneEngine: RemoteBackend {
                 maybeAutoConnectDirect(id)
                 await reopenWatches(id)
             }
-        } else if !assetExports.isEmpty {
+        } else if hasBackgroundLeases {
             foregroundPublished = false
-            exportPresencePublished = false
+            backgroundPresencePublished = false
             flushTrafficLedgerToDisk()
             await suspendWatches()
-            await reconcileBackgroundExports(enteringBackground: true)
+            await reconcileBackgroundLeases(enteringBackground: true)
         } else {
             flushTrafficLedgerToDisk()
             await goodbye()
@@ -312,7 +313,7 @@ public actor PhoneEngine: RemoteBackend {
             // in the meantime (a system alert, the notification center …), its `startConnecting` found the
             // old link still up and did nothing, and the goodbye then dropped that link: the app would
             // sit there disconnected, in the foreground, until the next change of scene phase.
-            if foreground || !assetExports.isEmpty { startDirectPeers(); startConnecting() }
+            if foreground || hasBackgroundLeases { startDirectPeers(); startConnecting() }
         }
         publish()
     }
@@ -366,36 +367,13 @@ public actor PhoneEngine: RemoteBackend {
         phase = .idle
     }
 
-    private func publishOfflinePresence() async {
+    func publishOfflinePresence() async {
         if case .connected = phase, let settings {
             let presence = Presence(o: 0, t: clock.nowMs() / 1000, r: "phone", fg: 0)
             if let payload = try? AHJSON.encoder.encode(presence) {
                 _ = await publishPayload(topic: Wire.topicPresence(user: settings.username, deviceId: vault.phoneId()), payload: payload, retain: true)
             }
         }
-    }
-
-    func reconcileBackgroundExports(enteringBackground: Bool = false) async {
-        guard !foreground else { return }
-        for id in macs.keys where isDirectMac(id) && !exportingMacIds.contains(id) && directPeerState[id] != .idle {
-            stopDirectPeer(id)
-            resetPeer(id)
-            directPeerState[id] = .idle
-        }
-        updateDirectBrowser()
-        if enteringBackground {
-            for id in exportingMacIds where isDirectMac(id) && directSockets[id] != nil {
-                await sendHello(id, attempt: 1)
-            }
-        }
-        guard !foreground else { return }
-        if wantsBrokerConnection() {
-            await exportBackgroundPresence()
-        } else {
-            await publishOfflinePresence()
-            reconcileBrokerConnection()
-        }
-        publish()
     }
 
     private var finishingBrokerPairing: Bool {
@@ -421,7 +399,7 @@ public actor PhoneEngine: RemoteBackend {
         subscribed = false
         presenceSettled = false
         foregroundPublished = false
-        exportPresencePublished = false
+        backgroundPresencePublished = false
         pendingSubscriptions = []
         presenceCache = [:]
         probeToken = nil
@@ -451,6 +429,7 @@ public actor PhoneEngine: RemoteBackend {
         }
         failInterjects(for: id, with: .macOffline)
         failTodos(for: id, with: .macOffline)
+        failAwayConfirms(for: id, with: .macOffline)
         dropWatches(of: id)
         interruptTasks(of: id)
     }
@@ -495,7 +474,7 @@ public actor PhoneEngine: RemoteBackend {
 
     func wantsBrokerConnection() -> Bool {
         guard activeSettings != nil else { return false }
-        if !foreground { return exportingMacIds.contains { macs[$0] != nil && !isDirectMac($0) } }
+        if !foreground { return leasedMacIds.contains { macs[$0] != nil && !isDirectMac($0) } }
         return hasBrokerMac || pairingFlow?.isDirect == false
     }
 
@@ -654,7 +633,7 @@ public actor PhoneEngine: RemoteBackend {
         cancelTimer("connect")
         // Preserve in-flight background export downloads across retryable transport fallback attempts
         // until the replacement connection resyncs (auth failures still abort transfers immediately).
-        let keepTransfers = !authFailed && !assetExports.isEmpty && !downloads.isEmpty && !resumeTransfersOnSync.isEmpty
+        let keepTransfers = !authFailed && hasAssetExportLeases && !downloads.isEmpty && !resumeTransfersOnSync.isEmpty
         resetConnectionState(preserveTransfers: keepTransfers)
         if authFailed {
             if pairingFlow?.isDirect == false { failPairing(.authFailed) }
@@ -689,7 +668,12 @@ public actor PhoneEngine: RemoteBackend {
             await sendPairRequest()
         }
         if !subscribed, pendingSubscriptions.isEmpty {
+            let attempt = connectAttempt
             subscribed = true
+            if !foreground && hasBackgroundLeases {
+                await publishBackgroundPresence()
+            }
+            guard connectAttempt == attempt, case .connected = phase, subscribed else { return }
             after("settle", 2) { engine in await engine.presenceSettledFired() }
             for id in macs.keys.sorted() where !isDirectMac(id) { await evaluateHello(id) }
         }
@@ -708,7 +692,7 @@ public actor PhoneEngine: RemoteBackend {
     func ensureForegroundPresence() async {
         guard subscribed, let active = activeSettings else { return }
         if !foreground {
-            if !assetExports.isEmpty { await exportBackgroundPresence() }
+            if hasBackgroundLeases { await publishBackgroundPresence() }
             return
         }
         guard !foregroundPublished else { return }
@@ -771,6 +755,7 @@ public actor PhoneEngine: RemoteBackend {
                 if !mac.recoveringUpdate { failTransfers(for: device, with: .macOffline) }
                 failInterjects(for: device, with: .macOffline)
                 failTodos(for: device, with: .macOffline)
+                failAwayConfirms(for: device, with: .macOffline)
                 dropWatches(of: device)
                 interruptTasks(of: device)
             }

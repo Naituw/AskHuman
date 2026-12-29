@@ -154,7 +154,8 @@ public final class QuickTodoComposer {
         var target: QuickTodoTarget
     }
 
-    private static let targetKey = "ah.dev.quickTodoTarget"
+    public nonisolated static let targetDefaultsKey = "ah.dev.quickTodoTarget"
+    private static let targetKey = targetDefaultsKey
 
     public init(backend: RemoteBackend, defaults: UserDefaults = .standard) {
         self.backend = backend

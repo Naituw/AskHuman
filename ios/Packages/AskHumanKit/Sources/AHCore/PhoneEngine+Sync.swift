@@ -235,13 +235,19 @@ extension PhoneEngine {
     }
 
     /// The Mac's away state. Revisions only grow within a session (`hello.ack` starts a new one), so an
-    /// older or repeated state is dropped.
+    /// older or repeated state is dropped for cached state updates, while armed `Resync("away")`
+    /// confirmation waiters still observe unchanged revisions so background and no-op writes confirm cleanly.
     func onAwayState(_ macId: String, _ state: AwayState) {
         guard var mac = macs[macId], mac.epoch != nil else { return }
-        if let last = mac.awayRev, state.rev <= last { return }
-        mac.awayRev = state.rev
-        mac.away = state
-        macs[macId] = mac
+        let last = mac.awayRev
+        if last == nil || state.rev > last! {
+            mac.awayRev = state.rev
+            mac.away = state
+            macs[macId] = mac
+        }
+        if last == nil || state.rev >= last! {
+            observeAwayConfirmation(macId: macId, state: state)
+        }
     }
 
     /// The Mac's table of marks on its sessions (docs/specs/session-marks.md §4): the whole table each time, so a mark taken
@@ -274,7 +280,7 @@ extension PhoneEngine {
             // id): there is no full view to wait for, and what became of the request is for its inbox to say.
             if macs[macId]?.fetching.remove(error.ref) != nil { await requestResync(macId, stream: "inbox") }
         default:
-            break
+            failAwayConfirm(macId: macId, messageId: error.ref, with: .rejected(error.code))
         }
     }
 
@@ -302,6 +308,7 @@ extension PhoneEngine {
         failTransfers(for: macId, with: .unknownMac)
         failInterjects(for: macId, with: .unknownMac)
         failTodos(for: macId, with: .unknownMac)
+        failAwayConfirms(for: macId, with: .unknownMac)
         wantedTodoWatches.remove(macId)
         dropWatches(of: macId, forget: true)
         interruptTasks(of: macId, forget: true)
