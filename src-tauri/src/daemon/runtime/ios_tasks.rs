@@ -539,6 +539,7 @@ fn register_pending(
     phone_id: &str,
     client_msg_id: &str,
 ) {
+    let min_session_seq = state.agents.next_seq();
     state
         .pending_launches
         .lock()
@@ -549,8 +550,9 @@ fn register_pending(
             ios: Some((phone_id.to_string(), client_msg_id.to_string())),
             kind: record.kind,
             cwd: record.cwd.clone(),
-            task_sha256: record.task_sha256.clone(),
+            task_sha256: record.submitted_prompt_sha256(),
             source_session_id: None,
+            min_session_seq,
             created_at: now_secs(),
         });
 }

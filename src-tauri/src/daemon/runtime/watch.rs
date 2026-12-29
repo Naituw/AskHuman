@@ -1436,6 +1436,7 @@ pub(super) fn register_pending_launch_watch(
     config: &AppConfig,
     lang: Lang,
 ) {
+    let min_session_seq = state.agents.next_seq();
     state
         .pending_launches
         .lock()
@@ -1446,8 +1447,9 @@ pub(super) fn register_pending_launch_watch(
             ios: None,
             kind: record.kind,
             cwd: record.cwd.clone(),
-            task_sha256: record.task_sha256.clone(),
+            task_sha256: record.submitted_prompt_sha256(),
             source_session_id: record.launch_mode.source_session_id(),
+            min_session_seq,
             created_at: now_secs(),
         });
     let state = state.clone();
@@ -1485,17 +1487,41 @@ pub(super) async fn match_pending_launch_watch(
     cwd: Option<&str>,
     launch_id: Option<&str>,
     prompt_sha256: Option<&str>,
+    allow_content_match: bool,
 ) {
+    let candidate = state.agents.spawn_candidate(kind, session_id);
     let matched = {
         let mut pending = state.pending_launches.lock().unwrap();
         let now = now_secs();
         pending.retain(|item| now.saturating_sub(item.created_at) <= 60);
         let position = pending
             .iter()
-            .position(|item| pending_launch_matches(item, kind, cwd, launch_id, prompt_sha256));
+            .position(|item| pending_launch_matches_id(item, kind, cwd, launch_id))
+            .or_else(|| {
+                if !allow_content_match {
+                    return None;
+                }
+                let candidate = candidate.filter(|c| !c.already_bound && c.turn_gen <= 1)?;
+                pending.iter().position(|item| {
+                    candidate.seq >= item.min_session_seq
+                        && pending_launch_matches_prompt(item, kind, cwd, prompt_sha256)
+                })
+            });
         position.map(|index| pending.remove(index))
     };
     let Some(matched) = matched else { return };
+    let mut launch_changed = state.agents.set_launch_id(session_id, &matched.id);
+    if !owns_launch_id(state, session_id, &matched.id) {
+        return;
+    }
+    session_edit::apply_launch_mark(state, kind, session_id, &matched.id);
+    if let Some(parent) = matched.source_session_id.as_deref() {
+        launch_changed |= state.agents.set_fork_parent(session_id, parent);
+    }
+    if launch_changed {
+        state.agents.persist();
+        broadcast_agents_state(state);
+    }
     if let Some((phone_id, client_msg_id)) = matched.ios.as_ref() {
         // A task asked for from the phone: only that phone's gateway is told.
         if let Some(gateway) = ios_gateway(state) {
@@ -1506,12 +1532,6 @@ pub(super) async fn match_pending_launch_watch(
             );
         }
         return;
-    }
-    if let Some(parent) = matched.source_session_id.as_deref() {
-        if state.agents.set_fork_parent(session_id, parent) {
-            state.agents.persist();
-            broadcast_agents_state(state);
-        }
     }
     let snapshot = state.agents.snapshot();
     let seq = snapshot

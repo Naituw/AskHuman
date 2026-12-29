@@ -5992,7 +5992,11 @@ pub async fn new_task_launch(
                 eprintln!("[askhuman] new task: the mark was not handed to the daemon: {error}");
             }
         }
+        // Register the launch with the daemon before opening the terminal so shared-host hooks
+        // (such as `codex app-server`) can match the new session back to its launch id and mark.
+        runtime.block_on(crate::client::register_launch(&record));
         if let Err(error) = crate::integrations::agent_launch::open_terminal(&record) {
+            runtime.block_on(crate::client::cancel_launch(record.id.clone()));
             prepared.cleanup();
             crate::todo_attachments::cleanup_delivery(&delivery_request_id);
             return Err(format!("{error:#}"));

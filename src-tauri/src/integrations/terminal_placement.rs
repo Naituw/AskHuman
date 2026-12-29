@@ -118,6 +118,23 @@ pub struct SpawnPlacementResult {
     pub dock_update: Option<RexDockSpawnUpdate>,
 }
 
+impl SpawnPlacementResult {
+    /// Canonical terminal identifier matching `agents::detect::terminal_kind`.
+    pub fn terminal_kind(&self) -> Option<&'static str> {
+        if self.rex.is_some() {
+            return Some("rex");
+        }
+        match self.terminal_name.as_str() {
+            "Rex" => Some("rex"),
+            "Terminal.app" => Some("apple-terminal"),
+            "iTerm2" => Some("iterm2"),
+            "tmux" => Some("tmux"),
+            "Windows Terminal" | "Windows Console" => Some("windows-terminal"),
+            _ => None,
+        }
+    }
+}
+
 /// Open a terminal for a spawned child `LaunchRecord`, placing it beside/inside the parent's
 /// native terminal surface when supported and falling back cleanly otherwise.
 pub fn open_spawn_terminal(
@@ -1327,6 +1344,27 @@ end run"#
                     assert_eq!(vars[2], "-e");
                     assert!(vars[3].starts_with("ASKHUMAN_RESOLVED_TARGET_V1="));
                 }
+            }
+        }
+
+        #[test]
+        fn placement_result_maps_canonical_terminal_kinds() {
+            for (name, expected) in [
+                ("Rex", Some("rex")),
+                ("Terminal.app", Some("apple-terminal")),
+                ("iTerm2", Some("iterm2")),
+                ("tmux", Some("tmux")),
+                ("Windows Terminal", Some("windows-terminal")),
+                ("Windows Console", Some("windows-terminal")),
+                ("gnome-terminal", None),
+            ] {
+                let result = SpawnPlacementResult {
+                    placement_label: name.into(),
+                    terminal_name: name.into(),
+                    rex: None,
+                    dock_update: None,
+                };
+                assert_eq!(result.terminal_kind(), expected, "{name}");
             }
         }
     }

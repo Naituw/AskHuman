@@ -400,28 +400,73 @@ pub fn is_unified_grok_file(path_or_name: &str) -> bool {
         .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
 }
 
+/// Outcome of walking a hook or tool process chain for an Agent ancestor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PidResolution {
+    /// Dedicated per-session Agent process PID.
+    Session(u32),
+    /// Shared multi-session host daemon (`codex app-server`, `agy acp`, `agent-host-daemon`).
+    /// Its PID and inherited environment are shared across sessions and cannot identify one session.
+    SharedHost,
+    /// No matching Agent ancestor was found.
+    None,
+}
+
+impl PidResolution {
+    pub fn pid(self) -> Option<u32> {
+        match self {
+            Self::Session(pid) => Some(pid),
+            Self::SharedHost | Self::None => None,
+        }
+    }
+
+    pub fn is_shared_host(self) -> bool {
+        matches!(self, Self::SharedHost)
+    }
+}
+
+/// Walk upward from `start_pid` and classify the nearest matching non-self Agent ancestor.
+pub fn resolve_agent_pid(kind: AgentKind, start_pid: u32) -> PidResolution {
+    let chain = process_chain(start_pid);
+    resolve_agent_pid_in_chain(kind, &chain)
+}
+
+fn resolve_agent_pid_in_chain(kind: AgentKind, chain: &[ProcEntry]) -> PidResolution {
+    for entry in chain.iter().filter(|e| !is_self(e)) {
+        if is_shared_agent_host_daemon(entry) {
+            if matches!(kind, AgentKind::Grok | AgentKind::Cursor) {
+                return PidResolution::SharedHost;
+            }
+            continue;
+        }
+        // Check shared multi-session daemons before `matches_agent` so wrapper commands such as
+        // `node /opt/homebrew/bin/codex app-server --listen unix://` classify as SharedHost too.
+        if kind == AgentKind::Codex && is_shared_app_server(entry) {
+            return PidResolution::SharedHost;
+        }
+        if kind == AgentKind::Antigravity && is_shared_agy_acp(entry) {
+            return PidResolution::SharedHost;
+        }
+        if !matches_agent(entry, kind) {
+            continue;
+        }
+        return PidResolution::Session(entry.pid);
+    }
+    PidResolution::None
+}
+
 /// 从 `start_pid` 向上回溯进程树，返回第一个命中指定家族、且非自身的祖先 pid。
 /// 找不到时返回 `None` → 调用方落 TTL 兜底。
 ///
 /// spec D25/D27：Codex 命中的祖先若是**共享 app-server 守护**（`is_shared_app_server`）→ 返回
 /// `None`（walk 只会命中它、拿不到 TUI pid；该会话按「无 pid」路径治理，见 registry）。
 pub fn walk_agent_pid(kind: AgentKind, start_pid: u32) -> Option<u32> {
-    let chain = process_chain(start_pid);
-    walk_agent_pid_in_chain(kind, &chain)
+    resolve_agent_pid(kind, start_pid).pid()
 }
 
+#[cfg(test)]
 fn walk_agent_pid_in_chain(kind: AgentKind, chain: &[ProcEntry]) -> Option<u32> {
-    let matched = chain
-        .iter()
-        .filter(|e| !is_self(e) && !is_shared_agent_host_daemon(e))
-        .find(|e| matches_agent(e, kind))?;
-    if kind == AgentKind::Codex && is_shared_app_server(matched) {
-        return None;
-    }
-    if kind == AgentKind::Antigravity && is_shared_agy_acp(matched) {
-        return None;
-    }
-    Some(matched.pid)
+    resolve_agent_pid_in_chain(kind, chain).pid()
 }
 
 /// 从 `start_pid` 向上回溯，返回最近的（非自身）Agent 祖先及其家族。
@@ -2689,6 +2734,76 @@ mod antigravity_detection_tests {
         let agy_acp_chain = vec![child.clone(), agy_acp];
         assert_eq!(walk_any_agent_in_chain(&agy_acp_chain), None);
         assert!(has_any_agent_ancestor_in_chain(&agy_acp_chain));
+        assert_eq!(
+            resolve_agent_pid_in_chain(AgentKind::Codex, &app_server_chain),
+            PidResolution::SharedHost
+        );
+        assert_eq!(
+            resolve_agent_pid_in_chain(
+                AgentKind::Codex,
+                &[
+                    child.clone(),
+                    ProcEntry {
+                        pid: 408,
+                        ppid: 1,
+                        comm: "node".into(),
+                        command: "node /opt/homebrew/bin/codex app-server --listen unix://".into(),
+                    }
+                ]
+            ),
+            PidResolution::SharedHost
+        );
+        assert_eq!(
+            resolve_agent_pid_in_chain(AgentKind::Antigravity, &agy_acp_chain),
+            PidResolution::SharedHost
+        );
+        assert_eq!(
+            resolve_agent_pid_in_chain(
+                AgentKind::Grok,
+                &[
+                    child.clone(),
+                    ProcEntry {
+                        pid: 405,
+                        ppid: 1,
+                        comm: "grok-agents".into(),
+                        command: "/opt/cursor/grok-agents --stdio".into(),
+                    }
+                ]
+            ),
+            PidResolution::SharedHost
+        );
+        assert_eq!(
+            resolve_agent_pid_in_chain(
+                AgentKind::Codex,
+                &[
+                    child.clone(),
+                    ProcEntry {
+                        pid: 406,
+                        ppid: 1,
+                        comm: "codex".into(),
+                        command:
+                            "/opt/bin/codex --dangerously-bypass-approvals-and-sandbox -- task"
+                                .into(),
+                    }
+                ]
+            ),
+            PidResolution::Session(406)
+        );
+        assert_eq!(
+            resolve_agent_pid_in_chain(
+                AgentKind::Codex,
+                &[
+                    child.clone(),
+                    ProcEntry {
+                        pid: 407,
+                        ppid: 1,
+                        comm: "zsh".into(),
+                        command: "-zsh".into(),
+                    }
+                ]
+            ),
+            PidResolution::None
+        );
 
         let human_shell = ProcEntry {
             pid: 404,

@@ -1618,6 +1618,9 @@ struct PendingSpawn {
     agent: AgentKind,
     permission: SpawnPermission,
     cwd: String,
+    task_sha256: String,
+    min_session_seq: u64,
+    armed: bool,
     parent_kind: Option<AgentKind>,
     parent_session_id: Option<String>,
     spawn_label: Option<String>,
@@ -1625,12 +1628,34 @@ struct PendingSpawn {
     spawn_depth: u8,
     supervisor: Option<(AgentKind, String)>,
     placement_label: Option<String>,
+    terminal: Option<String>,
     created_at: Instant,
     keep_open: bool,
     process_ownership: Option<LaunchProcessOwnership>,
     rex: Option<OwnedRexBlock>,
     waiting_trust: bool,
     resolved_session: Option<(AgentKind, String, u64)>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct SpawnObservation {
+    pub launch_id: Option<String>,
+    pub bound: bool,
+}
+
+fn same_cwd(reported: &str, expected: &str) -> bool {
+    if crate::path_identity::equivalent(reported, expected) {
+        return true;
+    }
+    match (
+        std::fs::canonicalize(reported),
+        std::fs::canonicalize(expected),
+    ) {
+        (Ok(left), Ok(right)) => {
+            crate::path_identity::equivalent(&left.to_string_lossy(), &right.to_string_lossy())
+        }
+        _ => false,
+    }
 }
 
 impl PendingSpawns {
@@ -1686,7 +1711,8 @@ impl PendingSpawns {
     }
 
     pub(super) fn arm(&mut self, key: &str, launch_id: &str) -> Result<(), String> {
-        let pending = self.0.remove(key).ok_or("spawnExpired")?;
+        let mut pending = self.0.remove(key).ok_or("spawnExpired")?;
+        pending.armed = true;
         self.0.insert(launch_id.to_owned(), pending);
         Ok(())
     }
@@ -1763,6 +1789,7 @@ impl PendingSpawn {
             self.spawn_depth,
             self.supervisor.clone(),
             self.placement_label.clone(),
+            self.terminal.clone(),
             self.keep_open,
             self.permission,
             ownership,
@@ -1790,31 +1817,97 @@ impl PendingSpawn {
     }
 }
 
+fn replay_settled_turn_end_under_routing(
+    state: &Arc<ServerState>,
+    routing: &mut Routing,
+    kind: AgentKind,
+    sid: &str,
+) {
+    // Call only after releasing `pending_spawns` so downstream status broadcasts cannot re-enter it.
+    if let Some(rec) = state
+        .agents
+        .active_record(kind, sid)
+        .filter(|r| r.state == AgentState::Idle && r.turn_gen > 0)
+    {
+        let failed = rec
+            .last_turn_result
+            .as_ref()
+            .is_some_and(|r| r.outcome.needs_attention());
+        turn_ended_under_routing(state, routing, kind, sid, failed);
+    }
+}
+
 // The hook can arrive before open_spawn_terminal returns the actual placement.
 // Whichever side arrives second binds the complete lineage exactly once.
-pub(super) fn observe_spawn(state: &ServerState, id: &str, kind: AgentKind, sid: &str) -> bool {
+// Shared multi-session hosts (such as `codex app-server --managed-daemon`) do not pass per-launch
+// environment variables to hooks, so they match by `(kind, cwd, prompt_sha256)` for new sessions
+// created after the spawn was reserved.
+pub(super) fn observe_spawn(
+    state: &ServerState,
+    launch_id: Option<&str>,
+    kind: AgentKind,
+    sid: &str,
+    cwd: Option<&str>,
+    prompt_sha256: Option<&str>,
+    allow_content_match: bool,
+) -> SpawnObservation {
     let mut pending = state.pending_spawns.lock().unwrap();
     pending.prune();
-    let Some(p) = pending.0.get_mut(id) else {
-        return false;
+    let Some(candidate) = state.agents.spawn_candidate(kind, sid) else {
+        return SpawnObservation::default();
     };
-    if p.agent != kind || p.resolved_session.is_some() {
-        return false;
+    if candidate.already_bound {
+        return SpawnObservation::default();
     }
-    let Some(generation) = state.agents.process_gen_of(kind, sid) else {
-        return false;
+    let direct_id = launch_id.and_then(|id| {
+        let p = pending.0.get(id)?;
+        (p.armed
+            && p.agent == kind
+            && p.resolved_session.is_none()
+            && cwd.is_none_or(|reported| same_cwd(reported, &p.cwd)))
+        .then(|| id.to_owned())
+    });
+    let matched_id = direct_id.or_else(|| {
+        if !allow_content_match || candidate.turn_gen > 1 {
+            return None;
+        }
+        let (reported_cwd, prompt_hash) = (cwd?, prompt_sha256?);
+        pending
+            .0
+            .iter()
+            .filter(|(_, p)| {
+                p.armed
+                    && p.agent == kind
+                    && p.resolved_session.is_none()
+                    && !p.task_sha256.is_empty()
+                    && p.task_sha256 == prompt_hash
+                    && candidate.seq >= p.min_session_seq
+                    && same_cwd(reported_cwd, &p.cwd)
+            })
+            .min_by_key(|(_, p)| p.created_at)
+            .map(|(id, _)| id.clone())
+    });
+    let Some(matched_id) = matched_id else {
+        return SpawnObservation::default();
     };
+    let p = pending
+        .0
+        .get_mut(&matched_id)
+        .expect("matched launch exists");
     let ready = p.placement_label.is_some();
-    if ready && !p.bind(state, sid, generation) {
-        pending.0.remove(id);
-        return false;
+    if ready && !p.bind(state, sid, candidate.process_gen) {
+        pending.0.remove(&matched_id);
+        return SpawnObservation::default();
     }
-    p.resolved_session = Some((kind, sid.into(), generation));
+    p.resolved_session = Some((kind, sid.into(), candidate.process_gen));
     #[cfg(target_os = "macos")]
     if let Some(block) = &p.rex {
         state.rex_docks.bind_session(block, sid);
     }
-    ready
+    SpawnObservation {
+        launch_id: Some(matched_id),
+        bound: ready,
+    }
 }
 
 fn resolve_spawn_permission(
@@ -1941,6 +2034,7 @@ fn reserve_slot(
         return Err("tooManyPendingSpawns");
     }
     let mut entry = entry.clone();
+    entry.min_session_seq = state.agents.next_seq();
     if let Some((kind, id)) = entry.parent_kind.zip(entry.parent_session_id.as_deref()) {
         if !state.agents.has_active_session(kind, id) {
             return Err("supervisorNotActive");
@@ -2117,10 +2211,11 @@ async fn place_and_bind(
     #[cfg(target_os = "macos")]
     let child_entry;
     let bound = {
-        let _routing = state.collab_supervision.routing.lock().unwrap();
+        let mut routing = state.collab_supervision.routing.lock().unwrap();
         let mut pending = state.pending_spawns.lock().unwrap();
         let p = pending.0.get_mut(&reservation.key).ok_or("spawnExpired")?;
         p.placement_label = Some(started.placement_label.clone());
+        p.terminal.clone_from(&started.terminal);
         p.keep_open = started.keep_open;
         p.process_ownership.clone_from(&started.process_ownership);
         p.rex.clone_from(&started.rex);
@@ -2135,10 +2230,17 @@ async fn place_and_bind(
         {
             child_entry = p.dock_child();
         }
-        if let Some((_, sid, generation)) = &p.resolved_session {
-            if !p.bind(state, sid, *generation) {
+        let settled = if let Some((kind, sid, generation)) = p.resolved_session.clone() {
+            if !p.bind(state, &sid, generation) {
                 return Err("lineageConflict".into());
             }
+            Some((kind, sid))
+        } else {
+            None
+        };
+        drop(pending);
+        if let Some((kind, sid)) = settled {
+            replay_settled_turn_end_under_routing(state, &mut routing, kind, &sid);
             true
         } else {
             false
@@ -2489,10 +2591,17 @@ async fn spawn(
         keep_open,
         label: label.clone().or_else(|| title.clone()),
     };
+    let task_sha256 = {
+        use sha2::{Digest, Sha256};
+        format!("{:x}", Sha256::digest(task.trim().as_bytes()))
+    };
     let entry = PendingSpawn {
         agent,
         permission,
         cwd: cwd.clone(),
+        task_sha256,
+        min_session_seq: 0,
+        armed: false,
         parent_kind: from_kind,
         parent_session_id: parent_id.clone(),
         spawn_label: label.clone(),
@@ -2500,6 +2609,7 @@ async fn spawn(
         spawn_depth: depth,
         supervisor: supervisor.map(|(k, s)| (k, s.into())),
         placement_label: None,
+        terminal: None,
         keep_open,
         process_ownership: None,
         rex: None,
@@ -5510,6 +5620,9 @@ mod tests {
             agent: AgentKind::Pi,
             permission: SpawnPermission::AgentDefault,
             cwd: "/tmp".into(),
+            task_sha256: String::new(),
+            min_session_seq: 0,
+            armed: true,
             parent_kind: Some(AgentKind::Codex),
             parent_session_id: Some("parent".into()),
             spawn_label: Some("review".into()),
@@ -5517,6 +5630,7 @@ mod tests {
             spawn_depth: 1,
             supervisor: Some((AgentKind::Codex, "parent".into())),
             placement_label: Some("tab".into()),
+            terminal: None,
             keep_open: false,
             process_ownership: None,
             rex: None,
@@ -5656,9 +5770,42 @@ mod tests {
             );
             assert_eq!(pending.cwd("launch", AgentKind::Dsh), None);
         }
-        assert!(!observe_spawn(&state, "launch", AgentKind::Dsh, "wrong"));
-        assert!(observe_spawn(&state, "launch", AgentKind::Pi, "child"));
-        assert!(!observe_spawn(&state, "launch", AgentKind::Pi, "other"));
+        assert!(
+            !observe_spawn(
+                &state,
+                Some("launch"),
+                AgentKind::Dsh,
+                "wrong",
+                None,
+                None,
+                false
+            )
+            .bound
+        );
+        assert!(
+            observe_spawn(
+                &state,
+                Some("launch"),
+                AgentKind::Pi,
+                "child",
+                None,
+                None,
+                false
+            )
+            .bound
+        );
+        assert!(
+            !observe_spawn(
+                &state,
+                Some("launch"),
+                AgentKind::Pi,
+                "other",
+                None,
+                None,
+                false
+            )
+            .bound
+        );
         assert_eq!(
             wait_for_spawn(&state, "launch").await.as_deref(),
             Some("child")
@@ -6080,6 +6227,7 @@ mod tests {
             session_id: None,
             launch_id: Some("launch".into()),
             placement_label: String::new(),
+            terminal: Some("rex".into()),
             keep_open: false,
             process_ownership: None,
             #[cfg(target_os = "macos")]
@@ -8733,6 +8881,7 @@ mod supervision_tests {
                 1,
                 Some(sup),
                 Some("split".into()),
+                Some("rex".into()),
                 false,
                 SpawnPermission::AgentDefault,
                 Some(LaunchProcessOwnership {
@@ -9319,6 +9468,7 @@ mod supervision_tests {
                     1,
                     Some(sup.clone()),
                     None,
+                    None,
                     false,
                     SpawnPermission::AgentDefault,
                     Some(LaunchProcessOwnership {
@@ -9495,6 +9645,7 @@ mod supervision_tests {
                 1,
                 Some(sup),
                 None,
+                Some("rex".into()),
                 false,
                 SpawnPermission::AgentDefault,
                 Some(owner),
@@ -9516,6 +9667,9 @@ mod supervision_tests {
                 agent: CHILD,
                 permission: SpawnPermission::AgentDefault,
                 cwd: "/tmp".into(),
+                task_sha256: String::new(),
+                min_session_seq: 0,
+                armed: true,
                 parent_kind: Some(PARENT),
                 parent_session_id: Some(SID.into()),
                 spawn_label: None,
@@ -9523,6 +9677,7 @@ mod supervision_tests {
                 spawn_depth: 1,
                 supervisor: caller().session(),
                 placement_label: None,
+                terminal: None,
                 keep_open: false,
                 process_ownership: None,
                 rex: None,
@@ -9926,7 +10081,7 @@ mod supervision_tests {
                 .unwrap()
                 .reserve("launch".into(), pending())
                 .unwrap();
-            assert!(!observe_spawn(&state, "launch", CHILD, "hook"));
+            assert!(!observe_spawn(&state, Some("launch"), CHILD, "hook", None, None, false).bound);
             state.agents.apply_event(
                 CHILD,
                 LifecycleEvent::SessionStart,
@@ -10433,6 +10588,689 @@ mod supervision_tests {
                 .expect("approved_end must survive >TASK_STALE wait and arm due_at");
             assert_eq!(armed.turn_gen, gen_after_start);
             assert_eq!(armed.due_at, Some(armed.completed_at.unwrap() + 600));
+        }
+
+        #[tokio::test]
+        async fn codex_shared_app_server_stale_launch_id_binds_new_spawn_without_poisoning_others()
+        {
+            isolated!(
+                codex_shared_app_server_stale_launch_id_binds_new_spawn_without_poisoning_others
+            );
+            use crate::agents::detect::PidResolution;
+            use sha2::{Digest, Sha256};
+
+            let dir = tempfile::tempdir().unwrap();
+            let state = fixture(dir.path());
+            let shared_pid = 99_001;
+            let stale_launch = "11111111-1111-4111-8111-111111111111";
+            let fresh_launch = "22222222-2222-4222-8222-222222222222";
+            let wt_a = dir.path().join("wt-codex-a");
+            std::fs::create_dir_all(&wt_a).unwrap();
+            let wt_a_canon = std::fs::canonicalize(&wt_a)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let task = "Fix shared Codex app-server launch binding";
+            let task_sha = format!("{:x}", Sha256::digest(task.as_bytes()));
+
+            // Earlier Codex launch already claimed `stale_launch`.
+            state.agents.upsert_working(
+                AgentKind::Codex,
+                "old-child",
+                None,
+                Some(wt_a_canon.clone()),
+            );
+            assert!(state.agents.set_launch_id("old-child", stale_launch));
+
+            // Reserve then arm a fresh Codex collab spawn in `wt_a`.
+            let rex_block = OwnedRexBlock {
+                server: None,
+                session_id: "rex".into(),
+                window_id: "win-1".into(),
+                block_id: "block-fresh".into(),
+                parent_window_id: Some("win-1".into()),
+                parent_block_id: Some("master".into()),
+                dedicated_window: false,
+                launch_id: fresh_launch.into(),
+            };
+            let entry = PendingSpawn {
+                agent: AgentKind::Codex,
+                permission: SpawnPermission::AgentDefault,
+                cwd: wt_a_canon.clone(),
+                task_sha256: task_sha.clone(),
+                min_session_seq: state.agents.next_seq(),
+                armed: false,
+                parent_kind: Some(PARENT),
+                parent_session_id: Some(SID.into()),
+                spawn_label: Some("codex-track".into()),
+                title: None,
+                spawn_depth: 1,
+                supervisor: Some((PARENT, SID.into())),
+                placement_label: Some("Rex · split".into()),
+                terminal: Some("rex".into()),
+                keep_open: false,
+                process_ownership: Some(LaunchProcessOwnership {
+                    launch_id: fresh_launch.into(),
+                    has_wrapper: true,
+                    ctrl_socket_path: None,
+                }),
+                rex: Some(rex_block),
+                created_at: Instant::now(),
+                waiting_trust: false,
+                resolved_session: None,
+            };
+            state
+                .pending_spawns
+                .lock()
+                .unwrap()
+                .reserve("audit-key".into(), entry)
+                .unwrap();
+
+            // Before `arm()`, an un-armed reservation must not be matched by content hash.
+            state.agents.cache_pid_resolution_for_test(
+                "premature-child",
+                shared_pid,
+                PidResolution::SharedHost,
+            );
+            ipc_event(
+                &state,
+                serde_json::from_value(json!({
+                    "type": "agentEvent",
+                    "agent": "codex",
+                    "event": "turn-start",
+                    "session_id": "premature-child",
+                    "hint_pid": shared_pid,
+                    "cwd": wt_a_canon,
+                    "launch_id": stale_launch,
+                    "prompt_sha256": task_sha,
+                }))
+                .unwrap(),
+            )
+            .await;
+            assert!(
+                !state
+                    .agents
+                    .active_record(AgentKind::Codex, "premature-child")
+                    .unwrap()
+                    .spawned_by_collab
+            );
+
+            state
+                .pending_spawns
+                .lock()
+                .unwrap()
+                .arm("audit-key", fresh_launch)
+                .unwrap();
+
+            // A dedicated (non-SharedHost) session without LAUNCH_ID_ENV must not hijack the
+            // armed spawn by prompt hash alone.
+            ipc_event(
+                &state,
+                serde_json::from_value(json!({
+                    "type": "agentEvent",
+                    "agent": "codex",
+                    "event": "turn-start",
+                    "session_id": "dedicated-unrelated",
+                    "pid": 4242,
+                    "cwd": wt_a_canon,
+                    "prompt_sha256": task_sha,
+                }))
+                .unwrap(),
+            )
+            .await;
+            assert!(
+                !state
+                    .agents
+                    .active_record(AgentKind::Codex, "dedicated-unrelated")
+                    .unwrap()
+                    .spawned_by_collab
+            );
+
+            // Shared app-server fires SessionStart and UserPromptSubmit carrying stale_launch.
+            state.agents.cache_pid_resolution_for_test(
+                "fresh-codex-child",
+                shared_pid,
+                PidResolution::SharedHost,
+            );
+            let session_start = serde_json::from_value(json!({
+                "type": "agentEvent",
+                "agent": "codex",
+                "event": "session-start",
+                "session_id": "fresh-codex-child",
+                "hint_pid": shared_pid,
+                "cwd": wt_a_canon,
+                "launch_id": stale_launch,
+            }))
+            .unwrap();
+            ipc_event(&state, session_start).await;
+
+            let turn_start = serde_json::from_value(json!({
+                "type": "agentEvent",
+                "agent": "codex",
+                "event": "turn-start",
+                "session_id": "fresh-codex-child",
+                "hint_pid": shared_pid,
+                "cwd": wt_a_canon,
+                "launch_id": stale_launch,
+                "prompt_sha256": task_sha,
+            }))
+            .unwrap();
+            ipc_event(&state, turn_start).await;
+
+            let child = state
+                .agents
+                .active_record(AgentKind::Codex, "fresh-codex-child")
+                .expect("fresh codex child registered");
+            assert!(child.spawned_by_collab);
+            assert_eq!(child.parent_session_id.as_deref(), Some(SID));
+            assert_eq!(child.supervisor_session_id.as_deref(), Some(SID));
+            assert_eq!(child.spawn_label.as_deref(), Some("codex-track"));
+            assert_eq!(child.spawn_depth, Some(1));
+            assert_eq!(child.placement_label.as_deref(), Some("Rex · split"));
+            assert_eq!(child.launch_id.as_deref(), Some(fresh_launch));
+            assert_eq!(child.terminal.as_deref(), Some("rex"));
+
+            // A later ordinary user session on the same shared app-server inherits stale_launch
+            // and must stay completely unbound and unpoisoned.
+            state.agents.cache_pid_resolution_for_test(
+                "ordinary-user-codex",
+                shared_pid,
+                PidResolution::SharedHost,
+            );
+            let user_turn = serde_json::from_value(json!({
+                "type": "agentEvent",
+                "agent": "codex",
+                "event": "turn-start",
+                "session_id": "ordinary-user-codex",
+                "hint_pid": shared_pid,
+                "cwd": wt_a_canon,
+                "launch_id": stale_launch,
+                "prompt_sha256": format!("{:x}", Sha256::digest(b"unrelated user question")),
+            }))
+            .unwrap();
+            ipc_event(&state, user_turn).await;
+
+            let user = state
+                .agents
+                .active_record(AgentKind::Codex, "ordinary-user-codex")
+                .expect("ordinary user codex registered");
+            assert!(!user.spawned_by_collab);
+            assert_eq!(user.parent_session_id, None);
+            assert_eq!(user.supervisor_session_id, None);
+            assert_eq!(user.launch_id, None);
+        }
+
+        #[tokio::test]
+        async fn codex_shared_app_server_isolates_concurrent_spawns_and_ordinary_sessions() {
+            isolated!(codex_shared_app_server_isolates_concurrent_spawns_and_ordinary_sessions);
+            use crate::agents::detect::PidResolution;
+            use sha2::{Digest, Sha256};
+
+            let dir = tempfile::tempdir().unwrap();
+            let state = fixture(dir.path());
+            let shared_pid = 99_100;
+            let stale_launch = "aaaaaaaa-1111-4111-8111-111111111111";
+            let launch_a = "bbbbbbbb-2222-4222-8222-222222222222";
+            let launch_b = "cccccccc-3333-4333-8333-333333333333";
+            let launch_x = "dddddddd-4444-4444-8444-444444444444";
+            let launch_y = "eeeeeeee-5555-4555-8555-555555555555";
+            let launch_trust = "ffffffff-6666-4666-8666-666666666666";
+
+            let wt_a = dir.path().join("wt-a");
+            let wt_b = dir.path().join("wt-b");
+            let wt_same = dir.path().join("wt-same");
+            for path in [&wt_a, &wt_b, &wt_same] {
+                std::fs::create_dir_all(path).unwrap();
+            }
+            let canon = |p: &std::path::Path| {
+                std::fs::canonicalize(p)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            let wt_a = canon(&wt_a);
+            let wt_b = canon(&wt_b);
+            let wt_same = canon(&wt_same);
+            let hash = |s: &str| format!("{:x}", Sha256::digest(s.as_bytes()));
+
+            // Pre-existing ordinary session in wt_a started BEFORE any pending spawn.
+            state.agents.cache_pid_resolution_for_test(
+                "preexisting-user",
+                shared_pid,
+                PidResolution::SharedHost,
+            );
+            ipc_event(
+                &state,
+                serde_json::from_value(json!({
+                    "type": "agentEvent",
+                    "agent": "codex",
+                    "event": "session-start",
+                    "session_id": "preexisting-user",
+                    "hint_pid": shared_pid,
+                    "cwd": wt_a,
+                    "launch_id": stale_launch,
+                }))
+                .unwrap(),
+            )
+            .await;
+
+            // Arm two concurrent spawns in different worktrees with the EXACT SAME prompt,
+            // plus two concurrent spawns in the SAME worktree with different prompts,
+            // plus one pending spawn waiting at a trust prompt.
+            let arm_codex = |id: &str, cwd: &str, label: &str, task: &str, terminal: &str| {
+                let rex = (terminal == "rex").then(|| OwnedRexBlock {
+                    server: None,
+                    session_id: "rex".into(),
+                    window_id: "win".into(),
+                    block_id: format!("blk-{label}"),
+                    parent_window_id: Some("win".into()),
+                    parent_block_id: Some("master".into()),
+                    dedicated_window: false,
+                    launch_id: id.into(),
+                });
+                let entry = PendingSpawn {
+                    agent: AgentKind::Codex,
+                    permission: SpawnPermission::AgentDefault,
+                    cwd: cwd.into(),
+                    task_sha256: hash(task),
+                    min_session_seq: state.agents.next_seq(),
+                    armed: true,
+                    parent_kind: Some(PARENT),
+                    parent_session_id: Some(SID.into()),
+                    spawn_label: Some(label.into()),
+                    title: None,
+                    spawn_depth: 1,
+                    supervisor: Some((PARENT, SID.into())),
+                    placement_label: Some(format!("{terminal} · split")),
+                    terminal: Some(terminal.into()),
+                    keep_open: false,
+                    process_ownership: None,
+                    rex,
+                    created_at: Instant::now(),
+                    waiting_trust: false,
+                    resolved_session: None,
+                };
+                state
+                    .pending_spawns
+                    .lock()
+                    .unwrap()
+                    .reserve(id.into(), entry)
+                    .unwrap();
+            };
+
+            arm_codex(launch_a, &wt_a, "worker-a", "shared task text", "rex");
+            arm_codex(launch_b, &wt_b, "worker-b", "shared task text", "rex");
+            arm_codex(launch_x, &wt_same, "worker-x", "task X", "apple-terminal");
+            arm_codex(launch_y, &wt_same, "worker-y", "task Y", "rex");
+            arm_codex(launch_trust, &wt_a, "trust-child", "gated task", "rex");
+
+            // 1. Pre-existing user session submitting the exact same prompt in wt_a must NOT
+            //    hijack launch_a (seq < min_session_seq) and must not be poisoned by stale_launch.
+            ipc_event(
+                &state,
+                serde_json::from_value(json!({
+                    "type": "agentEvent",
+                    "agent": "codex",
+                    "event": "turn-start",
+                    "session_id": "preexisting-user",
+                    "hint_pid": shared_pid,
+                    "cwd": wt_a,
+                    "launch_id": stale_launch,
+                    "prompt_sha256": hash("shared task text"),
+                }))
+                .unwrap(),
+            )
+            .await;
+            let pre = state
+                .agents
+                .active_record(AgentKind::Codex, "preexisting-user")
+                .unwrap();
+            assert!(!pre.spawned_by_collab);
+            assert_eq!(pre.launch_id, None);
+
+            // 2. Brand-new ordinary user session in wt_a even carrying `launch_trust` via the
+            //    shared app-server env must NOT hijack `launch_trust` on SessionStart or with an
+            //    unrelated prompt on TurnStart.
+            state.agents.cache_pid_resolution_for_test(
+                "new-ordinary-user",
+                shared_pid,
+                PidResolution::SharedHost,
+            );
+            for (event, prompt) in [
+                ("session-start", None),
+                ("turn-start", Some(hash("ordinary user prompt"))),
+            ] {
+                ipc_event(
+                    &state,
+                    serde_json::from_value(json!({
+                        "type": "agentEvent",
+                        "agent": "codex",
+                        "event": event,
+                        "session_id": "new-ordinary-user",
+                        "hint_pid": shared_pid,
+                        "cwd": wt_a,
+                        "launch_id": launch_trust,
+                        "prompt_sha256": prompt,
+                    }))
+                    .unwrap(),
+                )
+                .await;
+            }
+            let ordinary = state
+                .agents
+                .active_record(AgentKind::Codex, "new-ordinary-user")
+                .unwrap();
+            assert!(!ordinary.spawned_by_collab);
+            assert_eq!(ordinary.parent_session_id, None);
+            assert_eq!(ordinary.launch_id, None);
+
+            // 3. Concurrent spawns arrive out of order: worker-b (stale env), worker-a (no env),
+            //    worker-y (stale env), worker-x (no env), and trust-child (after user confirmed).
+            let fire = |sid: &str, cwd: &str, env_launch: Option<&str>, task: &str| {
+                state.agents.cache_pid_resolution_for_test(
+                    sid,
+                    shared_pid,
+                    PidResolution::SharedHost,
+                );
+                let s_start = serde_json::from_value(json!({
+                    "type": "agentEvent",
+                    "agent": "codex",
+                    "event": "session-start",
+                    "session_id": sid,
+                    "hint_pid": shared_pid,
+                    "cwd": cwd,
+                    "launch_id": env_launch,
+                }))
+                .unwrap();
+                let t_start = serde_json::from_value(json!({
+                    "type": "agentEvent",
+                    "agent": "codex",
+                    "event": "turn-start",
+                    "session_id": sid,
+                    "hint_pid": shared_pid,
+                    "cwd": cwd,
+                    "launch_id": env_launch,
+                    "prompt_sha256": hash(task),
+                }))
+                .unwrap();
+                (s_start, t_start)
+            };
+
+            for (sid, cwd, env_launch, task) in [
+                (
+                    "child-b",
+                    wt_b.as_str(),
+                    Some(stale_launch),
+                    "shared task text",
+                ),
+                ("child-a", wt_a.as_str(), None, "shared task text"),
+                ("child-y", wt_same.as_str(), Some(stale_launch), "task Y"),
+                ("child-x", wt_same.as_str(), None, "task X"),
+                (
+                    "child-trust",
+                    wt_a.as_str(),
+                    Some(stale_launch),
+                    "gated task",
+                ),
+            ] {
+                let (s_start, t_start) = fire(sid, cwd, env_launch, task);
+                ipc_event(&state, s_start).await;
+                // Must not bind or inherit stale launch_id on SessionStart under SharedHost.
+                let mid = state.agents.active_record(AgentKind::Codex, sid).unwrap();
+                assert!(!mid.spawned_by_collab, "{sid} bound prematurely");
+                assert_eq!(mid.launch_id, None, "{sid} poisoned on SessionStart");
+                ipc_event(&state, t_start).await;
+            }
+
+            for (sid, expected_launch, expected_label, expected_terminal) in [
+                ("child-a", launch_a, "worker-a", "rex"),
+                ("child-b", launch_b, "worker-b", "rex"),
+                ("child-x", launch_x, "worker-x", "apple-terminal"),
+                ("child-y", launch_y, "worker-y", "rex"),
+                ("child-trust", launch_trust, "trust-child", "rex"),
+            ] {
+                let rec = state.agents.active_record(AgentKind::Codex, sid).unwrap();
+                assert!(rec.spawned_by_collab, "{sid}");
+                assert_eq!(rec.parent_session_id.as_deref(), Some(SID), "{sid}");
+                assert_eq!(rec.supervisor_session_id.as_deref(), Some(SID), "{sid}");
+                assert_eq!(rec.spawn_label.as_deref(), Some(expected_label), "{sid}");
+                assert_eq!(rec.launch_id.as_deref(), Some(expected_launch), "{sid}");
+                assert_eq!(rec.terminal.as_deref(), Some(expected_terminal), "{sid}");
+            }
+            assert_eq!(
+                wait_for_spawn(&state, launch_a).await.as_deref(),
+                Some("child-a")
+            );
+            assert_eq!(
+                wait_for_spawn(&state, launch_b).await.as_deref(),
+                Some("child-b")
+            );
+        }
+
+        #[tokio::test]
+        async fn codex_shared_app_server_handles_fast_hook_before_placement_and_pending_launch() {
+            isolated!(
+                codex_shared_app_server_handles_fast_hook_before_placement_and_pending_launch
+            );
+            use crate::agents::detect::PidResolution;
+            use sha2::{Digest, Sha256};
+
+            let dir = tempfile::tempdir().unwrap();
+            let state = fixture(dir.path());
+            let shared_pid = 99_200;
+            let stale_launch = "11111111-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+            let fast_launch = "22222222-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+            let task_launch = "33333333-cccc-4ccc-8ccc-cccccccccccc";
+            let wt = std::fs::canonicalize(dir.path())
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let fast_task = "fast child before placement returns";
+            let fast_sha = format!("{:x}", Sha256::digest(fast_task.as_bytes()));
+
+            // Order B: PendingSpawn armed before placement_label/terminal/rex arrive.
+            let pending = PendingSpawn {
+                agent: AgentKind::Codex,
+                permission: SpawnPermission::AgentDefault,
+                cwd: wt.clone(),
+                task_sha256: fast_sha.clone(),
+                min_session_seq: state.agents.next_seq(),
+                armed: true,
+                parent_kind: Some(PARENT),
+                parent_session_id: Some(SID.into()),
+                spawn_label: Some("fast".into()),
+                title: None,
+                spawn_depth: 1,
+                supervisor: Some((PARENT, SID.into())),
+                placement_label: None,
+                terminal: None,
+                keep_open: false,
+                process_ownership: None,
+                rex: None,
+                created_at: Instant::now(),
+                waiting_trust: false,
+                resolved_session: None,
+            };
+            state
+                .pending_spawns
+                .lock()
+                .unwrap()
+                .reserve(fast_launch.into(), pending)
+                .unwrap();
+
+            state.agents.cache_pid_resolution_for_test(
+                "fast-child",
+                shared_pid,
+                PidResolution::SharedHost,
+            );
+            ipc_event(
+                &state,
+                serde_json::from_value(json!({
+                    "type": "agentEvent",
+                    "agent": "codex",
+                    "event": "turn-start",
+                    "session_id": "fast-child",
+                    "hint_pid": shared_pid,
+                    "cwd": wt,
+                    "launch_id": stale_launch,
+                    "prompt_sha256": fast_sha,
+                }))
+                .unwrap(),
+            )
+            .await;
+
+            // Even before placement returns, launch_id is bound to fast_launch (never stale_launch).
+            let mid = state
+                .agents
+                .active_record(AgentKind::Codex, "fast-child")
+                .unwrap();
+            assert_eq!(mid.launch_id.as_deref(), Some(fast_launch));
+            assert!(!mid.spawned_by_collab);
+
+            // Fast child finishes its turn before terminal placement completes.
+            ipc_event(
+                &state,
+                serde_json::from_value(json!({
+                    "type": "agentEvent",
+                    "agent": "codex",
+                    "event": "turn-end",
+                    "session_id": "fast-child",
+                    "hint_pid": shared_pid,
+                    "cwd": wt,
+                    "launch_id": stale_launch,
+                }))
+                .unwrap(),
+            )
+            .await;
+
+            // Now terminal placement finishes and binds the resolved session, publishing the
+            // completion notice that arrived before supervision was attached.
+            {
+                let mut routing = state.collab_supervision.routing.lock().unwrap();
+                let mut pending = state.pending_spawns.lock().unwrap();
+                let p = pending.0.get_mut(fast_launch).unwrap();
+                p.placement_label = Some("Rex · dock".into());
+                p.terminal = Some("rex".into());
+                p.rex = Some(OwnedRexBlock {
+                    server: None,
+                    session_id: "rex".into(),
+                    window_id: "win".into(),
+                    block_id: "blk-fast".into(),
+                    parent_window_id: Some("win".into()),
+                    parent_block_id: Some("master".into()),
+                    dedicated_window: false,
+                    launch_id: fast_launch.into(),
+                });
+                let (kind, sid, generation) = p.resolved_session.clone().unwrap();
+                assert!(p.bind(&state, &sid, generation));
+                drop(pending);
+                replay_settled_turn_end_under_routing(&state, &mut routing, kind, &sid);
+            }
+            let bound = state
+                .agents
+                .active_record(AgentKind::Codex, "fast-child")
+                .unwrap();
+            assert!(bound.spawned_by_collab);
+            assert_eq!(bound.parent_session_id.as_deref(), Some(SID));
+            assert_eq!(bound.placement_label.as_deref(), Some("Rex · dock"));
+            assert_eq!(bound.terminal.as_deref(), Some("rex"));
+            assert_eq!(bound.launch_id.as_deref(), Some(fast_launch));
+            let notices = state.collab_supervision.notices(&(PARENT, SID.into()));
+            assert!(
+                notices.iter().any(|n| n.child_session_id == "fast-child"),
+                "expected missed TurnEnd notice after Order B placement"
+            );
+
+            // Non-collab PendingLaunchWatch under SharedHost also recovers the true launch_id
+            // via (Codex, cwd, prompt_sha256) without adopting stale_launch.
+            let standalone_task = "standalone task from new task window";
+            let standalone_sha = format!("{:x}", Sha256::digest(standalone_task.as_bytes()));
+            let pre_watch_sid = "preexisting-before-watch";
+            state.agents.cache_pid_resolution_for_test(
+                pre_watch_sid,
+                shared_pid,
+                PidResolution::SharedHost,
+            );
+            ipc_event(
+                &state,
+                serde_json::from_value(json!({
+                    "type": "agentEvent",
+                    "agent": "codex",
+                    "event": "session-start",
+                    "session_id": pre_watch_sid,
+                    "hint_pid": shared_pid,
+                    "cwd": wt,
+                }))
+                .unwrap(),
+            )
+            .await;
+
+            let min_watch_seq = state.agents.next_seq();
+            state.pending_launches.lock().unwrap().push(
+                crate::daemon::server_impl::PendingLaunchWatch {
+                    id: task_launch.into(),
+                    channel: None,
+                    ios: None,
+                    kind: AgentKind::Codex,
+                    cwd: wt.clone(),
+                    task_sha256: standalone_sha.clone(),
+                    source_session_id: None,
+                    min_session_seq: min_watch_seq,
+                    created_at: now_secs(),
+                },
+            );
+
+            // A pre-existing session submitting the same prompt must not steal the new watch.
+            ipc_event(
+                &state,
+                serde_json::from_value(json!({
+                    "type": "agentEvent",
+                    "agent": "codex",
+                    "event": "turn-start",
+                    "session_id": pre_watch_sid,
+                    "hint_pid": shared_pid,
+                    "cwd": wt,
+                    "launch_id": stale_launch,
+                    "prompt_sha256": standalone_sha,
+                }))
+                .unwrap(),
+            )
+            .await;
+            assert_eq!(
+                state
+                    .agents
+                    .active_record(AgentKind::Codex, pre_watch_sid)
+                    .unwrap()
+                    .launch_id,
+                None
+            );
+
+            state.agents.cache_pid_resolution_for_test(
+                "standalone-codex",
+                shared_pid,
+                PidResolution::SharedHost,
+            );
+            ipc_event(
+                &state,
+                serde_json::from_value(json!({
+                    "type": "agentEvent",
+                    "agent": "codex",
+                    "event": "turn-start",
+                    "session_id": "standalone-codex",
+                    "hint_pid": shared_pid,
+                    "cwd": wt,
+                    "launch_id": stale_launch,
+                    "prompt_sha256": standalone_sha,
+                }))
+                .unwrap(),
+            )
+            .await;
+            let standalone = state
+                .agents
+                .active_record(AgentKind::Codex, "standalone-codex")
+                .unwrap();
+            assert_eq!(standalone.launch_id.as_deref(), Some(task_launch));
+            assert!(!standalone.spawned_by_collab);
         }
     }
 }

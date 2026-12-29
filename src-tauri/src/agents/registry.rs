@@ -550,13 +550,22 @@ impl Inner {
     }
 }
 
+/// Snapshot of active-session metadata needed to safely bind a pending spawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpawnCandidate {
+    pub process_gen: u64,
+    pub seq: u64,
+    pub turn_gen: u64,
+    pub already_bound: bool,
+}
+
 /// daemon 内唯一的 agent 注册表（线程安全）。
 pub struct AgentRegistry {
     inner: Mutex<Inner>,
     persist_lock: Mutex<()>,
-    /// PID 缓存：(session_id, hint_pid) → 已解析的 agent PID。
-    /// hook 发 ppid 来，daemon 从 ppid 向上 walk 找到 agent PID 后缓存，避免重复 walk。
-    pid_cache: Mutex<std::collections::HashMap<(String, u32), Option<u32>>>,
+    /// PID cache: `(session_id, hint_pid)` -> resolved Agent process status.
+    /// Hooks send ppid so the daemon walks the process chain once per `(session_id, hint_pid)`.
+    pid_cache: Mutex<std::collections::HashMap<(String, u32), super::detect::PidResolution>>,
 }
 
 #[cfg(test)]
@@ -907,15 +916,16 @@ impl AgentRegistry {
         reg
     }
 
-    /// 从 hint_pid（hook 的 ppid）解析 agent PID，按 (session_id, hint_pid) 缓存。
-    /// Agent 可 resume 同一 session（session_id 不变但进程不同），hint_pid 变化触发重解析。
-    pub fn resolve_pid(
+    /// Resolve the Agent process status from `hint_pid` (hook ppid), cached per `(session_id, hint_pid)`.
+    pub fn resolve_pid_status(
         &self,
         session_id: &str,
         kind: AgentKind,
         hint_pid: Option<u32>,
-    ) -> Option<u32> {
-        let hint = hint_pid?;
+    ) -> super::detect::PidResolution {
+        let Some(hint) = hint_pid else {
+            return super::detect::PidResolution::None;
+        };
         let key = (session_id.to_string(), hint);
         {
             let cache = self.pid_cache.lock().unwrap();
@@ -923,10 +933,34 @@ impl AgentRegistry {
                 return cached;
             }
         }
-        let resolved = super::detect::walk_agent_pid(kind, hint);
+        let resolved = super::detect::resolve_agent_pid(kind, hint);
         let mut cache = self.pid_cache.lock().unwrap();
         cache.insert(key, resolved);
         resolved
+    }
+
+    /// Resolve the Agent PID from `hint_pid` (hook ppid), cached by `(session_id, hint_pid)`.
+    /// Resuming a session in a new process changes `hint_pid` and triggers a fresh walk.
+    pub fn resolve_pid(
+        &self,
+        session_id: &str,
+        kind: AgentKind,
+        hint_pid: Option<u32>,
+    ) -> Option<u32> {
+        self.resolve_pid_status(session_id, kind, hint_pid).pid()
+    }
+
+    #[cfg(test)]
+    pub fn cache_pid_resolution_for_test(
+        &self,
+        session_id: &str,
+        hint_pid: u32,
+        resolution: super::detect::PidResolution,
+    ) {
+        self.pid_cache
+            .lock()
+            .unwrap()
+            .insert((session_id.to_string(), hint_pid), resolution);
     }
 
     /// 清除某 session 的所有 PID 缓存条目。
@@ -2256,6 +2290,23 @@ impl AgentRegistry {
             .map(|r| r.process_gen)
     }
 
+    /// Next monotonic sequence number that will be assigned to a newly created session record.
+    pub fn next_seq(&self) -> u64 {
+        self.inner.lock().unwrap().next_seq.max(1)
+    }
+
+    /// Read active-session fields needed for pending-spawn matching and binding.
+    pub fn spawn_candidate(&self, kind: AgentKind, session_id: &str) -> Option<SpawnCandidate> {
+        let inner = self.inner.lock().unwrap();
+        let rec = inner.active_record(kind, session_id)?;
+        Some(SpawnCandidate {
+            process_gen: rec.process_gen,
+            seq: rec.seq,
+            turn_gen: rec.turn_gen,
+            already_bound: rec.spawned_by_collab || rec.launch_id.is_some(),
+        })
+    }
+
     pub fn owned_rex_blocks_in_window(
         &self,
         server: Option<&str>,
@@ -2600,6 +2651,7 @@ impl AgentRegistry {
         spawn_depth: u8,
         supervisor: Option<(AgentKind, String)>,
         placement_label: Option<String>,
+        terminal: Option<String>,
         keep_open: bool,
         permission: super::collab::SpawnPermission,
         process_ownership: Option<LaunchProcessOwnership>,
@@ -2635,6 +2687,9 @@ impl AgentRegistry {
             .get_or_insert(permission == super::collab::SpawnPermission::Yolo);
         rec.process_ownership = process_ownership;
         rec.owned_rex_block = owned_rex_block;
+        if rec.terminal.is_none() {
+            rec.terminal = terminal.or_else(|| rec.owned_rex_block.as_ref().map(|_| "rex".into()));
+        }
         rec.set_spawn_supervisor(supervisor);
         true
     }
@@ -2854,6 +2909,7 @@ impl AgentRegistry {
 
     /// Bind an inherited AskHuman launch UUID to a lifecycle session. Invalid values are ignored;
     /// callers may invoke this on every hook event so daemon restarts can recover the association.
+    /// A one-shot launch UUID may belong to at most one session.
     pub fn set_launch_id(&self, session_id: &str, launch_id: &str) -> bool {
         let Ok(id) = uuid::Uuid::parse_str(launch_id) else {
             return false;
@@ -2861,6 +2917,11 @@ impl AgentRegistry {
         let id = id.hyphenated().to_string();
         let mut inner = self.inner.lock().unwrap();
         let Inner { active, ended, .. } = &mut *inner;
+        if active.iter().chain(ended.iter()).any(|record| {
+            record.session_id != session_id && record.launch_id.as_deref() == Some(id.as_str())
+        }) {
+            return false;
+        }
         let Some(record) = active
             .iter_mut()
             .chain(ended.iter_mut())
@@ -2875,8 +2936,9 @@ impl AgentRegistry {
         record.launch_id = Some(id);
         #[cfg(target_os = "windows")]
         {
-            record.terminal =
-                Some(crate::integrations::terminal_focus::windows_terminal_kind().to_string());
+            record.terminal.get_or_insert_with(|| {
+                crate::integrations::terminal_focus::windows_terminal_kind().to_string()
+            });
         }
         true
     }
@@ -3420,7 +3482,11 @@ impl AgentRegistry {
                     can_send: None,
                     pending_interject: false,
                     focusable: match r.terminal.as_deref() {
-                        Some("apple-terminal") | Some("iterm2") | Some("rex") => r.pid.is_some(),
+                        Some("apple-terminal") | Some("iterm2") => r.pid.is_some(),
+                        Some("rex") => {
+                            r.pid.is_some()
+                                || (r.owned_rex_block.is_some() && r.launch_id.is_some())
+                        }
                         Some("windows-terminal") => r.launch_id.is_some(),
                         _ => false,
                     },
@@ -3821,6 +3887,7 @@ mod tests {
             1,
             Some(parent),
             Some("split".into()),
+            Some("rex".into()),
             false,
             crate::agents::collab::SpawnPermission::AgentDefault,
             Some(LaunchProcessOwnership {
@@ -6142,6 +6209,105 @@ mod tests {
         );
         let snapshot = r.snapshot();
         assert_eq!(snapshot[0]["launchId"], serde_json::json!(launch_id));
+
+        // A one-shot launch UUID already owned by one session cannot be stamped onto another.
+        r.apply_event(
+            AgentKind::Codex,
+            LifecycleEvent::TurnStart,
+            "later-session",
+            None,
+            None,
+            2,
+        );
+        assert!(!r.set_launch_id("later-session", launch_id));
+        assert_eq!(
+            r.focus_identity("later-session"),
+            Some((AgentKind::Codex, None, None))
+        );
+    }
+
+    #[test]
+    fn pidless_collab_spawn_records_terminal_and_focusable_honestly() {
+        let r = reg();
+        r.apply_event(
+            AgentKind::Claude,
+            LifecycleEvent::SessionStart,
+            "parent",
+            None,
+            None,
+            1,
+        );
+        r.apply_event(
+            AgentKind::Codex,
+            LifecycleEvent::TurnStart,
+            "rex-child",
+            None,
+            None,
+            2,
+        );
+        r.apply_event(
+            AgentKind::Codex,
+            LifecycleEvent::TurnStart,
+            "term-child",
+            None,
+            None,
+            3,
+        );
+        let rex_launch = "33333333-3333-4333-8333-333333333333";
+        let term_launch = "44444444-4444-4444-8444-444444444444";
+        assert!(r.bind_collab_spawn(
+            AgentKind::Codex,
+            "rex-child",
+            Some(0),
+            Some((AgentKind::Claude, "parent".into())),
+            Some("rex".into()),
+            1,
+            Some((AgentKind::Claude, "parent".into())),
+            Some("Rex · split".into()),
+            Some("rex".into()),
+            false,
+            crate::agents::collab::SpawnPermission::AgentDefault,
+            None,
+            Some(OwnedRexBlock {
+                server: None,
+                session_id: "rex".into(),
+                window_id: "win".into(),
+                block_id: "blk".into(),
+                parent_window_id: Some("win".into()),
+                parent_block_id: Some("master".into()),
+                dedicated_window: false,
+                launch_id: rex_launch.into(),
+            }),
+        ));
+        assert!(r.set_launch_id("rex-child", rex_launch));
+
+        assert!(r.bind_collab_spawn(
+            AgentKind::Codex,
+            "term-child",
+            Some(0),
+            Some((AgentKind::Claude, "parent".into())),
+            Some("term".into()),
+            1,
+            Some((AgentKind::Claude, "parent".into())),
+            Some("Terminal.app · tab".into()),
+            Some("apple-terminal".into()),
+            false,
+            crate::agents::collab::SpawnPermission::AgentDefault,
+            None,
+            None,
+        ));
+        assert!(r.set_launch_id("term-child", term_launch));
+
+        let rex_rec = r.active_record(AgentKind::Codex, "rex-child").unwrap();
+        assert_eq!(rex_rec.terminal.as_deref(), Some("rex"));
+        let term_rec = r.active_record(AgentKind::Codex, "term-child").unwrap();
+        assert_eq!(term_rec.terminal.as_deref(), Some("apple-terminal"));
+
+        let tray = r.tray_agent_infos();
+        let rex_tray = tray.iter().find(|i| i.session_id == "rex-child").unwrap();
+        let term_tray = tray.iter().find(|i| i.session_id == "term-child").unwrap();
+        assert!(rex_tray.focusable);
+        assert!(!term_tray.focusable);
     }
 
     #[test]

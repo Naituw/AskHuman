@@ -1204,6 +1204,7 @@ mod tests {
                 depth,
                 None,
                 None,
+                Some("rex".into()),
                 false,
                 crate::agents::collab::SpawnPermission::AgentDefault,
                 None,

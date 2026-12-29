@@ -274,6 +274,16 @@ impl LaunchRecord {
         })
     }
 
+    /// SHA-256 of the trimmed prompt submitted to the Agent (including any attachment/warning
+    /// suffix that `assemble_command` appends), used to match hooks from shared hosts.
+    pub fn submitted_prompt_sha256(&self) -> String {
+        if self.files.is_empty() && self.warnings.is_empty() {
+            return self.task_sha256.clone();
+        }
+        let submitted = task_with_attachments(&self.task, &self.files, &self.warnings);
+        sha256(submitted.trim().as_bytes())
+    }
+
     fn requires_v2(&self) -> bool {
         self.read_only
             || self.approve_workspace
@@ -5134,6 +5144,24 @@ mod tests {
             allow_max: None,
             approve_workspace: false,
         }
+    }
+
+    #[test]
+    fn submitted_prompt_sha256_reflects_attachments_without_altering_task_sha256() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("notes.txt");
+        fs::write(&file, "hello").unwrap();
+        let mut record = stub_record(dir.path(), AgentKind::Codex, &ModelChoice::default());
+        assert_eq!(record.submitted_prompt_sha256(), record.task_sha256);
+
+        record.files.push(file.to_string_lossy().into_owned());
+        let expected = sha256(
+            task_with_attachments(&record.task, &record.files, &record.warnings)
+                .trim()
+                .as_bytes(),
+        );
+        assert_ne!(record.submitted_prompt_sha256(), record.task_sha256);
+        assert_eq!(record.submitted_prompt_sha256(), expected);
     }
 
     #[test]

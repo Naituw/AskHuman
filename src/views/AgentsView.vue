@@ -848,15 +848,16 @@ function kindLabel(kind: string): string {
   return t(`agents.kind.${kind}`);
 }
 
-// macOS focus requires a live pid; Windows Terminal focus requires a registered launch UUID.
+// macOS Terminal.app/iTerm2 focus requires a live pid; Rex supports pid or registered launch UUID;
+// Windows Terminal focus requires a registered launch UUID.
 const focusError = ref("");
 watch(() => sel.value?.sessionId, () => { focusError.value = ""; });
 function canFocusTerminal(a: AgentRecord): boolean {
-  return !!a.desktop || (
-    (!!a.pid || !!a.launchId) &&
-    a.state !== "ended" &&
-    isFocusableTerminal(a.terminal)
-  );
+  if (a.desktop) return true;
+  if (a.state === "ended" || !isFocusableTerminal(a.terminal)) return false;
+  if (a.terminal === "windows-terminal") return !!a.launchId;
+  if (a.terminal === "rex") return !!a.pid || !!a.launchId;
+  return !!a.pid;
 }
 
 async function onFocusTerminal(a: AgentRecord): Promise<void> {

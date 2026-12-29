@@ -381,6 +381,7 @@ pub(super) struct SpawnStarted {
     pub session_id: Option<String>,
     pub launch_id: Option<String>,
     pub placement_label: String,
+    pub terminal: Option<String>,
     pub keep_open: bool,
     pub process_ownership: Option<crate::agents::registry::LaunchProcessOwnership>,
     pub rex: Option<crate::agents::registry::OwnedRexBlock>,
@@ -526,6 +527,7 @@ pub(super) async fn start_collab_spawn(
             session_id: Some(sid.into()),
             launch_id: None,
             placement_label: "Desktop / Host".into(),
+            terminal: None,
             keep_open,
             process_ownership: None,
             rex: None,
@@ -590,11 +592,13 @@ pub(super) async fn start_collab_spawn(
         }
     })?;
     after_terminal_launch(&record);
+    let terminal = placement.terminal_kind().map(str::to_owned);
     Ok(SpawnStarted {
         route: "terminal",
         session_id: None,
         launch_id: Some(key.clone()),
         placement_label: placement.placement_label,
+        terminal,
         keep_open,
         process_ownership,
         rex: placement.rex,

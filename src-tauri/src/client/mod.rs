@@ -1021,7 +1021,7 @@ pub async fn register_launch(record: &crate::integrations::agent_launch::LaunchR
                 id: record.id.clone(),
                 kind: record.kind,
                 cwd: record.cwd.clone(),
-                task_sha256: record.task_sha256.clone(),
+                task_sha256: record.submitted_prompt_sha256(),
                 source_session_id,
             },
         )

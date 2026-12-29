@@ -774,6 +774,7 @@ struct PendingLaunchWatch {
     cwd: String,
     task_sha256: String,
     source_session_id: Option<String>,
+    min_session_seq: u64,
     created_at: u64,
 }
 
@@ -791,10 +792,62 @@ fn pending_launch_cwd(
         .map(|item| item.cwd.clone())
 }
 
+fn launch_same_cwd(reported: &str, expected: &str) -> bool {
+    if crate::path_identity::equivalent(reported, expected) {
+        return true;
+    }
+    match (
+        std::fs::canonicalize(reported),
+        std::fs::canonicalize(expected),
+    ) {
+        (Ok(left), Ok(right)) => {
+            crate::path_identity::equivalent(&left.to_string_lossy(), &right.to_string_lossy())
+        }
+        _ => false,
+    }
+}
+
+fn owns_launch_id(state: &ServerState, session_id: &str, launch_id: &str) -> bool {
+    let expected_uuid = uuid::Uuid::parse_str(launch_id)
+        .ok()
+        .map(|id| id.hyphenated().to_string());
+    let current_launch_id = state
+        .agents
+        .focus_identity(session_id)
+        .and_then(|(_, _, id)| id);
+    match expected_uuid {
+        Some(expected) => current_launch_id.as_deref() == Some(expected.as_str()),
+        None => current_launch_id.is_none(),
+    }
+}
+
+fn pending_launch_matches_id(
+    item: &PendingLaunchWatch,
+    kind: AgentKind,
+    cwd: Option<&str>,
+    launch_id: Option<&str>,
+) -> bool {
+    item.kind == kind
+        && launch_id.is_some_and(|value| value == item.id)
+        && cwd.is_none_or(|value| launch_same_cwd(value, &item.cwd))
+}
+
+fn pending_launch_matches_prompt(
+    item: &PendingLaunchWatch,
+    kind: AgentKind,
+    cwd: Option<&str>,
+    prompt_sha256: Option<&str>,
+) -> bool {
+    item.kind == kind
+        && cwd.is_some_and(|value| launch_same_cwd(value, &item.cwd))
+        && prompt_sha256.is_some_and(|value| value == item.task_sha256)
+}
+
 /// Whether an agent event is the start of the task `item` asked for. The launch id the helper puts
 /// in the agent's environment is unique, so it pairs on its own wherever the agent reports no
 /// directory (an `agy` outside a trusted workspace sends an empty one); a directory it does report
 /// must still be the task's. The prompt hash is only a guess, so it needs the directory too.
+#[cfg(test)]
 fn pending_launch_matches(
     item: &PendingLaunchWatch,
     kind: AgentKind,
@@ -802,14 +855,11 @@ fn pending_launch_matches(
     launch_id: Option<&str>,
     prompt_sha256: Option<&str>,
 ) -> bool {
-    let same_cwd = |value: &str| crate::path_identity::equivalent(value, &item.cwd);
-    item.kind == kind
-        && if launch_id.is_some_and(|value| value == item.id) {
-            cwd.is_none_or(same_cwd)
-        } else {
-            cwd.is_some_and(same_cwd)
-                && prompt_sha256.is_some_and(|value| value == item.task_sha256)
-        }
+    if launch_id.is_some_and(|value| value == item.id) {
+        pending_launch_matches_id(item, kind, cwd, launch_id)
+    } else {
+        pending_launch_matches_prompt(item, kind, cwd, prompt_sha256)
+    }
 }
 
 /// 「跟底」重发节流：同一订阅两次跟底之间的最短间隔（用户定案 30s）。
@@ -3193,22 +3243,30 @@ async fn control_loop_from(
                         {
                             break 'apply;
                         }
-                        // PID 解析：优先用显式 pid，否则从 hint_pid 走缓存/walk。
-                        let resolved_pid =
-                            pid.or_else(|| state.agents.resolve_pid(&session_id, kind, hint_pid));
+                        // PID resolution: explicit pid overrides hint_pid walk. A shared host
+                        // daemon (such as `codex app-server --managed-daemon`) shares its startup
+                        // environment across sessions, so its inherited `LAUNCH_ID_ENV` cannot be
+                        // trusted as per-session identity.
+                        let pid_resolution = match pid {
+                            Some(pid) => crate::agents::detect::PidResolution::Session(pid),
+                            None => state.agents.resolve_pid_status(&session_id, kind, hint_pid),
+                        };
+                        let resolved_pid = pid_resolution.pid();
+                        let trusted_env_launch_id = (!pid_resolution.is_shared_host())
+                            .then_some(launch_id.as_deref())
+                            .flatten();
 
                         let event_cwd = cwd.clone();
+                        let session_cwd =
+                            crate::agents::session_info::workspace(kind, &session_id).or(cwd);
                         // An agent that reports no folder (an `agy` outside a trusted workspace
                         // sends an empty one) is still in the one its task was started in.
-                        let cwd = crate::agents::session_info::workspace(kind, &session_id)
-                            .or(cwd)
-                            .or_else(|| {
-                                launch_id.as_deref().and_then(|id| {
-                                    pending_launch_cwd(&state.pending_launches, kind, id).or_else(
-                                        || state.pending_spawns.lock().unwrap().cwd(id, kind),
-                                    )
-                                })
-                            });
+                        let cwd = session_cwd.clone().or_else(|| {
+                            trusted_env_launch_id.and_then(|id| {
+                                pending_launch_cwd(&state.pending_launches, kind, id)
+                                    .or_else(|| state.pending_spawns.lock().unwrap().cwd(id, kind))
+                            })
+                        });
                         let mut observation = observation.or_else(|| {
                             use crate::agents::result::{Observation, TurnOutcome, TurnResult};
                             let mut legacy = Observation {
@@ -3255,7 +3313,7 @@ async fn control_loop_from(
                         }
                         let ended_while_working = ev == LifecycleEvent::SessionEnd
                             && state.agents.session_working(kind, &session_id);
-                        let (applied, spawn_bound, turn_end_reported) = {
+                        let (applied, turn_end_spawn, turn_end_reported) = {
                             let mut routing = state.collab_supervision.routing.lock().unwrap();
                             let applied = state.agents.apply_observed(
                                 kind,
@@ -3269,11 +3327,23 @@ async fn control_loop_from(
                             if applied.accepted {
                                 state.close_coord.invalidate_probe(kind, &session_id);
                             }
-                            let spawn_bound = applied.accepted
+                            let turn_end_spawn = if applied.accepted
                                 && ev == LifecycleEvent::TurnEnd
-                                && launch_id.as_deref().is_some_and(|id| {
-                                    collab::observe_spawn(state, id, kind, &session_id)
-                                });
+                                && !silent
+                                && !subagent
+                            {
+                                collab::observe_spawn(
+                                    state,
+                                    trusted_env_launch_id,
+                                    kind,
+                                    &session_id,
+                                    session_cwd.as_deref(),
+                                    prompt_sha256.as_deref(),
+                                    pid_resolution.is_shared_host(),
+                                )
+                            } else {
+                                collab::SpawnObservation::default()
+                            };
                             // Publish TurnEnd notices under the same routing lock as the
                             // working->idle transition so a Stop fallback cannot observe zero
                             // working children before the completion notice enters the inbox.
@@ -3286,7 +3356,7 @@ async fn control_loop_from(
                                     &session_id,
                                     failed,
                                 );
-                            (applied, spawn_bound, reported)
+                            (applied, turn_end_spawn, reported)
                         };
                         for (rotated_kind, rotated_sid, was_working) in applied.rotated {
                             collab::session_ended(state, rotated_kind, &rotated_sid, was_working);
@@ -3298,7 +3368,7 @@ async fn control_loop_from(
                             }
                             break 'apply;
                         }
-                        let mut changed = applied.changed || spawn_bound;
+                        let mut changed = applied.changed || turn_end_spawn.bound;
                         if silent {
                             changed |= state.agents.set_silent(kind, &session_id, true);
                             if let Some(parent_id) = parent_session_id.as_deref() {
@@ -3344,13 +3414,36 @@ async fn control_loop_from(
                         }) {
                             changed |= state.agents.set_transcript_path(kind, &session_id, path);
                         }
-                        if let Some(launch_id) = launch_id.as_deref() {
-                            if ev != LifecycleEvent::TurnEnd {
-                                changed |=
-                                    collab::observe_spawn(state, launch_id, kind, &session_id);
+                        let spawn_observation = if ev == LifecycleEvent::TurnEnd {
+                            turn_end_spawn
+                        } else if !silent && !subagent {
+                            collab::observe_spawn(
+                                state,
+                                trusted_env_launch_id,
+                                kind,
+                                &session_id,
+                                session_cwd.as_deref(),
+                                prompt_sha256.as_deref(),
+                                pid_resolution.is_shared_host(),
+                            )
+                        } else {
+                            collab::SpawnObservation::default()
+                        };
+                        changed |= spawn_observation.bound;
+                        if let Some(effective_launch_id) = spawn_observation
+                            .launch_id
+                            .as_deref()
+                            .or(trusted_env_launch_id)
+                        {
+                            changed |= state.agents.set_launch_id(&session_id, effective_launch_id);
+                            if owns_launch_id(state, &session_id, effective_launch_id) {
+                                session_edit::apply_launch_mark(
+                                    state,
+                                    kind,
+                                    &session_id,
+                                    effective_launch_id,
+                                );
                             }
-                            changed |= state.agents.set_launch_id(&session_id, launch_id);
-                            session_edit::apply_launch_mark(state, kind, &session_id, launch_id);
                         }
                         let reported = if ev == LifecycleEvent::TurnEnd {
                             collab::on_turn_end_auto_close_check(state, kind, &session_id);
@@ -3431,9 +3524,10 @@ async fn control_loop_from(
                                 state,
                                 kind,
                                 &session_id,
-                                event_cwd.as_deref(),
-                                launch_id.as_deref(),
+                                session_cwd.as_deref(),
+                                trusted_env_launch_id,
                                 prompt_sha256.as_deref(),
+                                pid_resolution.is_shared_host(),
                             )
                             .await;
                         }
@@ -3525,6 +3619,7 @@ async fn control_loop_from(
                 source_session_id,
             } => {
                 let cleanup_id = id.clone();
+                let min_session_seq = state.agents.next_seq();
                 state
                     .pending_launches
                     .lock()
@@ -3537,6 +3632,7 @@ async fn control_loop_from(
                         cwd,
                         task_sha256,
                         source_session_id,
+                        min_session_seq,
                         created_at: now_secs(),
                     });
                 let cleanup_state = state.clone();
@@ -9168,6 +9264,7 @@ mod tests {
             cwd: "/tmp/project".into(),
             task_sha256: "hash-1".into(),
             source_session_id: None,
+            min_session_seq: 0,
             created_at: 1,
         };
         assert!(pending_launch_matches(
@@ -9210,6 +9307,7 @@ mod tests {
             cwd: "/tmp/project".into(),
             task_sha256: "hash-1".into(),
             source_session_id: None,
+            min_session_seq: 0,
             created_at: 1,
         }]);
         assert_eq!(
@@ -9238,6 +9336,7 @@ mod tests {
             cwd: "/tmp/project".into(),
             task_sha256: "hash-1".into(),
             source_session_id: None,
+            min_session_seq: 0,
             created_at: 1,
         };
         assert!(pending_launch_matches(
