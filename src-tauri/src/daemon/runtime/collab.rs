@@ -2148,16 +2148,18 @@ async fn place_and_bind(
     };
     reservation.committed = started.launch_id.is_some();
     #[cfg(target_os = "macos")]
-    if let Some(child) = child_entry {
-        let update = started.dock_update.as_ref();
-        if let Some(root) = update
-            .map(|u| &u.window)
-            .or_else(|| window.as_ref().map(|w| &w.window))
-        {
-            rex_dock_link::record_spawn_outcome(state, root, child, update);
+    {
+        if let Some(child) = child_entry {
+            let update = started.dock_update.as_ref();
+            if let Some(root) = update
+                .map(|u| &u.window)
+                .or_else(|| window.as_ref().map(|w| &w.window))
+            {
+                rex_dock_link::record_spawn_outcome(state, root, child, update);
+            }
         }
+        drop(window);
     }
-    drop(window);
     if bound {
         state.agents.persist();
         notify(state);
@@ -6463,8 +6465,9 @@ mod supervision_tests {
     use super::super::live_update::Runtime;
     use super::*;
     use crate::agents::interject::PollOutcome;
+    use crate::ipc;
     #[cfg(unix)]
-    use crate::ipc::{self, ServerMsg};
+    use crate::ipc::ServerMsg;
     const PARENT: AgentKind = AgentKind::Claude;
     const CHILD: AgentKind = AgentKind::Pi;
     const SID: &str = "supervisor-123";

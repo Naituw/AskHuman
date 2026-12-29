@@ -514,6 +514,9 @@ async fn mac_answer_interrupts_the_origin_popup_and_records_one_result_for_four_
         entry.seq,
     ));
     entry.coordinator.register(channel.clone());
+    // `IosChannel::start` prepares the request on Tauri's runtime and blocking pool; resume
+    // real time so paused-clock auto-advance cannot exhaust `settle_until` before delivery.
+    tokio::time::resume();
     channel.start(
         entry.request(),
         &im_conversation_origin(&entry, None),

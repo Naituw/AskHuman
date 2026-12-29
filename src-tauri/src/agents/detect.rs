@@ -2389,6 +2389,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_peer_identity_uses_the_image_and_keeps_non_unicode_agent_markers() {
+        use std::io::{Read, Write};
         use std::os::unix::ffi::OsStringExt;
         use std::process::{Command, Stdio};
 
@@ -2401,10 +2402,22 @@ mod tests {
             .env_clear()
             .env("PI_SESSION_ID", std::ffi::OsString::from_vec(vec![0xff]))
             .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
             .spawn()
             .unwrap();
+        // `posix_spawn` wakes the parent in `exec_mmap` before `create_elf_tables` populates
+        // `/proc/<pid>/environ`; echo one byte to prove `/bin/cat` is running in userspace.
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = child.stdout.take().unwrap();
+        stdin.write_all(b"x").unwrap();
+        stdin.flush().unwrap();
+        let mut ack = [0u8; 1];
+        stdout.read_exact(&mut ack).unwrap();
+        assert_eq!(&ack, b"x");
+
         let env = process_env(child.id());
-        child.wait().unwrap();
+        drop(stdin);
+        assert!(child.wait().unwrap().success());
         assert_eq!(
             detect_running_agent_from(&env.unwrap()),
             Some(AgentKind::Pi)
