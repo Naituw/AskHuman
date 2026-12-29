@@ -1,8 +1,10 @@
 //! The AskHuman plugin for Antigravity.
 //!
-//! The App and `agy` read the same per-user plugin directory, so one managed plugin carries
-//! everything AskHuman installs for both: the interaction rules, the MCP server and the lifecycle
-//! hooks. The user can switch it off as a whole inside Antigravity.
+//! The App and `agy` read the same per-user plugin directory, so one managed plugin carries the
+//! interaction rules (`rules/AGENTS.md`) and the lifecycle/Stop hooks (`hooks.json`). The MCP
+//! server (`askhuman_mcp`) is registered separately in Antigravity's global `mcp_config.json` so
+//! `agy` starts it immediately without waiting for `[Plugin Policy]` gating. Switching the plugin
+//! off inside Antigravity disables its rules and hooks while leaving the global MCP entry alone.
 //!
 //! The directory is AskHuman-owned content under strict ownership. AskHuman's own ledger (in its
 //! configuration directory, so every instance keeps its own) records the path, the owner and the
@@ -13,8 +15,8 @@
 //! directory and moved into place with one `rename`. An update replaces only the files whose
 //! content changed, in a fixed order, and records its intent in the ledger first, so an
 //! interrupted update is still recognised as AskHuman's own and is finished by the next run.
-//! Rewriting these files does not restart a running MCP server or interrupt a pending `ask`,
-//! but a changed `mcp_config.json` only reaches a server that starts afterwards.
+//! Legacy `plugins/askhuman/mcp_config.json` files from earlier versions remain in [`ORDER`] so
+//! strict ownership detects manual edits as conflicts and clean upgrades retire them automatically.
 //!
 //! There is no atomic compare-and-swap against other processes of the same user: the checks make
 //! overwriting someone else's edit unlikely, not impossible.
@@ -184,6 +186,8 @@ pub struct Snapshot {
     pub lifecycle: bool,
     /// The Stop hook asks the human before a turn ends.
     pub stop: bool,
+    /// Legacy `plugins/askhuman/mcp_config.json` from an earlier release is still tracked/present.
+    pub has_legacy_mcp_file: bool,
     /// Why the state is a conflict.
     pub reason: Option<String>,
     /// Where the plugin lives (or would live).
@@ -197,6 +201,7 @@ impl Snapshot {
             variant: None,
             lifecycle: false,
             stop: false,
+            has_legacy_mcp_file: false,
             reason,
             location: layout.dir.clone(),
         }
@@ -310,43 +315,59 @@ pub(crate) fn host_view_for_root(gemini_root: &Path) -> HostView {
 /// Turn the lifecycle hooks on or off. Without a plugin there is nothing to carry them, so this
 /// is then a no-op: the plugin belongs to an integration mode, never to this switch.
 pub fn set_lifecycle(enabled: bool) -> Result<()> {
-    let layout = Layout::current();
-    let manifest = match observe(&layout)? {
-        Observed::Missing => return Ok(()),
-        Observed::Conflict(reason) => return Err(conflict_error(&layout, &reason)),
-        Observed::Owned(owned) => owned.ledger.effective_manifest(),
-    };
-    let executable = executable()?;
-    install_at(
-        &layout,
-        Manifest {
-            lifecycle: enabled,
-            ..manifest
-        },
-        &executable,
-        &super::agent_rules::antigravity_rule_bytes,
-    )
+    update_existing_toggle(|manifest| Manifest {
+        lifecycle: enabled,
+        ..manifest
+    })
 }
 
 /// Turn the Stop confirmation on or off. Like [`set_lifecycle`] it only changes an existing
 /// plugin; the hooks file is rewritten only when its content changes.
 pub fn set_stop(enabled: bool) -> Result<()> {
+    update_existing_toggle(|manifest| Manifest {
+        stop: enabled,
+        ..manifest
+    })
+}
+
+/// Apply a toggle (`lifecycle` or `stop`) to an existing plugin without ever leaving an MCP-mode
+/// install without a registered MCP server: if the existing plugin still carries a legacy
+/// `plugins/askhuman/mcp_config.json`, publish the global `mcp_config.json` entry first.
+fn update_existing_toggle(transform: impl FnOnce(Manifest) -> Manifest) -> Result<()> {
     let layout = Layout::current();
-    let manifest = match observe(&layout)? {
+    let owned = match observe(&layout)? {
         Observed::Missing => return Ok(()),
         Observed::Conflict(reason) => return Err(conflict_error(&layout, &reason)),
-        Observed::Owned(owned) => owned.ledger.effective_manifest(),
+        Observed::Owned(owned) => owned,
     };
+    let current = owned.ledger.effective_manifest();
+    let next = transform(current);
     let executable = executable()?;
-    install_at(
+    let retiring_legacy_mcp = next.variant == Flavor::Mcp
+        && (owned.present.contains_key(MCP) || owned.ledger.files.contains_key(MCP));
+    let prepared_global_mcp = if retiring_legacy_mcp {
+        let config = super::mcp_config::prepare_antigravity_config(true)?;
+        config.apply()?;
+        Some(config)
+    } else {
+        None
+    };
+    if let Err(error) = install_at(
         &layout,
-        Manifest {
-            stop: enabled,
-            ..manifest
-        },
+        next,
         &executable,
         &super::agent_rules::antigravity_rule_bytes,
-    )
+    ) {
+        if let Some(config) = prepared_global_mcp {
+            let legacy_still_present = observe(&layout)
+                .is_ok_and(|obs| matches!(obs, Observed::Owned(o) if o.present.contains_key(MCP)));
+            if legacy_still_present {
+                let _ = config.restore();
+            }
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// The files a plugin of this shape consists of, below the user's home, for previews. Derived from
@@ -371,7 +392,7 @@ pub fn planned_files(request: Request) -> Vec<PathBuf> {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HostView {
     /// The user switched the plugin off inside Antigravity (`plugins.askhuman.enabled == false`),
-    /// so its hooks and MCP server do not run.
+    /// so its interaction rules and hooks do not run (global `mcp_config.json` is separate).
     pub plugin_disabled: bool,
     /// AskHuman's MCP `ask` tool is allowed without an explicit blocker on the active Antigravity
     /// surface(s): when `agy` CLI settings exist, CLI must allow it; otherwise App must allow it;
@@ -482,7 +503,7 @@ fn host_view_in_root(gemini_root: &Path) -> HostView {
     }
 }
 
-fn executable() -> Result<String> {
+pub(crate) fn executable() -> Result<String> {
     let raw = crate::development::routing::program_path()
         .context("failed to resolve the AskHuman executable")?
         .to_string_lossy()
@@ -530,29 +551,6 @@ fn render(manifest: Manifest, executable: &str, rules: &[u8]) -> Result<Files> {
         })),
     );
     files.insert(RULES, rules.to_vec());
-    if manifest.variant == Flavor::Mcp {
-        files.insert(
-            MCP,
-            json_bytes(&json!({
-                "mcpServers": {
-                    "mcp": {
-                        "command": executable,
-                        "args": ["mcp"],
-                        "timeoutSeconds": super::mcp_config::ANTIGRAVITY_TOOL_TIMEOUT_SEC,
-                        "tools": {
-                            "ask": {
-                                "eager": true,
-                                "background": "off",
-                            },
-                            "show_last": {
-                                "eager": true,
-                            },
-                        },
-                    }
-                }
-            })),
-        );
-    }
     if let Some(hooks) = hooks_json(manifest, executable) {
         files.insert(HOOKS, hooks);
     }
@@ -1039,11 +1037,14 @@ fn snapshot_at(
                     _ => State::OwnedOutdated,
                 }
             };
+            let has_legacy_mcp_file =
+                owned.present.contains_key(MCP) || owned.ledger.files.contains_key(MCP);
             Snapshot {
                 state,
                 variant: Some(manifest.variant.into()),
                 lifecycle: manifest.lifecycle,
                 stop: manifest.stop,
+                has_legacy_mcp_file,
                 reason: None,
                 location: layout.dir.clone(),
             }
@@ -1422,18 +1423,18 @@ mod tests {
             [
                 ".askhuman-managed",
                 "hooks.json",
-                "mcp_config.json",
                 "plugin.json",
                 "rules",
                 "rules/AGENTS.md"
             ]
         );
+        assert!(!fixture.path(MCP).exists());
         assert_eq!(fixture.read("rules/AGENTS.md"), "mcp rules\n");
         assert_eq!(fixture.json("plugin.json")["name"], PLUGIN_NAME);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            for rel in ORDER {
+            for rel in [RULES, HOOKS, PLUGIN, MARKER] {
                 let mode = std::fs::metadata(fixture.path(rel))
                     .unwrap()
                     .permissions()
@@ -1454,7 +1455,7 @@ mod tests {
 
         let ledger = fixture.ledger();
         assert_eq!(ledger.path, fixture.layout.dir.to_string_lossy());
-        assert_eq!(ledger.files.len(), 5);
+        assert_eq!(ledger.files.len(), 4);
         assert!(ledger.pending.is_none());
         // No staging directory is left beside the plugins.
         let leftovers: Vec<_> = std::fs::read_dir(&fixture.layout.config)
@@ -1467,27 +1468,10 @@ mod tests {
     }
 
     #[test]
-    fn the_mcp_server_and_hooks_are_written_in_their_final_form() {
+    fn hooks_are_written_in_their_final_form_without_plugin_mcp_config() {
         let fixture = Fixture::new();
         fixture.install(manifest(Variant::Mcp, true)).unwrap();
-
-        let mcp = fixture.json(MCP);
-        let server = &mcp["mcpServers"]["mcp"];
-        assert_eq!(server["command"], EXE);
-        assert_eq!(server["args"], json!(["mcp"]));
-        assert_eq!(server["timeoutSeconds"], 86_400);
-        assert_eq!(
-            server["tools"],
-            json!({
-                "ask": {
-                    "eager": true,
-                    "background": "off",
-                },
-                "show_last": {
-                    "eager": true,
-                },
-            })
-        );
+        assert!(!fixture.path(MCP).exists());
 
         let hooks = fixture.json(HOOKS);
         let events = &hooks[PLUGIN_NAME];
@@ -1508,6 +1492,49 @@ mod tests {
         assert_eq!(events["PreInvocation"][0]["timeout"], 86_400);
         assert_eq!(events["Stop"][0]["timeout"], 86_400);
         assert_eq!(events.as_object().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn legacy_plugin_mcp_config_is_detected_as_outdated_and_retired_with_conflict_protection() {
+        let fixture = Fixture::new();
+        fixture.install(manifest(Variant::Mcp, true)).unwrap();
+
+        // Simulate a plugin published by an earlier version that included `mcp_config.json`.
+        let legacy_mcp = json_bytes(&json!({
+            "mcpServers": {
+                "mcp": {
+                    "command": EXE,
+                    "args": ["mcp"],
+                    "timeoutSeconds": 86_400
+                }
+            }
+        }));
+        std::fs::write(fixture.path(MCP), &legacy_mcp).unwrap();
+        let mut ledger = fixture.ledger();
+        ledger.files.insert(MCP.into(), digest(&legacy_mcp));
+        write_ledger(&fixture.layout.ledger, &ledger).unwrap();
+
+        let snap = snapshot_at(&fixture.layout, Some(EXE), &rules).unwrap();
+        assert_eq!(snap.state, State::OwnedOutdated);
+        assert!(snap.has_legacy_mcp_file);
+
+        // If the user hand-edited the legacy plugin `mcp_config.json`, strict ownership reports a
+        // conflict and leaves the file untouched.
+        std::fs::write(fixture.path(MCP), b"{\"userEdited\":true}\n").unwrap();
+        let conflict = snapshot_at(&fixture.layout, Some(EXE), &rules).unwrap();
+        assert_eq!(conflict.state, State::Conflict);
+        assert!(fixture.install(manifest(Variant::Mcp, true)).is_err());
+        assert!(uninstall_at(&fixture.layout).is_err());
+        assert_eq!(fixture.read(MCP), "{\"userEdited\":true}\n");
+
+        // Restore the ledger-owned bytes; upgrading cleanly retires `plugins/askhuman/mcp_config.json`.
+        std::fs::write(fixture.path(MCP), &legacy_mcp).unwrap();
+        fixture.install(manifest(Variant::Mcp, true)).unwrap();
+        assert!(!fixture.path(MCP).exists());
+        assert!(!fixture.ledger().files.contains_key(MCP));
+        let upgraded = snapshot_at(&fixture.layout, Some(EXE), &rules).unwrap();
+        assert_eq!(upgraded.state, State::OwnedCurrent);
+        assert!(!upgraded.has_legacy_mcp_file);
     }
 
     #[test]
@@ -1545,7 +1572,7 @@ mod tests {
         let fixture = Fixture::new();
         fixture.install(manifest(Variant::Mcp, true)).unwrap();
         let identity = |fixture: &Fixture| {
-            ORDER
+            [RULES, HOOKS, PLUGIN, MARKER]
                 .iter()
                 .map(|rel| {
                     let meta = std::fs::metadata(fixture.path(rel)).unwrap();
@@ -1570,21 +1597,20 @@ mod tests {
         let fixture = Fixture::new();
         fixture.install(manifest(Variant::Mcp, false)).unwrap();
         let inode = |rel: &str| std::fs::metadata(fixture.path(rel)).unwrap().ino();
-        let (rules_before, mcp_before, plugin_before) = (inode(RULES), inode(MCP), inode(PLUGIN));
+        let (rules_before, plugin_before) = (inode(RULES), inode(PLUGIN));
 
         fixture.install(manifest(Variant::Mcp, true)).unwrap();
 
         assert!(fixture.path(HOOKS).exists());
         assert_eq!(fixture.json(MARKER)["lifecycle"], true);
         assert_eq!(inode(RULES), rules_before);
-        assert_eq!(inode(MCP), mcp_before);
         assert_eq!(inode(PLUGIN), plugin_before);
         assert_eq!(fixture.state(), State::OwnedCurrent);
         assert!(fixture.ledger().manifest.lifecycle);
     }
 
     #[test]
-    fn switching_the_variant_swaps_the_rules_and_removes_the_mcp_server() {
+    fn switching_the_variant_swaps_the_rules_and_keeps_plugin_without_mcp_file() {
         let fixture = Fixture::new();
         fixture.install(manifest(Variant::Mcp, true)).unwrap();
         fixture.install(manifest(Variant::Cli, true)).unwrap();
@@ -1594,7 +1620,7 @@ mod tests {
         assert!(!fixture.ledger().files.contains_key(MCP));
 
         fixture.install(manifest(Variant::Mcp, false)).unwrap();
-        assert!(fixture.path(MCP).exists());
+        assert!(!fixture.path(MCP).exists());
         assert!(!fixture.path(HOOKS).exists());
         assert_eq!(fixture.read("rules/AGENTS.md"), "mcp rules\n");
         assert_eq!(fixture.state(), State::OwnedCurrent);

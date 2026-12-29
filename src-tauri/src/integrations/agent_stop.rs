@@ -715,6 +715,7 @@ mod tests {
             variant: None,
             lifecycle: false,
             stop,
+            has_legacy_mcp_file: false,
             reason: None,
             location: std::path::PathBuf::from("/plugins/askhuman"),
         }

@@ -4,10 +4,12 @@
 //!
 //! - **Cli** 模式绑定：CLI 版 Rule + Guard + 超时 Hook（Codex 无超时 Hook）。
 //! - **Mcp** 模式绑定：MCP 版 Rule + Guard + MCP 配置（用户级全局）。
-//! - Mode changes reconcile the target bundle idempotently. Antigravity is one managed plugin
-//!   (rules, MCP declaration and lifecycle hooks, see `antigravity_plugin`); the standalone rule
-//!   file and the global MCP entry of the earlier design are retired only after the plugin is in
-//!   place, and a leftover the user changed is reported, never overwritten.
+//! - Mode changes reconcile the target bundle idempotently. Antigravity uses a managed plugin
+//!   (rules and lifecycle/Stop hooks, see `antigravity_plugin`) paired with the global
+//!   `mcp_config.json` (`mcpServers.askhuman_mcp`). Global MCP is published before retiring or
+//!   updating the plugin so upgrades from plugin-embedded `mcp_config.json` never leave a gap;
+//!   any leftover standalone rule from earlier releases is retired afterwards and reported if
+//!   modified outside AskHuman.
 //!
 //! For Codex the "Rule" is no longer a managed `AGENTS.md` block: the interaction protocol is
 //! delivered by the mode-owned SessionStart hook (see `codex_protocol`), so delegated runs such as
@@ -417,156 +419,123 @@ pub(crate) fn set_single_unlocked_with_env(
     }
 }
 
-fn same_logical_rule(
-    before: &super::antigravity_rule::RuleSnapshot,
-    after: &super::antigravity_rule::RuleSnapshot,
-) -> bool {
-    use super::antigravity_rule::RuleState;
-    if matches!(before.state, RuleState::Conflict | RuleState::NeedsRepair)
-        || matches!(after.state, RuleState::Conflict | RuleState::NeedsRepair)
-        || (before.state == RuleState::Missing) != (after.state == RuleState::Missing)
-    {
-        return false;
-    }
-    match (&before.ownership, &after.ownership) {
-        (None, None) => true,
-        (Some(a), Some(b)) => {
-            a.path == b.path
-                && a.generation_version == b.generation_version
-                && a.variant == b.variant
-                && a.sha256 == b.sha256
-        }
-        _ => false,
-    }
-}
-
-#[cfg(test)]
-thread_local! {
-    static BEFORE_ANTIGRAVITY_CONFIG_RESTORE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// Publish (or remove) the AskHuman plugin, then retire what the earlier design left behind.
+/// Reconcile Antigravity's global `mcp_config.json` (`mcpServers.askhuman_mcp`) and managed
+/// plugin as an ordered bundle.
 ///
-/// The plugin goes first: until it exists, the earlier rule and MCP entry keep Antigravity
-/// working, so a failure never leaves it without the protocol. Retiring the leftovers is a
-/// separate step that stops at anything the user changed and then reports it; the plugin is
-/// already in place by then.
-fn set_antigravity(mode: Mode) -> Result<()> {
-    match mode {
-        Mode::None => antigravity_plugin::uninstall()?,
-        Mode::Cli | Mode::Mcp => antigravity_plugin::install(antigravity_plugin::Request {
-            variant: if mode == Mode::Mcp {
-                Variant::Mcp
-            } else {
-                Variant::Cli
-            },
-            lifecycle: agent_lifecycle::tracking_wanted(crate::agents::AgentKind::Antigravity),
-            stop: agent_stop::active_in_mode(crate::agents::AgentKind::Antigravity, mode),
-        })?,
+/// Both the plugin ownership check and global MCP config validation run before any mutation.
+/// Global `mcp_config.json` is published BEFORE retiring/updating the plugin so upgrading from an
+/// earlier plugin-embedded `plugins/askhuman/mcp_config.json` never leaves a gap without MCP.
+pub(crate) fn reconcile_antigravity_bundle(
+    mode: Mode,
+    snapshot_plugin: impl Fn() -> Result<antigravity_plugin::Snapshot>,
+    prepare_mcp: impl FnOnce(bool) -> Result<mcp_config::PreparedAntigravityConfig>,
+    apply_plugin: impl FnOnce(Option<antigravity_plugin::Request>) -> Result<()>,
+) -> Result<()> {
+    let plugin_before = snapshot_plugin()?;
+    plugin_before.manageable()?;
+    let config = prepare_mcp(mode == Mode::Mcp)?;
+    config.apply().map_err(|error| {
+        anyhow::anyhow!(
+            "MCP config publication failed at {}: {error:#}; plugin unchanged; retry explicitly: AskHuman agents mode antigravity {}",
+            config.path().display(),
+            mode.as_str()
+        )
+    })?;
+    let request = (mode != Mode::None).then(|| antigravity_plugin::Request {
+        variant: if mode == Mode::Mcp {
+            Variant::Mcp
+        } else {
+            Variant::Cli
+        },
+        lifecycle: agent_lifecycle::tracking_wanted(crate::agents::AgentKind::Antigravity),
+        stop: agent_stop::active_in_mode(crate::agents::AgentKind::Antigravity, mode),
+    });
+    if let Err(error) = apply_plugin(request) {
+        let keep_global_mcp = mode == Mode::Mcp
+            && plugin_before.variant == Some(Variant::Mcp)
+            && snapshot_plugin().map_or(true, |after| !after.has_legacy_mcp_file);
+        let outcome = if keep_global_mcp {
+            "preserving published global MCP config so MCP remains available".to_string()
+        } else {
+            match config.restore() {
+                Ok(()) => "prior global MCP config restored".to_string(),
+                Err(restore) => {
+                    format!("global MCP config restoration refused/failed: {restore:#}")
+                }
+            }
+        };
+        anyhow::bail!(
+            "Antigravity plugin update failed: {error:#}; {outcome}; retry explicitly: AskHuman agents mode antigravity {}",
+            mode.as_str()
+        );
     }
-    agent_lifecycle::reconcile_unlocked(crate::agents::AgentKind::Antigravity, mode, true)?;
-    retire_earlier_antigravity(mode)
+    Ok(())
 }
 
-/// Remove the standalone rule file and the global MCP entry of the earlier design. With neither
-/// present nothing is read or written, so an unrelated, malformed global MCP configuration never
-/// blocks the plugin.
-fn retire_earlier_antigravity(requested: Mode) -> Result<()> {
-    if !earlier_antigravity_left() {
+/// Publish (or remove) Antigravity's global MCP entry and managed plugin, then retire any
+/// standalone rule file left behind by pre-plugin releases.
+fn set_antigravity(mode: Mode) -> Result<()> {
+    reconcile_antigravity_bundle(
+        mode,
+        antigravity_plugin::snapshot,
+        mcp_config::prepare_antigravity_config,
+        |request| match request {
+            Some(request) => antigravity_plugin::install(request),
+            None => antigravity_plugin::uninstall(),
+        },
+    )?;
+    agent_lifecycle::reconcile_unlocked(crate::agents::AgentKind::Antigravity, mode, true)?;
+    retire_earlier_antigravity_rule(mode)
+}
+
+/// Remove the standalone rule file of the pre-plugin design (`~/.gemini/config/rules/askhuman-antigravity.md`).
+/// Legacy `mcpServers.askhuman` in global `mcp_config.json` is already retired by
+/// [`reconcile_antigravity_bundle`].
+fn retire_earlier_antigravity_rule(requested: Mode) -> Result<()> {
+    if !earlier_antigravity_rule_left() {
         return Ok(());
     }
     let retry = format!(
         "retry explicitly: AskHuman agents mode antigravity {}",
         requested.as_str()
     );
-    let config = mcp_config::prepare_antigravity_config(false)?;
     // The rule's variant does not matter for removal; the writer only needs its location.
     let context = agent_rules::antigravity_context_for_variant(Variant::Cli);
-    set_antigravity_transaction(&context, &config, Mode::None, &retry).map_err(|error| {
+    retire_standalone_antigravity_rule(&context, &retry).map_err(|error| {
         anyhow::anyhow!(
-            "the AskHuman plugin is in place, but the earlier Antigravity rule or MCP entry could not be removed and may duplicate it: {error:#}"
+            "the AskHuman plugin is in place, but the earlier Antigravity rule could not be removed and may duplicate it: {error:#}"
         )
     })
 }
 
-/// The earlier design's transaction: the MCP configuration and the standalone rule are changed
-/// together, and the configuration is restored when the rule change fails. Only the retirement
-/// of the leftovers uses it now.
-#[cfg(test)]
-fn set_antigravity_prepared(
+fn retire_standalone_antigravity_rule(
     context: &super::antigravity_rule::RuleContext,
-    config: &mcp_config::PreparedAntigravityConfig,
-    mode: Mode,
-) -> Result<()> {
-    let retry = format!(
-        "retry explicitly: AskHuman agents mode antigravity {}",
-        mode.as_str()
-    );
-    set_antigravity_transaction(context, config, mode, &retry)
-}
-
-fn set_antigravity_transaction(
-    context: &super::antigravity_rule::RuleContext,
-    config: &mcp_config::PreparedAntigravityConfig,
-    mode: Mode,
     retry: &str,
 ) -> Result<()> {
     use super::antigravity_rule::{self, RuleState};
-    antigravity_rule::recover_unlocked(context).map_err(|error| anyhow::anyhow!(
-        "Antigravity rule recovery failed: {error:#}; rule {}; ledger {}; MCP config {} unchanged; {retry}",
-        context.target_path.display(), context.integration_state_file.display(), config.path().display()
-    ))?;
+    antigravity_rule::recover_unlocked(context).map_err(|error| {
+        anyhow::anyhow!(
+            "Antigravity rule recovery failed: {error:#}; rule {}; ledger {}; {retry}",
+            context.target_path.display(),
+            context.integration_state_file.display()
+        )
+    })?;
     let before = antigravity_rule::probe(context)?;
     if matches!(before.state, RuleState::Conflict | RuleState::NeedsRepair) {
         anyhow::bail!(
-            "cannot confirm shared Antigravity rule {} using current instance ledger {}: {}; MCP config unchanged",
-            context.target_path.display(), context.integration_state_file.display(),
+            "cannot confirm shared Antigravity rule {} using current instance ledger {}: {}",
+            context.target_path.display(),
+            context.integration_state_file.display(),
             before.reason.as_deref().unwrap_or("rule needs repair")
         );
     }
-    config.apply().map_err(|error| {
+    antigravity_rule::uninstall_unlocked(context).map_err(|error| {
         anyhow::anyhow!(
-            "MCP config publication failed at {}: {error:#}; rule unchanged; {retry}",
-            config.path().display()
+            "Antigravity rule removal failed: {error:#}; rule {}; ledger {}; {retry}",
+            context.target_path.display(),
+            context.integration_state_file.display()
         )
-    })?;
-    let operation = match mode {
-        Mode::None => antigravity_rule::uninstall_unlocked(context),
-        Mode::Cli | Mode::Mcp => antigravity_rule::install_unlocked(context).map(|_| ()),
-    };
-    if let Err(error) = operation {
-        let recovered = antigravity_rule::recover_unlocked(context)
-            .and_then(|_| antigravity_rule::probe(context));
-        let outcome = match recovered {
-            Ok(after) if same_logical_rule(&before, &after) => {
-                #[cfg(test)]
-                BEFORE_ANTIGRAVITY_CONFIG_RESTORE.with(|slot| {
-                    let hook = slot.borrow_mut().take();
-                    if let Some(hook) = hook {
-                        hook();
-                    }
-                });
-                match config.restore() {
-                    Ok(()) => "prior rule and MCP config restored".to_string(),
-                    Err(restore) => format!(
-                        "prior rule restored, but MCP config restoration refused/failed: {restore:#}"
-                    ),
-                }
-            }
-            Ok(_) => {
-                "rule changed; preserving published MCP config; inspect current state".to_string()
-            }
-            Err(recovery) => {
-                format!("rule recovery uncertain; preserving published MCP config: {recovery:#}")
-            }
-        };
-        anyhow::bail!(
-            "Antigravity mode {} failed: {error:#}; {outcome}; rule {}; ledger {}; MCP config {}; {retry}",
-            mode.as_str(), context.target_path.display(), context.integration_state_file.display(), config.path().display()
-        );
-    }
-    Ok(())
+    })
 }
 
 /// Codex receives its protocol from a SessionStart hook and there is no static fallback (spec
@@ -606,8 +575,8 @@ pub fn update_artifact(target: AgentTarget, artifact: Artifact) -> Result<()> {
     let mode = mode_for_update(target)?;
     let empty = std::collections::BTreeMap::new();
     if target == AgentTarget::Antigravity {
-        // The rules, the MCP declaration and the hooks are files of one plugin: refreshing any
-        // of them refreshes all of it.
+        // Reconcile the plugin and global MCP config together so upgrades never leave a split or
+        // duplicate state.
         set_antigravity(mode)?;
         return super::agent_profiles::reconcile_enabled_unlocked(target, mode, &empty);
     }
@@ -689,44 +658,59 @@ pub(crate) fn antigravity_status() -> Result<(Mode, ArtifactUpdates, bool)> {
 fn antigravity_artifact_status() -> Result<(Mode, ArtifactUpdates, bool)> {
     let plugin = antigravity_plugin::snapshot()?;
     plugin.manageable()?;
+    let mcp = mcp_config::antigravity_config_status()?;
     if plugin.present() {
         return Ok(antigravity_plugin_status(
             &plugin,
-            earlier_antigravity_left(),
+            mcp,
+            earlier_antigravity_rule_left(),
         ));
     }
-    // The earlier standalone rule and global MCP design only ever shipped on Unix.
+    let mcp_any = mcp.installed || mcp.legacy_present;
+    let mcp_outdated = !mcp.installed || !mcp.current || mcp.legacy_present;
+    // The earlier standalone rule design only ever shipped on Unix.
     if !cfg!(unix) {
-        return Ok((Mode::None, ArtifactUpdates::default(), false));
+        return if mcp_any {
+            Ok((
+                Mode::Mcp,
+                ArtifactUpdates {
+                    rule: true,
+                    hook: false,
+                    mcp: mcp_outdated,
+                },
+                false,
+            ))
+        } else {
+            Ok((Mode::None, ArtifactUpdates::default(), false))
+        };
     }
     let snapshot = agent_rules::antigravity_snapshot()?;
-    let (mcp_installed, mcp_outdated) = mcp_config::antigravity_config_status()?;
     let (mode, mut updates, rule_installed) =
-        antigravity_status_from_snapshot(snapshot, mcp_installed, mcp_outdated);
+        antigravity_status_from_snapshot(snapshot, mcp_any, mcp_outdated);
     if mode != Mode::None {
-        // The integration still lives in the earlier files; an update migrates it to the plugin.
+        // The plugin is not installed yet; an update installs/migrates it.
         updates.rule = true;
-        updates.mcp = mode == Mode::Mcp;
+        updates.mcp = mode == Mode::Mcp && mcp_outdated;
     }
     Ok((mode, updates, rule_installed))
 }
 
-/// Whether the earlier design left a standalone rule file or a global MCP entry behind. What
-/// cannot be read or proven to be AskHuman's counts as left behind: retiring it reports why.
-fn earlier_antigravity_left() -> bool {
+/// Whether the pre-plugin standalone rule file is still present. What cannot be read or proven to
+/// be AskHuman's counts as left behind: retiring it reports why.
+fn earlier_antigravity_rule_left() -> bool {
     if !cfg!(unix) {
         return false;
     }
     agent_rules::antigravity_snapshot().map_or(true, |snapshot| {
         snapshot.state != super::antigravity_rule::RuleState::Missing
-    }) || mcp_config::antigravity_config_status().is_ok_and(|(installed, _)| installed)
+    })
 }
 
-/// Status of an integration the plugin carries. The plugin is one artifact: whatever is stale in
-/// it is refreshed by the same update.
+/// Combined status of the Antigravity plugin and global `mcp_config.json`.
 fn antigravity_plugin_status(
     plugin: &antigravity_plugin::Snapshot,
-    earlier_left: bool,
+    mcp: mcp_config::AntigravityConfigStatus,
+    earlier_rule_left: bool,
 ) -> (Mode, ArtifactUpdates, bool) {
     use antigravity_plugin::State;
     let mode = match plugin.variant {
@@ -734,17 +718,25 @@ fn antigravity_plugin_status(
         Some(Variant::Mcp) => Mode::Mcp,
         None => Mode::None,
     };
-    let stale = plugin.state != State::OwnedCurrent;
-    let updates = if mode == Mode::None {
-        ArtifactUpdates::default()
-    } else {
-        ArtifactUpdates {
-            // Leftovers of the earlier design do not impair a current plugin, so they only make
-            // the integration "due for an update"; the MCP flag also gates task readiness.
-            rule: stale || earlier_left,
+    let plugin_stale = plugin.state != State::OwnedCurrent;
+    let updates = match mode {
+        Mode::None => ArtifactUpdates::default(),
+        Mode::Cli => ArtifactUpdates {
+            // A stray global MCP entry or earlier standalone rule is cleared by updating the CLI
+            // integration; keep `mcp: false` so Settings exposes the update action on Rules.
+            rule: plugin_stale
+                || earlier_rule_left
+                || mcp.installed
+                || mcp.legacy_present
+                || plugin.has_legacy_mcp_file,
             hook: false,
-            mcp: mode == Mode::Mcp && stale,
-        }
+            mcp: false,
+        },
+        Mode::Mcp => ArtifactUpdates {
+            rule: plugin_stale || earlier_rule_left,
+            hook: false,
+            mcp: !mcp.installed || !mcp.current || mcp.legacy_present || plugin.has_legacy_mcp_file,
+        },
     };
     let rule_installed = matches!(plugin.state, State::OwnedCurrent | State::OwnedOutdated);
     (mode, updates, rule_installed)
@@ -1083,59 +1075,137 @@ mod antigravity_capability_tests {
     #[test]
     fn plugin_status_reports_mode_and_what_needs_an_update() {
         use super::antigravity_plugin::{Snapshot, State};
-        let snapshot = |state, variant, lifecycle| Snapshot {
+        use super::mcp_config::AntigravityConfigStatus;
+        let snapshot = |state, variant, lifecycle, has_legacy_mcp_file| Snapshot {
             state,
             variant,
             lifecycle,
             stop: false,
+            has_legacy_mcp_file,
             reason: None,
             location: std::path::PathBuf::from("/plugin"),
         };
+        let clean_mcp = AntigravityConfigStatus {
+            installed: true,
+            current: true,
+            legacy_present: false,
+        };
+        let absent_mcp = AntigravityConfigStatus::default();
         let none = ArtifactUpdates::default();
-        // A current plugin of either variant, with nothing left behind, needs nothing.
-        for (variant, mode) in [(Variant::Cli, Mode::Cli), (Variant::Mcp, Mode::Mcp)] {
-            let current = snapshot(State::OwnedCurrent, Some(variant), true);
-            assert_eq!(
-                antigravity_plugin_status(&current, false),
-                (mode, none, true)
-            );
-        }
-        // Whatever is stale in the plugin is one update: the rules, and the MCP declaration
-        // when the plugin carries one.
-        let outdated = |variant| snapshot(State::OwnedOutdated, Some(variant), true);
+
+        // Clean CLI and clean MCP need nothing.
         assert_eq!(
-            antigravity_plugin_status(&outdated(Variant::Cli), false),
-            (
-                Mode::Cli,
-                ArtifactUpdates {
-                    rule: true,
-                    hook: false,
-                    mcp: false
-                },
-                true
-            )
+            antigravity_plugin_status(
+                &snapshot(State::OwnedCurrent, Some(Variant::Cli), true, false),
+                absent_mcp,
+                false,
+            ),
+            (Mode::Cli, none, true)
         );
         assert_eq!(
-            antigravity_plugin_status(&outdated(Variant::Mcp), false),
+            antigravity_plugin_status(
+                &snapshot(State::OwnedCurrent, Some(Variant::Mcp), true, false),
+                clean_mcp,
+                false,
+            ),
+            (Mode::Mcp, none, true)
+        );
+
+        // Plugin rules drift in MCP mode does not falsely flag a current global MCP entry.
+        assert_eq!(
+            antigravity_plugin_status(
+                &snapshot(State::OwnedOutdated, Some(Variant::Mcp), true, false),
+                clean_mcp,
+                false,
+            ),
             (
                 Mode::Mcp,
                 ArtifactUpdates {
                     rule: true,
                     hook: false,
-                    mcp: true
+                    mcp: false,
                 },
                 true
             )
         );
+
+        // Legacy plugin-embedded `mcp_config.json` without global `askhuman_mcp` flags both.
+        assert_eq!(
+            antigravity_plugin_status(
+                &snapshot(State::OwnedOutdated, Some(Variant::Mcp), true, true),
+                absent_mcp,
+                false,
+            ),
+            (
+                Mode::Mcp,
+                ArtifactUpdates {
+                    rule: true,
+                    hook: false,
+                    mcp: true,
+                },
+                true
+            )
+        );
+
+        // Missing, outdated, or legacy global MCP flags `updates.mcp` even on a current plugin.
+        for mcp in [
+            absent_mcp,
+            AntigravityConfigStatus {
+                installed: true,
+                current: false,
+                legacy_present: false,
+            },
+            AntigravityConfigStatus {
+                installed: true,
+                current: true,
+                legacy_present: true,
+            },
+        ] {
+            assert_eq!(
+                antigravity_plugin_status(
+                    &snapshot(State::OwnedCurrent, Some(Variant::Mcp), true, false),
+                    mcp,
+                    false,
+                ),
+                (
+                    Mode::Mcp,
+                    ArtifactUpdates {
+                        rule: false,
+                        hook: false,
+                        mcp: true,
+                    },
+                    true
+                )
+            );
+        }
+
+        // Stray global MCP entry in CLI mode flags an update on Rules.
+        assert_eq!(
+            antigravity_plugin_status(
+                &snapshot(State::OwnedCurrent, Some(Variant::Cli), true, false),
+                clean_mcp,
+                false,
+            ),
+            (
+                Mode::Cli,
+                ArtifactUpdates {
+                    rule: true,
+                    hook: false,
+                    mcp: false,
+                },
+                true
+            )
+        );
+
         // A plugin whose files vanished keeps its mode, but its rules are not installed.
-        let repair = snapshot(State::NeedsRepair, Some(Variant::Cli), true);
-        let (mode, updates, installed) = antigravity_plugin_status(&repair, false);
+        let repair = snapshot(State::NeedsRepair, Some(Variant::Cli), true, false);
+        let (mode, updates, installed) = antigravity_plugin_status(&repair, absent_mcp, false);
         assert_eq!(mode, Mode::Cli);
         assert!(updates.rule && !installed);
-        // The earlier design's files, still present next to a current plugin, are due for
-        // removal, but they do not make the working MCP declaration stale.
-        let current = snapshot(State::OwnedCurrent, Some(Variant::Mcp), true);
-        let (mode, updates, installed) = antigravity_plugin_status(&current, true);
+
+        // Earlier standalone rule next to a current MCP integration flags only `rule`.
+        let current = snapshot(State::OwnedCurrent, Some(Variant::Mcp), true, false);
+        let (mode, updates, installed) = antigravity_plugin_status(&current, clean_mcp, true);
         assert_eq!(mode, Mode::Mcp);
         assert!(updates.rule && !updates.mcp && installed);
     }
@@ -1144,98 +1214,10 @@ mod antigravity_capability_tests {
 #[cfg(all(test, unix))]
 mod plugin_transition_tests {
     use super::*;
-    use crate::integrations::antigravity_rule::{self, RuleContext, RuleState};
+    use crate::integrations::antigravity_rule;
+    use sha2::{Digest, Sha256};
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
-
-    struct Fixture {
-        _root: tempfile::TempDir,
-        context: RuleContext,
-        config: PathBuf,
-    }
-    impl Fixture {
-        fn new() -> Self {
-            let root = tempfile::tempdir().unwrap();
-            // Resolve only the trusted fixture root, preserving strict checks below it.
-            let root_path = root.path().canonicalize().unwrap();
-            let state = root_path.join("state");
-            std::fs::create_dir(&state).unwrap();
-            std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
-            let context = RuleContext {
-                target_path: root_path.join(".gemini/config/rules/askhuman-antigravity.md"),
-                integration_state_file: state.join("integration-state.json"),
-                generation_version: "1".into(),
-                variant: "cli".into(),
-                rendered_bytes: Vec::new(),
-            };
-            std::fs::write(
-                &context.integration_state_file,
-                b"{\"codex\":{\"kept\":true},\"future\":9}",
-            )
-            .unwrap();
-            let config = root_path.join(".gemini/config/mcp_config.json");
-            Self {
-                _root: root,
-                context,
-                config,
-            }
-        }
-        fn context(&self, mode: Mode) -> RuleContext {
-            let mut context = self.context.clone();
-            context.variant = if mode == Mode::Mcp { "mcp" } else { "cli" }.into();
-            context.rendered_bytes = format!(
-                "---\ntrigger: always_on\ndescription: AskHuman\n---\n{}\n<!-- AskHuman:begin DO NOT EDIT (managed by AskHuman) -->\n{}\n<!-- AskHuman:end -->\n",
-                antigravity_rule::MANAGED_FILE_MARK, context.variant
-            ).into_bytes();
-            context
-        }
-        fn prepare(&self, mode: Mode) -> Result<mcp_config::PreparedAntigravityConfig> {
-            mcp_config::PreparedAntigravityConfig::prepare(
-                self.config.clone(),
-                mode == Mode::Mcp,
-                "/test/AskHuman",
-            )
-        }
-        fn set(&self, mode: Mode) -> Result<()> {
-            set_antigravity_prepared(&self.context(mode), &self.prepare(mode)?, mode)
-        }
-        fn bytes(&self) -> Vec<Option<Vec<u8>>> {
-            [
-                &self.config,
-                &self.context.target_path,
-                &self.context.integration_state_file,
-            ]
-            .map(|path| std::fs::read(path).ok())
-            .to_vec()
-        }
-        fn seed_config(&self) {
-            std::fs::create_dir_all(self.config.parent().unwrap()).unwrap();
-            std::fs::write(&self.config, "{\n // keep comment\n \"mcpServers\": {\"other\": {\"command\":\"other\"}}, \"extra\":17\n}\n").unwrap();
-        }
-        fn assert_mode(&self, mode: Mode) {
-            let snapshot = antigravity_rule::probe(&self.context(mode)).unwrap();
-            if mode == Mode::None {
-                assert_eq!(snapshot.state, RuleState::Missing);
-                assert!(snapshot.ownership.is_none());
-            } else {
-                assert_eq!(snapshot.state, RuleState::OwnedCurrent);
-                assert_eq!(snapshot.ownership.unwrap().variant, mode.as_str());
-            }
-        }
-    }
-    struct Failure;
-    impl Failure {
-        fn at(first: &'static str, second: Option<&'static str>) -> Self {
-            antigravity_rule::set_test_failures(Some(first), second);
-            Self
-        }
-    }
-    impl Drop for Failure {
-        fn drop(&mut self) {
-            antigravity_rule::set_test_failures(None, None);
-            BEFORE_ANTIGRAVITY_CONFIG_RESTORE.with(|slot| slot.borrow_mut().take());
-        }
-    }
 
     /// Runs `body` in a child process whose `HOME` and pinned isolated target point into a fresh
     /// directory: the plugin and the earlier artifacts live at fixed global locations.
@@ -1311,17 +1293,64 @@ mod plugin_transition_tests {
         out
     }
 
-    /// The integration as the release before the plugin left it: a standalone rule file under
-    /// strict ownership and, for MCP, an entry in the global MCP configuration.
+    /// Seed the pre-plugin integration: a standalone rule file under strict ownership and, for
+    /// MCP, a legacy `mcpServers.askhuman` entry in global `mcp_config.json`.
     fn seed_earlier_integration(mode: Mode) {
-        let config = mcp_config::prepare_antigravity_config(mode == Mode::Mcp).unwrap();
         let variant = if mode == Mode::Mcp {
             Variant::Mcp
         } else {
             Variant::Cli
         };
         let context = agent_rules::antigravity_context_for_variant(variant);
-        set_antigravity_prepared(&context, &config, mode).unwrap();
+        antigravity_rule::install_unlocked(&context).unwrap();
+        if mode == Mode::Mcp {
+            use jsonc_parser::json;
+            let config = crate::paths::antigravity_mcp_config_json();
+            std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+            let existing = std::fs::read_to_string(&config).unwrap_or_else(|_| "{}".into());
+            let root =
+                jsonc_parser::cst::CstRootNode::parse(&existing, &Default::default()).unwrap();
+            let root_obj = root.object_value_or_create().unwrap();
+            let servers = root_obj.object_value_or_create("mcpServers").unwrap();
+            servers.ensure_multiline();
+            servers.append(
+                mcp_config::SERVER_NAME,
+                json!({
+                    "command": "/old/AskHuman",
+                    "args": ["mcp"],
+                    "timeoutSeconds": 86400,
+                }),
+            );
+            std::fs::write(&config, root.to_string()).unwrap();
+        }
+    }
+
+    /// Inject a ledger-owned `plugins/askhuman/mcp_config.json` into an existing MCP plugin to
+    /// simulate upgrading from a plugin-embedded MCP release.
+    fn seed_legacy_plugin_mcp_file() -> Vec<u8> {
+        let bytes = serde_json::to_vec_pretty(&serde_json::json!({
+            "mcpServers": {
+                "mcp": {
+                    "command": "/old/AskHuman",
+                    "args": ["mcp"],
+                    "timeoutSeconds": 86400,
+                    "tools": {
+                        "ask": { "eager": true, "background": "off" },
+                        "show_last": { "eager": true }
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        let mcp_path = plugin_dir().join("mcp_config.json");
+        std::fs::write(&mcp_path, &bytes).unwrap();
+        let ledger_path = crate::paths::antigravity_plugin_ledger_in(&crate::paths::config_dir());
+        let mut ledger: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&ledger_path).unwrap()).unwrap();
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        ledger["files"]["mcp_config.json"] = serde_json::Value::String(digest);
+        std::fs::write(&ledger_path, serde_json::to_vec_pretty(&ledger).unwrap()).unwrap();
+        bytes
     }
 
     #[test]
@@ -1362,20 +1391,23 @@ mod plugin_transition_tests {
                     assert!(installed && updates == ArtifactUpdates::default());
                 }
 
-                // The plugin does not depend on the global MCP configuration: a malformed one is
-                // neither read as AskHuman's nor rewritten.
+                // A malformed global `mcp_config.json` surfaces a strict error and preserves both
+                // the malformed config and the plugin across every mode/update call.
                 for malformed in [b"{".as_slice(), b"[]", b"{\"mcpServers\":[]}"] {
                     std::fs::write(&config, malformed).unwrap();
                     let before = tree(&dir);
-                    assert_eq!(antigravity_status().unwrap().1, ArtifactUpdates::default());
-                    update(target).unwrap();
-                    update_artifact(target, Artifact::Rule).unwrap();
+                    assert!(antigravity_status().is_err());
+                    assert!(update(target).is_err());
+                    assert!(update_artifact(target, Artifact::Rule).is_err());
+                    assert!(set(target, Mode::Mcp).is_err());
+                    assert!(set(target, Mode::None).is_err());
                     assert_eq!(std::fs::read(&config).unwrap(), malformed);
                     assert_eq!(tree(&dir), before);
                 }
                 std::fs::remove_file(&config).unwrap();
 
-                // A file someone else edited is a conflict that nothing touches.
+                // A file someone else edited is a conflict that leaves both plugin and global MCP
+                // config untouched.
                 let published = std::fs::read(&rules).unwrap();
                 std::fs::write(&rules, b"user-edited rules").unwrap();
                 let before = tree(&dir);
@@ -1383,12 +1415,213 @@ mod plugin_transition_tests {
                 assert!(update(target).is_err());
                 assert!(update_artifact(target, Artifact::Rule).is_err());
                 assert!(set(target, Mode::Mcp).is_err());
+                assert!(!config.exists());
                 assert!(set(target, Mode::None).is_err());
                 assert_eq!(tree(&dir), before);
                 std::fs::write(&rules, published).unwrap();
                 assert_eq!(antigravity_status().unwrap().1, ArtifactUpdates::default());
             },
         );
+    }
+
+    #[test]
+    fn mode_transitions_manage_global_mcp_and_plugin_without_plugin_mcp_file() {
+        in_isolated_home(
+            "mode_transitions_manage_global_mcp_and_plugin_without_plugin_mcp_file",
+            || {
+                let target = AgentTarget::Antigravity;
+                let config = crate::paths::antigravity_mcp_config_json();
+                std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+                std::fs::write(
+                    &config,
+                    "{\n  // keep comment\n  \"mcpServers\": {\n    \"other\": { \"command\": \"other\" }\n  },\n  \"extra\": 17\n}\n",
+                )
+                .unwrap();
+
+                for mode in [
+                    Mode::Mcp,
+                    Mode::Mcp,
+                    Mode::Cli,
+                    Mode::Mcp,
+                    Mode::None,
+                    Mode::None,
+                ] {
+                    set(target, mode).unwrap();
+                    assert_eq!(current(target), mode);
+                    assert!(!plugin_dir().join("mcp_config.json").exists());
+                    assert_eq!(mcp_config::is_installed(target), mode == Mode::Mcp);
+                    assert!(!mcp_config::needs_update(target));
+                    assert_eq!(antigravity_status().unwrap().1, ArtifactUpdates::default());
+
+                    let text = std::fs::read_to_string(&config).unwrap();
+                    assert!(text.contains("// keep comment"));
+                    let value: serde_json::Value =
+                        jsonc_parser::parse_to_serde_value(&text, &Default::default()).unwrap();
+                    assert_eq!(value["extra"], 17);
+                    assert_eq!(value["mcpServers"]["other"]["command"], "other");
+                    assert_eq!(
+                        value["mcpServers"].get("askhuman_mcp").is_some(),
+                        mode == Mode::Mcp
+                    );
+                    assert!(value["mcpServers"].get("askhuman").is_none());
+                    if mode == Mode::Mcp {
+                        let entry = &value["mcpServers"]["askhuman_mcp"];
+                        assert_eq!(entry["args"], serde_json::json!(["mcp"]));
+                        assert_eq!(entry["timeoutSeconds"], 86400);
+                        assert_eq!(entry["tools"]["ask"]["eager"], true);
+                        assert_eq!(entry["tools"]["ask"]["background"], "off");
+                        assert_eq!(entry["tools"]["show_last"]["eager"], true);
+                    }
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn legacy_plugin_mcp_config_upgrades_to_global_mcp_and_preserves_hand_edits() {
+        in_isolated_home(
+            "legacy_plugin_mcp_config_upgrades_to_global_mcp_and_preserves_hand_edits",
+            || {
+                use super::antigravity_plugin::State;
+                let target = AgentTarget::Antigravity;
+                let config = crate::paths::antigravity_mcp_config_json();
+
+                // Start from an MCP plugin, then roll back to the pre-migration on-disk shape
+                // (plugin-embedded `mcp_config.json`, no global `askhuman_mcp`).
+                set(target, Mode::Mcp).unwrap();
+                std::fs::remove_file(&config).unwrap();
+                let owned_legacy_bytes = seed_legacy_plugin_mcp_file();
+
+                let (mode, updates, rule_installed) = antigravity_status().unwrap();
+                assert_eq!(mode, Mode::Mcp);
+                assert!(rule_installed && updates.rule && updates.mcp);
+                assert!(!mcp_config::is_installed(target));
+
+                // Hand-editing legacy `plugins/askhuman/mcp_config.json` is a strict conflict and
+                // refuses to mutate global `mcp_config.json` or delete user edits.
+                std::fs::write(plugin_dir().join("mcp_config.json"), b"{\"custom\":true}\n")
+                    .unwrap();
+                assert!(antigravity_status().is_err());
+                assert!(update(target).is_err());
+                assert!(set(target, Mode::Mcp).is_err());
+                assert!(!config.exists());
+                assert_eq!(
+                    std::fs::read_to_string(plugin_dir().join("mcp_config.json")).unwrap(),
+                    "{\"custom\":true}\n"
+                );
+
+                // Restoring ledger-owned bytes allows `update` to migrate cleanly to global MCP.
+                std::fs::write(plugin_dir().join("mcp_config.json"), &owned_legacy_bytes).unwrap();
+                update(target).unwrap();
+
+                assert!(!plugin_dir().join("mcp_config.json").exists());
+                assert!(mcp_config::is_installed(target));
+                assert!(!mcp_config::needs_update(target));
+                let plugin = antigravity_plugin::snapshot().unwrap();
+                assert_eq!(plugin.state, State::OwnedCurrent);
+                assert!(!plugin.has_legacy_mcp_file);
+                assert_eq!(
+                    antigravity_status().unwrap(),
+                    (Mode::Mcp, ArtifactUpdates::default(), true)
+                );
+
+                // Toggling lifecycle on a pre-migration plugin also publishes global MCP first so
+                // MCP is never dropped.
+                std::fs::remove_file(&config).unwrap();
+                let _ = seed_legacy_plugin_mcp_file();
+                agent_lifecycle::set_enabled(crate::agents::AgentKind::Antigravity, false).unwrap();
+                assert!(!plugin_dir().join("mcp_config.json").exists());
+                assert!(mcp_config::is_installed(target));
+                assert_eq!(
+                    antigravity_status().unwrap(),
+                    (Mode::Mcp, ArtifactUpdates::default(), true)
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn reconcile_bundle_publishes_global_mcp_before_plugin_and_handles_rollback() {
+        use super::antigravity_plugin::{Snapshot, State};
+        use std::cell::Cell;
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("mcp_config.json");
+        let exe = "/test/AskHuman";
+
+        let make_snap = |variant: Option<Variant>, has_legacy| Snapshot {
+            state: if variant.is_some() {
+                State::OwnedOutdated
+            } else {
+                State::Missing
+            },
+            variant,
+            lifecycle: true,
+            stop: false,
+            has_legacy_mcp_file: has_legacy,
+            reason: None,
+            location: dir.path().join("plugin"),
+        };
+
+        // 1. Fresh install None -> Mcp: global MCP is published before apply_plugin runs, and
+        // rolled back when apply_plugin fails.
+        let saw_global_mcp_during_plugin_install = Cell::new(false);
+        let err = reconcile_antigravity_bundle(
+            Mode::Mcp,
+            || Ok(make_snap(None, false)),
+            |install| {
+                mcp_config::PreparedAntigravityConfig::prepare(cfg_path.clone(), install, exe)
+            },
+            |_| {
+                saw_global_mcp_during_plugin_install.set(
+                    std::fs::read_to_string(&cfg_path).is_ok_and(|t| t.contains("askhuman_mcp")),
+                );
+                anyhow::bail!("simulated plugin failure")
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(saw_global_mcp_during_plugin_install.get());
+        assert!(err.contains("prior global MCP config restored"), "{err}");
+        assert!(!cfg_path.exists());
+
+        // 2. Upgrade from legacy plugin `mcp_config.json`: if plugin fails BEFORE removing the
+        // legacy file, global MCP is restored to avoid duplicates.
+        let err = reconcile_antigravity_bundle(
+            Mode::Mcp,
+            || Ok(make_snap(Some(Variant::Mcp), true)),
+            |install| {
+                mcp_config::PreparedAntigravityConfig::prepare(cfg_path.clone(), install, exe)
+            },
+            |_| anyhow::bail!("simulated pre-delete failure"),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("prior global MCP config restored"), "{err}");
+        assert!(!cfg_path.exists());
+
+        // 3. Upgrade from legacy plugin `mcp_config.json`: if plugin fails AFTER removing the
+        // legacy file, global MCP is preserved so there is never a gap without MCP.
+        let legacy_removed = Cell::new(false);
+        let err = reconcile_antigravity_bundle(
+            Mode::Mcp,
+            || Ok(make_snap(Some(Variant::Mcp), !legacy_removed.get())),
+            |install| {
+                mcp_config::PreparedAntigravityConfig::prepare(cfg_path.clone(), install, exe)
+            },
+            |_| {
+                legacy_removed.set(true);
+                anyhow::bail!("simulated post-delete failure")
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("preserving published global MCP config"),
+            "{err}"
+        );
+        assert!(std::fs::read_to_string(&cfg_path)
+            .unwrap()
+            .contains("askhuman_mcp"));
     }
 
     #[test]
@@ -1411,9 +1644,9 @@ mod plugin_transition_tests {
                 assert!(earlier_rule.exists());
                 assert!(std::fs::read_to_string(&config)
                     .unwrap()
-                    .contains("askhuman"));
+                    .contains("\"askhuman\""));
 
-                // The earlier files still define the mode, and the missing plugin is due.
+                // The earlier files still define the mode, and both plugin + global MCP upgrade are due.
                 let (mode, updates, installed) = antigravity_status().unwrap();
                 assert_eq!(mode, Mode::Mcp);
                 assert!(installed && updates.rule && updates.mcp);
@@ -1424,18 +1657,21 @@ mod plugin_transition_tests {
 
                 update(target).unwrap();
 
-                // The plugin carries everything now; nothing of the earlier design is left.
+                // Plugin carries rules & hooks; global `mcp_config.json` carries `askhuman_mcp`
+                // and retired legacy `askhuman`; earlier standalone rule is removed.
                 let plugin = antigravity_plugin::snapshot().unwrap();
                 assert_eq!(plugin.state, State::OwnedCurrent);
                 assert_eq!(plugin.variant, Some(Variant::Mcp));
-                assert!(plugin_dir().join("mcp_config.json").exists());
+                assert!(!plugin_dir().join("mcp_config.json").exists());
                 assert!(!earlier_rule.exists());
                 let text = std::fs::read_to_string(&config).unwrap();
-                assert!(text.contains("// keep comment") && !text.contains("askhuman"));
+                assert!(text.contains("// keep comment"));
                 let value: serde_json::Value =
                     jsonc_parser::parse_to_serde_value(&text, &Default::default()).unwrap();
                 assert_eq!(value["extra"], 17);
                 assert_eq!(value["mcpServers"]["other"]["command"], "other");
+                assert!(value["mcpServers"].get("askhuman").is_none());
+                assert!(value["mcpServers"].get("askhuman_mcp").is_some());
                 assert_eq!(
                     antigravity_status().unwrap(),
                     (Mode::Mcp, ArtifactUpdates::default(), true)
@@ -1448,7 +1684,7 @@ mod plugin_transition_tests {
                 assert_eq!(tree(&plugin_dir()), plugin_before);
                 assert_eq!(std::fs::read(&config).unwrap(), config_before);
 
-                // None removes the plugin and leaves the user's own configuration alone.
+                // None removes both the plugin and `askhuman_mcp`, preserving the user's config.
                 set(target, Mode::None).unwrap();
                 assert_eq!(
                     antigravity_plugin::snapshot().unwrap().state,
@@ -1456,7 +1692,14 @@ mod plugin_transition_tests {
                 );
                 assert!(!plugin_dir().exists());
                 assert_eq!(antigravity_status().unwrap().0, Mode::None);
-                assert_eq!(std::fs::read(&config).unwrap(), config_before);
+                let after_none = std::fs::read_to_string(&config).unwrap();
+                assert!(after_none.contains("// keep comment"));
+                let v: serde_json::Value =
+                    jsonc_parser::parse_to_serde_value(&after_none, &Default::default()).unwrap();
+                assert_eq!(v["extra"], 17);
+                assert_eq!(v["mcpServers"]["other"]["command"], "other");
+                assert!(v["mcpServers"].get("askhuman_mcp").is_none());
+                assert!(v["mcpServers"].get("askhuman").is_none());
             },
         );
     }
@@ -1549,385 +1792,5 @@ mod plugin_transition_tests {
             assert!(!status.enabled && !status.installed && status.preference_configured);
             assert_eq!(agent_lifecycle::preference(kind), Some(true));
         });
-    }
-
-    #[test]
-    fn declared_mcp_configuration_exposes_and_repairs_cli_rule_drift() {
-        let fixture = Fixture::new();
-        fixture.set(Mode::Cli).unwrap();
-        fixture.prepare(Mode::Mcp).unwrap().apply().unwrap();
-        let snapshot = antigravity_rule::probe(&fixture.context(Mode::Cli)).unwrap();
-        assert_eq!(snapshot.state, RuleState::OwnedCurrent);
-        let (mode, updates, installed) = antigravity_status_from_snapshot(snapshot, true, false);
-        assert_eq!(mode, Mode::Mcp);
-        assert!(installed && updates.rule);
-        fixture.set(mode).unwrap();
-        fixture.assert_mode(Mode::Mcp);
-        let (_, updates, _) = antigravity_status_from_snapshot(
-            antigravity_rule::probe(&fixture.context(Mode::Mcp)).unwrap(),
-            true,
-            false,
-        );
-        assert!(!updates.rule);
-    }
-
-    #[test]
-    fn transitions_are_idempotent_and_preserve_unrelated_configuration() {
-        let fixture = Fixture::new();
-        fixture.seed_config();
-        for mode in [
-            Mode::Cli,
-            Mode::Mcp,
-            Mode::Mcp,
-            Mode::Cli,
-            Mode::None,
-            Mode::None,
-        ] {
-            fixture.set(mode).unwrap();
-            fixture.assert_mode(mode);
-            let text = std::fs::read_to_string(&fixture.config).unwrap();
-            assert!(text.contains("// keep comment"));
-            let config: serde_json::Value =
-                jsonc_parser::parse_to_serde_value(&text, &Default::default()).unwrap();
-            assert_eq!(config["extra"], 17);
-            assert_eq!(config["mcpServers"]["other"]["command"], "other");
-            assert_eq!(
-                config["mcpServers"].get("askhuman").is_some(),
-                mode == Mode::Mcp
-            );
-            if mode == Mode::Mcp {
-                assert_eq!(config["mcpServers"]["askhuman"]["timeoutSeconds"], 86400);
-                assert_eq!(
-                    config["mcpServers"]["askhuman"]["command"],
-                    "/test/AskHuman"
-                );
-            }
-            let ledger: serde_json::Value = serde_json::from_slice(
-                &std::fs::read(&fixture.context.integration_state_file).unwrap(),
-            )
-            .unwrap();
-            assert_eq!(ledger["codex"]["kept"], true);
-            assert_eq!(ledger["future"], 9);
-        }
-    }
-
-    #[test]
-    fn malformed_or_unreadable_config_preserves_rule_and_ledger_in_every_mode() {
-        for bad in [b"{".as_slice(), b"[]", b"{\"mcpServers\":[]}", b"\xff"] {
-            let fixture = Fixture::new();
-            fixture.set(Mode::Cli).unwrap();
-            std::fs::write(&fixture.config, bad).unwrap();
-            for mode in [Mode::Cli, Mode::Mcp, Mode::None] {
-                let before = fixture.bytes();
-                assert!(fixture.set(mode).is_err());
-                assert_eq!(fixture.bytes(), before);
-            }
-        }
-        let fixture = Fixture::new();
-        fixture.set(Mode::Cli).unwrap();
-        std::fs::create_dir(&fixture.config).unwrap();
-        let before = fixture.bytes();
-        assert!(fixture.set(Mode::Mcp).is_err());
-        assert_eq!(fixture.bytes(), before);
-    }
-
-    #[test]
-    fn conflicting_rule_does_not_remove_working_mcp_configuration() {
-        for mode in [Mode::Cli, Mode::None] {
-            let fixture = Fixture::new();
-            fixture.set(Mode::Mcp).unwrap();
-            std::fs::write(&fixture.context.target_path, b"user edited rule").unwrap();
-            let before = fixture.bytes();
-            let error = fixture.set(mode).unwrap_err().to_string();
-            assert!(error.contains("current instance ledger"));
-            assert_eq!(fixture.bytes(), before);
-        }
-    }
-
-    #[test]
-    fn config_publication_failure_leaves_rule_untouched() {
-        // A root process does not honor the owner write-bit fixture.
-        if unsafe { libc::geteuid() } == 0 {
-            return;
-        }
-        let fixture = Fixture::new();
-        fixture.seed_config();
-        fixture.set(Mode::Cli).unwrap();
-        let before = fixture.bytes();
-        let parent = fixture.config.parent().unwrap();
-        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o500)).unwrap();
-        let result = fixture.set(Mode::Mcp);
-        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .contains("publication failed"));
-        assert_eq!(fixture.bytes(), before);
-    }
-
-    #[test]
-    fn prepared_publication_and_rollback_preserve_external_edits() {
-        let fixture = Fixture::new();
-        fixture.seed_config();
-        fixture.set(Mode::Cli).unwrap();
-        let plan = fixture.prepare(Mode::Mcp).unwrap();
-        let old_rule = std::fs::read(&fixture.context.target_path).unwrap();
-        std::fs::write(&fixture.config, b"{\"external\":1}").unwrap();
-        assert!(set_antigravity_prepared(&fixture.context(Mode::Mcp), &plan, Mode::Mcp).is_err());
-        assert_eq!(
-            std::fs::read(&fixture.context.target_path).unwrap(),
-            old_rule
-        );
-        assert_eq!(std::fs::read(&fixture.config).unwrap(), b"{\"external\":1}");
-        let plan = fixture.prepare(Mode::Mcp).unwrap();
-        plan.apply().unwrap();
-        std::fs::write(&fixture.config, b"{\"external\":2}").unwrap();
-        assert!(plan.restore().is_err());
-        assert_eq!(std::fs::read(&fixture.config).unwrap(), b"{\"external\":2}");
-    }
-
-    #[test]
-    fn precommit_rule_failures_restore_logical_rule_and_exact_config() {
-        for point in [
-            "prepared",
-            "file-applied",
-            "ledger-applied-before-journal",
-            "ledger-applied",
-        ] {
-            let fixture = Fixture::new();
-            fixture.seed_config();
-            fixture.set(Mode::Cli).unwrap();
-            let before = fixture.bytes();
-            let failure = Failure::at(point, None);
-            let error = fixture.set(Mode::Mcp).unwrap_err().to_string();
-            drop(failure);
-            assert!(
-                error.contains("prior rule and MCP config restored"),
-                "{error}"
-            );
-            assert_eq!(std::fs::read(&fixture.config).ok(), before[0]);
-            assert_eq!(std::fs::read(&fixture.context.target_path).ok(), before[1]);
-            fixture.assert_mode(Mode::Cli);
-        }
-    }
-
-    #[test]
-    fn failed_new_install_restores_original_config_absence() {
-        let fixture = Fixture::new();
-        let failure = Failure::at("file-applied", None);
-        assert!(fixture.set(Mode::Mcp).is_err());
-        drop(failure);
-        assert!(!fixture.config.exists());
-        fixture.assert_mode(Mode::None);
-        fixture.set(Mode::Mcp).unwrap();
-        fixture.assert_mode(Mode::Mcp);
-    }
-
-    #[test]
-    fn failed_removal_restores_mcp_rule_and_configuration() {
-        let fixture = Fixture::new();
-        fixture.set(Mode::Mcp).unwrap();
-        let before = fixture.bytes();
-        let failure = Failure::at("file-applied", None);
-        assert!(fixture.set(Mode::None).is_err());
-        drop(failure);
-        assert_eq!(std::fs::read(&fixture.config).ok(), before[0]);
-        fixture.assert_mode(Mode::Mcp);
-    }
-
-    #[test]
-    fn committed_rule_error_keeps_published_config_and_explicit_retry_converges() {
-        let fixture = Fixture::new();
-        fixture.set(Mode::Cli).unwrap();
-        let failure = Failure::at("committed", None);
-        let error = fixture.set(Mode::Mcp).unwrap_err().to_string();
-        drop(failure);
-        assert!(error.contains("preserving published MCP config"), "{error}");
-        assert!(error.contains("retry explicitly: AskHuman agents mode antigravity mcp"));
-        fixture.assert_mode(Mode::Mcp);
-        fixture.set(Mode::Mcp).unwrap();
-        fixture.assert_mode(Mode::Mcp);
-        assert!(std::fs::read_to_string(&fixture.config)
-            .unwrap()
-            .contains("86400"));
-    }
-
-    #[test]
-    fn persistent_committed_cleanup_failure_preserves_evidence_until_explicit_retry() {
-        let fixture = Fixture::new();
-        fixture.seed_config();
-        fixture.set(Mode::Cli).unwrap();
-        let private = fixture
-            .context
-            .integration_state_file
-            .parent()
-            .unwrap()
-            .join(".antigravity-rule-state");
-        let journal_path = private.join(".antigravity-rule.pending.json");
-        let failure = Failure::at("cleanup", None);
-        let error = fixture.set(Mode::Mcp).unwrap_err().to_string();
-        assert!(error.contains("rule recovery uncertain"), "{error}");
-        assert!(error.contains("injected failure at cleanup"), "{error}");
-        assert!(error.contains("retry explicitly: AskHuman agents mode antigravity mcp"));
-        let journal_bytes = std::fs::read(&journal_path).unwrap();
-        let journal: serde_json::Value = serde_json::from_slice(&journal_bytes).unwrap();
-        assert_eq!(journal["phase"], "committed");
-        assert_eq!(journal["format_version"], 1);
-        for key in ["old_target", "old_ledger"] {
-            assert!(!journal[key]["bytes"].as_array().unwrap().is_empty());
-        }
-        assert!(journal["transaction_dir"].is_null());
-        assert_eq!(std::fs::read_dir(&private).unwrap().count(), 1);
-        let published = fixture.bytes();
-        assert!(std::str::from_utf8(published[0].as_ref().unwrap())
-            .unwrap()
-            .contains("86400"));
-        assert_eq!(
-            antigravity_rule::probe(&fixture.context(Mode::Mcp))
-                .unwrap()
-                .state,
-            RuleState::NeedsRepair
-        );
-        for _ in 0..2 {
-            let error = fixture.set(Mode::Mcp).unwrap_err().to_string();
-            assert!(error.contains("rule recovery failed"), "{error}");
-            assert!(error.contains("injected failure at cleanup"), "{error}");
-            assert!(
-                error.contains("MCP config") && error.contains("unchanged"),
-                "{error}"
-            );
-            assert_eq!(fixture.bytes(), published);
-            assert_eq!(std::fs::read(&journal_path).unwrap(), journal_bytes);
-            assert_eq!(std::fs::read_dir(&private).unwrap().count(), 1);
-        }
-        drop(failure);
-        fixture.set(Mode::Mcp).unwrap();
-        fixture.assert_mode(Mode::Mcp);
-        assert_eq!(fixture.bytes(), published);
-        assert!(!journal_path.exists());
-        assert_eq!(std::fs::read_dir(&private).unwrap().count(), 0);
-        let config = std::fs::read_to_string(&fixture.config).unwrap();
-        assert!(
-            config.contains("keep comment") && config.contains("other") && config.contains("17")
-        );
-    }
-
-    #[test]
-    fn orchestration_preserves_external_config_edits_before_rollback() {
-        for (before, requested) in [
-            (Mode::Cli, Mode::Mcp),
-            (Mode::Mcp, Mode::Cli),
-            (Mode::Mcp, Mode::None),
-        ] {
-            let fixture = Fixture::new();
-            fixture.seed_config();
-            fixture.set(before).unwrap();
-            let old_rule = std::fs::read(&fixture.context.target_path).unwrap();
-            let external =
-                br#"{"mcpServers":{"external":{"command":"keep-me"}},"externalRevision":23}"#;
-            let config_path = fixture.config.clone();
-            let failure = Failure::at("file-applied", None);
-            BEFORE_ANTIGRAVITY_CONFIG_RESTORE.with(|slot| {
-                *slot.borrow_mut() = Some(Box::new(move || {
-                    std::fs::write(config_path, external).unwrap();
-                }));
-            });
-            let error = fixture.set(requested).unwrap_err().to_string();
-            assert!(
-                error.contains("prior rule restored, but MCP config restoration refused/failed"),
-                "{error}"
-            );
-            assert!(error.contains("changed outside this operation"), "{error}");
-            assert!(
-                error.contains(&fixture.config.display().to_string()),
-                "{error}"
-            );
-            assert!(
-                error.contains(&format!(
-                    "retry explicitly: AskHuman agents mode antigravity {}",
-                    requested.as_str()
-                )),
-                "{error}"
-            );
-            drop(failure);
-            assert_eq!(std::fs::read(&fixture.config).unwrap(), external);
-            assert_eq!(
-                std::fs::read(&fixture.context.target_path).unwrap(),
-                old_rule
-            );
-            fixture.assert_mode(before);
-            fixture.set(requested).unwrap();
-            fixture.assert_mode(requested);
-            let config: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(&fixture.config).unwrap()).unwrap();
-            assert_eq!(config["externalRevision"], 23);
-            assert_eq!(config["mcpServers"]["external"]["command"], "keep-me");
-            assert_eq!(
-                config["mcpServers"].get("askhuman").is_some(),
-                requested == Mode::Mcp
-            );
-        }
-    }
-
-    #[test]
-    fn failed_recovery_preserves_evidence_and_explicit_retry_converges() {
-        let fixture = Fixture::new();
-        fixture.set(Mode::Cli).unwrap();
-        let failure = Failure::at("file-applied", Some("recovery-target-applied"));
-        let error = fixture.set(Mode::Mcp).unwrap_err().to_string();
-        drop(failure);
-        assert!(error.contains("rule recovery uncertain"), "{error}");
-        assert!(std::fs::read_to_string(&fixture.config)
-            .unwrap()
-            .contains("86400"));
-        assert_eq!(
-            antigravity_rule::probe(&fixture.context(Mode::Mcp))
-                .unwrap()
-                .state,
-            RuleState::NeedsRepair
-        );
-        fixture.set(Mode::Mcp).unwrap();
-        fixture.assert_mode(Mode::Mcp);
-    }
-
-    #[test]
-    fn interruption_between_config_and_rule_requires_explicit_requested_mode() {
-        let fixture = Fixture::new();
-        fixture.set(Mode::Mcp).unwrap();
-        fixture.prepare(Mode::Cli).unwrap().apply().unwrap();
-        fixture.assert_mode(Mode::Mcp);
-        fixture.set(Mode::Cli).unwrap();
-        fixture.assert_mode(Mode::Cli);
-        assert!(!std::fs::read_to_string(&fixture.config)
-            .unwrap()
-            .contains("askhuman"));
-    }
-
-    #[test]
-    fn pending_recovery_rejects_writable_state_parent_before_config_publication() {
-        let fixture = Fixture::new();
-        fixture.set(Mode::Cli).unwrap();
-        let failure = Failure::at("file-applied", Some("recovery-target-applied"));
-        assert!(fixture.set(Mode::Mcp).is_err());
-        drop(failure);
-        let before = fixture.bytes();
-        let parent = fixture.context.integration_state_file.parent().unwrap();
-        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o777)).unwrap();
-        let error = fixture.set(Mode::Mcp).unwrap_err().to_string();
-        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(error.contains("not writable by other users"), "{error}");
-        assert!(error.contains(&fixture.context.integration_state_file.display().to_string()));
-        assert_eq!(fixture.bytes(), before);
-        fixture.set(Mode::Mcp).unwrap();
-        fixture.assert_mode(Mode::Mcp);
-    }
-
-    #[test]
-    fn none_clears_stale_ownership_when_rule_is_missing() {
-        let fixture = Fixture::new();
-        fixture.set(Mode::Mcp).unwrap();
-        std::fs::remove_file(&fixture.context.target_path).unwrap();
-        fixture.set(Mode::None).unwrap();
-        fixture.assert_mode(Mode::None);
     }
 }

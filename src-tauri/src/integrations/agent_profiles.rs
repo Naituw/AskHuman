@@ -32,7 +32,7 @@ use super::agent_mode::{self, Mode};
 use super::agent_rules::{self, AgentTarget, Variant};
 use super::{
     agent_ask_question, agent_lifecycle, agent_permission, agent_stop, antigravity_plugin,
-    codex_protocol, hook_edit, mutation_lock,
+    codex_protocol, hook_edit, mcp_config, mutation_lock,
 };
 use crate::agents::AgentKind;
 use crate::paths;
@@ -597,37 +597,57 @@ fn inspect_antigravity_profile(
     primary_mode: Mode,
 ) -> ExtraProfileStatus {
     let display_root = display_root_for(&entry.root);
+    let conflict = |mode: Mode, error: String| ExtraProfileStatus {
+        id: entry.id.clone(),
+        agent: entry.agent.clone(),
+        root: entry.root.clone(),
+        display_root: display_root.clone(),
+        label: entry.label.clone(),
+        source: entry.source,
+        enabled: true,
+        state: "conflict".to_string(),
+        mode: mode.as_str().to_string(),
+        needs_update: false,
+        error: Some(error),
+        host_plugin_disabled: false,
+        mcp_grant: None,
+    };
     let snapshot = match antigravity_plugin::snapshot_for_root(root, &entry.id) {
         Ok(snapshot) => snapshot,
+        Err(error) => return conflict(Mode::None, error.to_string()),
+    };
+    let mcp = match mcp_config::antigravity_config_status_for_root(root) {
+        Ok(status) => status,
         Err(error) => {
-            return ExtraProfileStatus {
-                id: entry.id.clone(),
-                agent: entry.agent.clone(),
-                root: entry.root.clone(),
-                display_root,
-                label: entry.label.clone(),
-                source: entry.source,
-                enabled: true,
-                state: "conflict".to_string(),
-                mode: "none".to_string(),
-                needs_update: false,
-                error: Some(error.to_string()),
-                host_plugin_disabled: false,
-                mcp_grant: None,
+            let mode = match snapshot.variant {
+                Some(Variant::Cli) => Mode::Cli,
+                Some(Variant::Mcp) => Mode::Mcp,
+                None => Mode::None,
             };
+            return conflict(mode, error.to_string());
         }
     };
 
+    let mcp_any = mcp.installed || mcp.legacy_present;
     let disk_mode = match snapshot.variant {
         Some(Variant::Cli) => Mode::Cli,
         Some(Variant::Mcp) => Mode::Mcp,
+        None if mcp_any => Mode::Mcp,
         None => Mode::None,
     };
-    let host = (primary_mode != Mode::None && snapshot.present())
+    let host = (primary_mode != Mode::None && (snapshot.present() || mcp.installed))
         .then(|| antigravity_plugin::host_view_for_root(root));
 
     let desired_lifecycle = agent_lifecycle::tracking_wanted(AgentKind::Antigravity);
     let desired_stop = agent_stop::active_in_mode(AgentKind::Antigravity, primary_mode);
+    let mcp_synced = match primary_mode {
+        Mode::Mcp => {
+            mcp.installed && mcp.current && !mcp.legacy_present && !snapshot.has_legacy_mcp_file
+        }
+        Mode::Cli | Mode::None => {
+            !mcp.installed && !mcp.legacy_present && !snapshot.has_legacy_mcp_file
+        }
+    };
 
     let (state, needs_update, error) = match snapshot.state {
         antigravity_plugin::State::Conflict => (
@@ -639,7 +659,13 @@ fn inspect_antigravity_profile(
         ),
         antigravity_plugin::State::Missing => {
             if primary_mode == Mode::None {
-                ("synced", false, None)
+                if mcp_synced {
+                    ("synced", false, None)
+                } else {
+                    ("outdated", true, None)
+                }
+            } else if mcp_any {
+                ("outdated", true, None)
             } else {
                 ("notInstalled", true, None)
             }
@@ -650,6 +676,7 @@ fn inspect_antigravity_profile(
             } else if disk_mode == primary_mode
                 && snapshot.lifecycle == desired_lifecycle
                 && snapshot.stop == desired_stop
+                && mcp_synced
             {
                 ("synced", false, None)
             } else {
@@ -698,22 +725,15 @@ pub(crate) fn reconcile_one_unlocked(
     }
 
     if target == AgentTarget::Antigravity {
-        return match mode {
-            Mode::None => antigravity_plugin::uninstall_for_root(root, &entry.id),
-            Mode::Cli | Mode::Mcp => antigravity_plugin::install_for_root(
-                root,
-                &entry.id,
-                antigravity_plugin::Request {
-                    variant: if mode == Mode::Mcp {
-                        Variant::Mcp
-                    } else {
-                        Variant::Cli
-                    },
-                    lifecycle: agent_lifecycle::tracking_wanted(AgentKind::Antigravity),
-                    stop: agent_stop::active_in_mode(AgentKind::Antigravity, mode),
-                },
-            ),
-        };
+        return agent_mode::reconcile_antigravity_bundle(
+            mode,
+            || antigravity_plugin::snapshot_for_root(root, &entry.id),
+            |install| mcp_config::prepare_antigravity_config_for_root(root, install),
+            |request| match request {
+                Some(request) => antigravity_plugin::install_for_root(root, &entry.id, request),
+                None => antigravity_plugin::uninstall_for_root(root, &entry.id),
+            },
+        );
     }
 
     if target == AgentTarget::Codex && mode != Mode::None {
@@ -1323,5 +1343,165 @@ mod tests {
             .find(|d| d.root.ends_with(unknown_hash))
             .unwrap();
         assert_eq!(unknown_item.label, "deadbeef");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn antigravity_extra_profile_manages_global_mcp_plugin_migration_and_conflicts() {
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "ASKHUMAN_TEST_ANTIGRAVITY_PROFILE_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            let home = root.path().canonicalize().unwrap();
+            let state = home.join("state");
+            std::fs::create_dir(&state).unwrap();
+            std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "integrations::agent_profiles::tests::antigravity_extra_profile_manages_global_mcp_plugin_migration_and_conflicts",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("HOME", &home)
+                .env(
+                    crate::development::routing::TARGET_ENV,
+                    crate::development::testkit::isolated_target_json(&state),
+                )
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "stdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let target = AgentTarget::Antigravity;
+        agent_mode::set(target, Mode::Mcp).unwrap();
+
+        let extra_root = paths::integration_home().join("extra-gemini");
+        std::fs::create_dir_all(extra_root.join("config")).unwrap();
+        let extra_mcp = paths::antigravity_mcp_config_json_in_root(&extra_root);
+        let extra_plugin = extra_root.join("config/plugins/askhuman");
+        std::fs::write(
+            &extra_mcp,
+            "{\n  // profile comment\n  \"mcpServers\": {\n    \"other\": {\"command\": \"x\"},\n    \"askhuman\": {\"command\": \"/old\", \"args\": [\"mcp\"]}\n  }\n}\n",
+        )
+        .unwrap();
+
+        // Enrolling in MCP mode writes global `askhuman_mcp`, retires legacy `askhuman`, and
+        // installs the plugin without `plugins/askhuman/mcp_config.json`.
+        let added = add(
+            target,
+            &extra_root,
+            Some("Extra AG"),
+            ProfileSource::Manual,
+            true,
+        )
+        .unwrap();
+        assert_eq!(added.state, "synced");
+        assert_eq!(added.mode, "mcp");
+        assert!(!added.needs_update);
+        assert!(!extra_plugin.join("mcp_config.json").exists());
+        let text = std::fs::read_to_string(&extra_mcp).unwrap();
+        assert!(text.contains("// profile comment"));
+        let v: serde_json::Value =
+            jsonc_parser::parse_to_serde_value(&text, &Default::default()).unwrap();
+        assert_eq!(v["mcpServers"]["other"]["command"], "x");
+        assert!(v["mcpServers"].get("askhuman").is_none());
+        assert_eq!(v["mcpServers"]["askhuman_mcp"]["timeoutSeconds"], 86400);
+        assert_eq!(
+            v["mcpServers"]["askhuman_mcp"]["tools"]["ask"]["eager"],
+            true
+        );
+        assert_eq!(
+            v["mcpServers"]["askhuman_mcp"]["tools"]["ask"]["background"],
+            "off"
+        );
+        assert_eq!(
+            v["mcpServers"]["askhuman_mcp"]["tools"]["show_last"]["eager"],
+            true
+        );
+
+        // Removing `askhuman_mcp` marks the extra profile outdated until synced.
+        std::fs::write(
+            &extra_mcp,
+            "{\n  // profile comment\n  \"mcpServers\": {\"other\": {\"command\": \"x\"}}\n}\n",
+        )
+        .unwrap();
+        let drifted = statuses_for_agent(target, Mode::Mcp);
+        assert_eq!(drifted[0].state, "outdated");
+        assert!(drifted[0].needs_update);
+        let resynced = sync_one(target, &added.id).unwrap();
+        assert_eq!(resynced.state, "synced");
+        assert!(!resynced.needs_update);
+
+        // Legacy plugin-embedded `mcp_config.json` in an extra profile is flagged outdated and
+        // cleanly retired on sync while keeping global `askhuman_mcp`.
+        let legacy_bytes = b"{\"mcpServers\":{\"mcp\":{\"command\":\"/old\"}}}\n";
+        std::fs::write(extra_plugin.join("mcp_config.json"), legacy_bytes).unwrap();
+        let extra_ledger =
+            paths::antigravity_extra_plugin_ledger_in(&paths::config_dir(), &added.id);
+        let mut ledger: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&extra_ledger).unwrap()).unwrap();
+        ledger["files"]["mcp_config.json"] =
+            serde_json::Value::String(format!("{:x}", Sha256::digest(legacy_bytes)));
+        std::fs::write(&extra_ledger, serde_json::to_vec_pretty(&ledger).unwrap()).unwrap();
+        let legacy_status = statuses_for_agent(target, Mode::Mcp);
+        assert_eq!(legacy_status[0].state, "outdated");
+        assert!(legacy_status[0].needs_update);
+        let migrated = sync_one(target, &added.id).unwrap();
+        assert_eq!(migrated.state, "synced");
+        assert!(!extra_plugin.join("mcp_config.json").exists());
+
+        // Switching primary mode to CLI removes `askhuman_mcp` from the extra profile too.
+        agent_mode::set(target, Mode::Cli).unwrap();
+        let after_cli = statuses_for_agent(target, Mode::Cli);
+        assert_eq!(after_cli[0].state, "synced");
+        assert_eq!(after_cli[0].mode, "cli");
+        let v: serde_json::Value = jsonc_parser::parse_to_serde_value(
+            &std::fs::read_to_string(&extra_mcp).unwrap(),
+            &Default::default(),
+        )
+        .unwrap();
+        assert!(v["mcpServers"].get("askhuman_mcp").is_none());
+        assert_eq!(v["mcpServers"]["other"]["command"], "x");
+
+        // Malformed `<root>/config/mcp_config.json` surfaces as conflict.
+        let saved_mcp = std::fs::read_to_string(&extra_mcp).unwrap();
+        std::fs::write(&extra_mcp, "{ bad json").unwrap();
+        let conflict = statuses_for_agent(target, Mode::Cli);
+        assert_eq!(conflict[0].state, "conflict");
+        assert!(conflict[0].error.is_some());
+        std::fs::write(&extra_mcp, saved_mcp).unwrap();
+
+        // Back to MCP, then disabling removes both plugin and `askhuman_mcp` while keeping `other`.
+        agent_mode::set(target, Mode::Mcp).unwrap();
+        let disabled = set_enabled(target, &added.id, false, false).unwrap();
+        assert_eq!(disabled.state, "disabled");
+        assert!(!extra_plugin.exists());
+        let v: serde_json::Value = jsonc_parser::parse_to_serde_value(
+            &std::fs::read_to_string(&extra_mcp).unwrap(),
+            &Default::default(),
+        )
+        .unwrap();
+        assert!(v["mcpServers"].get("askhuman_mcp").is_none());
+        assert_eq!(v["mcpServers"]["other"]["command"], "x");
+
+        // Re-enable, then detach removes only the ledger without touching disk files.
+        set_enabled(target, &added.id, true, false).unwrap();
+        assert!(extra_plugin.exists());
+        remove(target, &added.id, true).unwrap();
+        assert!(extra_plugin.exists());
+        let v: serde_json::Value = jsonc_parser::parse_to_serde_value(
+            &std::fs::read_to_string(&extra_mcp).unwrap(),
+            &Default::default(),
+        )
+        .unwrap();
+        assert!(v["mcpServers"].get("askhuman_mcp").is_some());
     }
 }

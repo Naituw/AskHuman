@@ -614,8 +614,8 @@ fn print_antigravity_notes(target: AgentTarget, mode: agent_mode::Mode, lang: La
     if host.plugin_disabled {
         print_line(&cfgio::t(
             lang,
-            "  ! The plugin is switched off in Antigravity, so its hooks and MCP server do not run. Switch it on there.",
-            "  ! 插件在 Antigravity 中已停用，它的 hooks 与 MCP server 不会运行。请在 Antigravity 里重新启用。",
+            "  ! The plugin is switched off in Antigravity, so its rules and hooks do not run (global mcp_config.json is separate). Switch it on there.",
+            "  ! 插件在 Antigravity 中已停用，它的规则与 hooks 不会运行（全局 mcp_config.json 独立生效）。请在 Antigravity 里重新启用。",
         ));
     } else if let Some(note) = antigravity_mcp_grant_note(mode, host, lang) {
         print_line(&format!("  {}{note}", cfgio::t(lang, "Note: ", "提示：")));

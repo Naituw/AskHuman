@@ -809,7 +809,12 @@ pub fn antigravity_cli_settings_json() -> PathBuf {
 
 /// Global MCP configuration for Google Antigravity.
 pub fn antigravity_mcp_config_json() -> PathBuf {
-    integration_home().join(".gemini/config/mcp_config.json")
+    antigravity_mcp_config_json_in_root(&integration_home().join(".gemini"))
+}
+
+/// Global MCP configuration below an explicit Gemini root (`~/.gemini` or an extra `GEMINI_HOME`).
+pub fn antigravity_mcp_config_json_in_root(gemini_root: &Path) -> PathBuf {
+    gemini_root.join("config/mcp_config.json")
 }
 
 /// Antigravity's per-user configuration directory below an explicit home directory. The App and
@@ -852,11 +857,6 @@ pub fn antigravity_plugin_dir_in(home_dir: &Path) -> PathBuf {
 /// The interaction rules the AskHuman plugin carries.
 pub fn antigravity_plugin_rules_file() -> PathBuf {
     antigravity_plugin_dir_in(&integration_home()).join("rules/AGENTS.md")
-}
-
-/// The MCP server declaration the AskHuman plugin carries (MCP mode only).
-pub fn antigravity_plugin_mcp_config_json() -> PathBuf {
-    antigravity_plugin_dir_in(&integration_home()).join("mcp_config.json")
 }
 
 /// This instance's ownership record of the AskHuman plugin, below its configuration directory.

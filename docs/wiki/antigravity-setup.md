@@ -2,14 +2,14 @@
 
 简体中文 | [English](./antigravity-setup.en.md)
 
-AskHuman 可在 macOS、Linux 与 Windows 上集成 Antigravity，形式是**一个 Antigravity 插件**：Antigravity App（macOS）与 `agy` 命令行（macOS / Linux / Windows）共用它，里面有交互规则、AskHuman 的 MCP server 和生命周期 hooks。
+AskHuman 可在 macOS、Linux 与 Windows 上集成 Antigravity：通过**一个 Antigravity 插件**提供交互规则与生命周期 hooks（Antigravity App 与 `agy` 命令行共用），并在 MCP 模式下把 `askhuman_mcp` server 写进全局 `~/.gemini/config/mcp_config.json`（避开 `agy` 冷启动时的插件策略门控，让首轮即具备 MCP 工具）。
 打开 **设置 → Agents → Antigravity**，从三种互斥模式中选择一种：
 
 | 模式 | 行为 |
 | --- | --- |
-| **MCP**（推荐） | 安装插件：规则、MCP server（`askhuman_mcp`）与 hooks。App 与 `agy` 都能用。 |
-| **CLI** | 安装插件：规则（让 Agent 调用 AskHuman 命令行）与 hooks，不含 MCP。Antigravity App 的默认沙箱可能挡住命令行调用，且 `agy` 的 `run_command` 会在 10 秒后将阻塞调用转入后台，所以不作为推荐。 |
-| **未集成** | 移除 AskHuman 托管的插件，并清理更早版本留下的共享规则与 `mcpServers.askhuman` 条目。 |
+| **MCP**（推荐） | 安装插件（规则与 hooks），并在全局 `~/.gemini/config/mcp_config.json` 注册 `askhuman_mcp` server。App 与 `agy` 都能用。 |
+| **CLI** | 安装插件（让 Agent 调用 AskHuman 命令行的规则与 hooks），并移除全局 `askhuman_mcp` / 旧 `askhuman` 条目。Antigravity App 的默认沙箱可能挡住命令行调用，且 `agy` 的 `run_command` 会在 10 秒后将阻塞调用转入后台，所以不作为推荐。 |
+| **未集成** | 移除 AskHuman 托管的插件与全局 `mcp_config.json` 中的 `askhuman_mcp`（及旧版 `askhuman`）条目，并清理更早版本留下的共享规则。 |
 
 也可以从命令行切换：
 
@@ -29,12 +29,12 @@ AskHuman agents update antigravity
 ~/.gemini/config/plugins/askhuman/
 ```
 
-里面有 `plugin.json`、`rules/AGENTS.md`（交互规则）、`hooks.json`（生命周期开启时）、MCP 模式的 `mcp_config.json`，以及 AskHuman 的所有权标记 `.askhuman-managed`。
+里面有 `plugin.json`、`rules/AGENTS.md`（交互规则）、`hooks.json`（生命周期开启时），以及 AskHuman 的所有权标记 `.askhuman-managed`。MCP server 定义放在全局 `~/.gemini/config/mcp_config.json`，不放在插件目录内。
 放进这个目录后 Antigravity 会热加载，无需注册；`agy plugin list` 也能列出它。
 
 - **生命周期追踪**：hooks 把 Antigravity 会话报给 AskHuman，会话会出现在 Agent 控制台，显示「工作中 / 空闲」和标题（取第一条用户请求）。可以在设置页单独关闭。
-- **在 Antigravity 里停用插件**：Antigravity 会把停用写进自己的配置。AskHuman 只读检测它，并在设置页、`AskHuman agents`、`AskHuman doctor` 里提示「插件已在 Antigravity 中停用」；它不会改动 Antigravity 的配置。
-- **只改 AskHuman 自己的文件**：插件文件只在内容变化时重写；用户改过的文件视为冲突，保持原样。重写文件不会重启运行中的 MCP server，也不会打断在途的提问；但 `mcp_config.json` 的改动要等 Antigravity 重启才作用于已运行的 server。
+- **在 Antigravity 里停用插件**：Antigravity 会把停用写进自己的配置。停用后插件里的规则与 hooks 不会运行，而全局 `~/.gemini/config/mcp_config.json` 中的 `askhuman_mcp` 独立生效（如需移除 MCP，请在 AskHuman 中切换模式）。AskHuman 只读检测停用状态，并在设置页、`AskHuman agents`、`AskHuman doctor` 里提示「插件已在 Antigravity 中停用」；它不会改动 Antigravity 的配置。
+- **只改 AskHuman 自己的文件**：插件文件只在内容变化时重写；用户改过的文件视为冲突，保持原样。全局 `mcp_config.json` 仅做最小化 JSONC 编辑，保留其它 server、注释与格式。重写文件不会重启运行中的 MCP server，也不会打断在途的提问；但 `mcp_config.json` 的改动要等 Antigravity 重启才作用于已运行的 server。
 
 ## 首次授权（MCP 模式，App 与 `agy`）
 
@@ -59,12 +59,12 @@ CLI 模式不安装超时 Hook。等待能力取决于所选 Antigravity 客户�
 
 ## MCP 模式
 
-插件里的 `mcp_config.json`：
+全局 `~/.gemini/config/mcp_config.json` 中的 `askhuman_mcp` 条目（额外 `GEMINI_HOME` 目录写入 `<gemini_root>/config/mcp_config.json`）：
 
 ```json
 {
   "mcpServers": {
-    "mcp": {
+    "askhuman_mcp": {
       "command": "/absolute/path/to/AskHuman",
       "args": ["mcp"],
       "timeoutSeconds": 86400,
@@ -82,9 +82,9 @@ CLI 模式不安装超时 Hook。等待能力取决于所选 Antigravity 客户�
 }
 ```
 
-宿主把它命名为 `askhuman_mcp`。`timeoutSeconds` 是 AskHuman server 的配置预算，也会影响连接与工具列表操作；它不代表 AskHuman 已验证过真实 24 小时的人类等待。`tools.ask` 声明 `eager: true` 与 `background: "off"`、`tools.show_last` 声明 `eager: true`，让高频提问与恢复工具可直接单轮前台同步调用，避免懒加载探索轮与 10 秒转后台，其余工具保持按需懒加载以节省上下文 token。
+server 名称沿用 `askhuman_mcp`，因此现有的 `mcp(askhuman_mcp/*)` 授权、sidecar 规则与工具名（`mcp_askhuman_mcp_*`）全部无缝兼容。将其注册在全局 `mcp_config.json` 中可避开 `agy` 启动阶段的 `[Plugin Policy]` 门控，使 MCP server 在进程冷启动后立即就绪、首轮即提供工具。`timeoutSeconds` 是 AskHuman server 的配置预算，也会影响连接与工具列表操作；它不代表 AskHuman 已验证过真实 24 小时的人类等待。`tools.ask` 声明 `eager: true` 与 `background: "off"`、`tools.show_last` 声明 `eager: true`，让高频提问与恢复工具可直接单轮前台同步调用，避免懒加载探索轮与 10 秒转后台，其余工具保持按需懒加载以节省上下文 token。
 
-插件目录是 AskHuman 托管内容，不支持符号链接、硬链接或非当前用户的文件，遇到时会报告冲突并保持原样；详见 [链接与声明式配置管理](../specs/antigravity.md#31-链接与声明式配置管理)。
+插件目录与全局 `mcp_config.json` 均拒绝覆盖符号链接、硬链接或非当前用户的文件（若链接文件已声明完全一致的 `askhuman_mcp` 配置，则视为幂等无操作并保持原样），遇到需改动但受保护的文件时会报告冲突并保持原样；详见 [链接与声明式配置管理](../specs/antigravity.md#31-链接与声明式配置管理)。
 
 ## 会话与历史
 
@@ -139,8 +139,7 @@ Antigravity 目前没有以下 AskHuman 集成：
 
 ## 安全切换模式与迁移
 
-切换模式时 AskHuman 先发布（或卸载）整个插件，再清理更早版本留下的共享规则 `~/.gemini/config/rules/askhuman-antigravity.md` 与全局 `~/.gemini/config/mcp_config.json` 里的 `askhuman` 条目，所以任何时刻都不会没有交互规则，最多短暂重复。
-旧文件被你改过时 AskHuman 会保留它们并报告，插件仍已就位。多个文件不是一个原子事务。
+切换模式或从旧版升级时，AskHuman 先校验插件所有权与全局 `mcp_config.json` 格式，再先发布全局 `~/.gemini/config/mcp_config.json`（写入 `askhuman_mcp` 并清理旧键 `askhuman`，CLI / 未集成模式则移除两者），随后再更新插件并退役旧插件内的 `plugins/askhuman/mcp_config.json`，最后清理更早版本留下的共享规则 `~/.gemini/config/rules/askhuman-antigravity.md`。因此升级期间任何时刻都不会出现 MCP 真空；若旧插件里的 `mcp_config.json` 或旧共享规则被你手动改过，AskHuman 会按严格所有权报告冲突并保留原文件。多个文件不是一个原子事务。
 
 如果模式切换报告更新中断或不完整，请检查错误中给出的状态，并显式重试目标模式：
 

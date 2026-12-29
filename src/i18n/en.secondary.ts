@@ -388,9 +388,9 @@ export default {
       manualLifecycleHint:
         "Manual integration has no lifecycle tracking (Agent status, interject, task launch).",
       antigravityScope:
-        "AskHuman installs as one Antigravity plugin (rules, MCP and lifecycle hooks) that the app and agy share, and that can be switched off as a whole inside Antigravity. The app's default sandbox keeps the CLI variant from reaching AskHuman, and agy's run_command backgrounds blocking calls after 10s, so MCP is recommended.",
+        "AskHuman installs an Antigravity plugin (rules and lifecycle hooks) shared by the app and agy, plus the askhuman_mcp server in global ~/.gemini/config/mcp_config.json in MCP mode. Switching off the plugin in Antigravity stops rules and hooks without removing the global MCP entry. The app's default sandbox keeps the CLI variant from reaching AskHuman, and agy's run_command backgrounds blocking calls after 10s, so MCP is recommended.",
       antigravityPluginDisabled:
-        "The plugin is switched off in Antigravity, so its hooks and MCP server do not run. Switch it on in Antigravity.",
+        "The plugin is switched off in Antigravity, so its rules and hooks do not run (the global mcp_config.json askhuman_mcp entry is separate). Switch the plugin on in Antigravity.",
       antigravityGrantHint:
         "The first MCP call asks for permission: in the Antigravity app choose \"Always allow\" (or add askhuman_mcp/* under Settings → Permissions → MCP tools); in agy CLI run /permissions or add \"mcp(askhuman_mcp/*)\" to permissions.allow in ~/.gemini/antigravity-cli/settings.json (explicit deny/ask rules or toolPermission: \"strict\" still take precedence).",
       antigravityProfileGrantHint:
@@ -412,7 +412,7 @@ export default {
       profiles: {
         title: "Extra config directories",
         hint: "Sync the same integration mode and capability toggles to additional custom config directories (for example custom CODEX_HOME, CLAUDE_CONFIG_DIR, GROK_HOME, PI_CODING_AGENT_DIR, or CURSOR_CONFIG_DIR).",
-        antigravityHint: "Sync the same AskHuman plugin to additional isolated Antigravity homes (such as the per-provider directories an external host creates). Discovered directories are never modified until you explicitly enable them.",
+        antigravityHint: "Sync the same AskHuman plugin and (in MCP mode) mcp_config.json entry to additional isolated Antigravity homes (such as the per-provider directories an external host creates). Discovered directories are never modified until you explicitly enable them.",
         addButton: "+ Add directory",
         discoveredBadge: "Discovered",
         enableAction: "Enable",

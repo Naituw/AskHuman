@@ -387,9 +387,9 @@ export default {
       manualLifecycleHint:
         "手动集成不含生命周期追踪（Agent 状态、插话、任务启动）。",
       antigravityScope:
-        "AskHuman 以 Antigravity 插件的形式安装（规则、MCP 与生命周期 Hook），由 App 与 agy 共用，可在 Antigravity 中整体停用。App 默认沙箱内的 CLI 方式无法访问 AskHuman，且 agy 的 run_command 会在 10 秒后将阻塞调用转入后台，推荐使用 MCP。",
+        "AskHuman 以 Antigravity 插件的形式安装规则与生命周期 Hook（由 App 与 agy 共用），MCP 模式同时在全局 ~/.gemini/config/mcp_config.json 注册 askhuman_mcp server；在 Antigravity 中停用插件仅停止规则与 Hook，不会移除全局 MCP 条目。App 默认沙箱内的 CLI 方式无法访问 AskHuman，且 agy 的 run_command 会在 10 秒后将阻塞调用转入后台，推荐使用 MCP。",
       antigravityPluginDisabled:
-        "该插件在 Antigravity 中已停用，其 Hook 与 MCP 不会运行。请在 Antigravity 中重新启用。",
+        "该插件在 Antigravity 中已停用，其规则与 Hook 不会运行（全局 MCP 配置 askhuman_mcp 独立生效）。请在 Antigravity 中重新启用。",
       antigravityGrantHint:
         "首次 MCP 调用会请求授权：在 Antigravity App 中选择「始终允许」（或在 Settings → Permissions → MCP tools 中添加 askhuman_mcp/*）；在 agy CLI 中运行 /permissions，或在 ~/.gemini/antigravity-cli/settings.json 的 permissions.allow 中添加 \"mcp(askhuman_mcp/*)\"（显式 deny/ask 规则或 toolPermission: \"strict\" 优先级更高）。",
       antigravityProfileGrantHint:
@@ -411,7 +411,7 @@ export default {
       profiles: {
         title: "额外配置目录",
         hint: "将当前集成模式与能力开关同步到其他自定义配置目录（例如自定义 CODEX_HOME、CLAUDE_CONFIG_DIR、GROK_HOME、PI_CODING_AGENT_DIR 或 CURSOR_CONFIG_DIR）。",
-        antigravityHint: "将相同的 AskHuman 插件同步到额外的隔离 Antigravity 目录（如外部宿主为各 provider 创建的隔离登录目录）。自动发现的目录不会被自动写入，需手动勾选启用后才会同步。",
+        antigravityHint: "将相同的 AskHuman 插件与（MCP 模式下的）mcp_config.json 条目同步到额外的隔离 Antigravity 目录（如外部宿主为各 provider 创建的隔离登录目录）。自动发现的目录不会被自动写入，需手动勾选启用后才会同步。",
         addButton: "+ 添加目录",
         discoveredBadge: "新发现",
         enableAction: "启用",

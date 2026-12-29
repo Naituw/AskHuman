@@ -2,14 +2,14 @@
 
 [简体中文](./antigravity-setup.md) | English
 
-AskHuman can integrate with Antigravity on macOS, Linux, and Windows as **one Antigravity plugin**. The Antigravity app (macOS) and the `agy` command line (macOS, Linux, Windows) share it, and it carries the interaction rules, AskHuman's MCP server and the lifecycle hooks.
+AskHuman integrates with Antigravity on macOS, Linux, and Windows using **one Antigravity plugin** for the interaction rules and lifecycle hooks (shared by the Antigravity app and the `agy` CLI), paired with an `askhuman_mcp` entry in global `~/.gemini/config/mcp_config.json` in MCP mode (which bypasses `[Plugin Policy]` gating during `agy` cold starts so MCP tools are ready on Turn 1).
 Open **Settings → Agents → Antigravity** and select one of three mutually exclusive modes:
 
 | Mode | Result |
 | --- | --- |
-| **MCP** (recommended) | Installs the plugin: the rules, the MCP server (`askhuman_mcp`) and the hooks. Works in the app and in `agy`. |
-| **CLI** | Installs the plugin: the rules (telling the agent to call the AskHuman command line) and the hooks, without MCP. The app's default sandbox may block command-line calls, and `agy`'s `run_command` moves blocking calls to background tasks after 10s, so it is not the recommended mode. |
-| **None** | Removes the plugin AskHuman manages and cleans up the shared rule and the `mcpServers.askhuman` entry that earlier versions left behind. |
+| **MCP** (recommended) | Installs the plugin (rules and hooks) and registers `askhuman_mcp` in global `~/.gemini/config/mcp_config.json`. Works in the app and in `agy`. |
+| **CLI** | Installs the plugin (rules telling the agent to call the AskHuman CLI, plus hooks) and removes `askhuman_mcp` / legacy `askhuman` from global `mcp_config.json`. The app's default sandbox may block command-line calls, and `agy`'s `run_command` moves blocking calls to background tasks after 10s, so it is not the recommended mode. |
+| **None** | Removes the plugin AskHuman manages, removes `askhuman_mcp` (and legacy `askhuman`) from global `mcp_config.json`, and cleans up the shared rule that earlier versions left behind. |
 
 You can use the same modes from the CLI:
 
@@ -29,12 +29,12 @@ The plugin directory is:
 ~/.gemini/config/plugins/askhuman/
 ```
 
-It holds `plugin.json`, `rules/AGENTS.md` (the interaction rules), `hooks.json` (when lifecycle tracking is on), `mcp_config.json` in MCP mode, and AskHuman's ownership marker `.askhuman-managed`.
+It holds `plugin.json`, `rules/AGENTS.md` (the interaction rules), `hooks.json` (when lifecycle tracking is on), and AskHuman's ownership marker `.askhuman-managed`. The MCP server declaration lives in global `~/.gemini/config/mcp_config.json` rather than inside the plugin directory.
 Antigravity hot-loads a plugin placed there with no registration, and `agy plugin list` shows it.
 
 - **Lifecycle tracking**: the hooks report Antigravity sessions to AskHuman. They appear in the Agent console with a "working / idle" state and a title (the first user request). You can switch this off on its own in Settings.
-- **Switching the plugin off inside Antigravity**: Antigravity records that in its own configuration. AskHuman only reads it and shows "the plugin is switched off in Antigravity" in Settings, `AskHuman agents` and `AskHuman doctor`; it never changes Antigravity's configuration.
-- **Only AskHuman's own files**: plugin files are rewritten only when their content changes, and a file you edited counts as a conflict and stays as it is. Rewriting files does not restart a running MCP server or interrupt a pending question, but a changed `mcp_config.json` only reaches a server that starts afterwards, so restart Antigravity for that.
+- **Switching the plugin off inside Antigravity**: Antigravity records that in its own configuration. Turning the plugin off stops its rules and hooks while the global `askhuman_mcp` entry in `~/.gemini/config/mcp_config.json` remains independent (switch modes in AskHuman to remove the MCP entry). AskHuman only reads that switch and shows "the plugin is switched off in Antigravity" in Settings, `AskHuman agents` and `AskHuman doctor`; it never changes Antigravity's configuration.
+- **Only AskHuman's own files**: plugin files are rewritten only when their content changes, and a file you edited counts as a conflict and stays as it is. Global `mcp_config.json` uses minimal JSONC edits so unrelated servers, comments, and formatting stay intact. Rewriting files does not restart a running MCP server or interrupt a pending question, but a changed `mcp_config.json` only reaches a server that starts afterwards, so restart Antigravity for that.
 
 ## First-use permission (MCP mode, app and `agy`)
 
@@ -59,12 +59,12 @@ CLI mode does not install a timeout Hook. Waiting depends on the command tool ex
 
 ## MCP mode
 
-The plugin's `mcp_config.json`:
+The `askhuman_mcp` entry in global `~/.gemini/config/mcp_config.json` (or `<gemini_root>/config/mcp_config.json` for extra `GEMINI_HOME` profiles):
 
 ```json
 {
   "mcpServers": {
-    "mcp": {
+    "askhuman_mcp": {
       "command": "/absolute/path/to/AskHuman",
       "args": ["mcp"],
       "timeoutSeconds": 86400,
@@ -82,9 +82,9 @@ The plugin's `mcp_config.json`:
 }
 ```
 
-The host names it `askhuman_mcp`. `timeoutSeconds` is a configuration budget for the AskHuman server and also applies to connection and tool-list operations. It does not mean AskHuman has verified a real 24-hour human wait. Marking `ask` with `eager: true` and `background: "off"` and `show_last` with `eager: true` registers the two high-frequency tools upfront for direct synchronous foreground calls while keeping less-frequent tools lazy-loaded.
+Keeping the server key `askhuman_mcp` preserves 100% compatibility with existing `mcp(askhuman_mcp/*)` permission grants, sidecar rules, and tool names (`mcp_askhuman_mcp_*`). Registering it in global `mcp_config.json` avoids `[Plugin Policy]` startup gating in `agy`, so the MCP server connects immediately on cold starts and is ready for Turn 1. `timeoutSeconds` is a configuration budget for the AskHuman server and also applies to connection and tool-list operations. It does not mean AskHuman has verified a real 24-hour human wait. Marking `ask` with `eager: true` and `background: "off"` and `show_last` with `eager: true` registers the two high-frequency tools upfront for direct synchronous foreground calls while keeping less-frequent tools lazy-loaded.
 
-The plugin directory is AskHuman-managed content. Symlinks, hard links and files owned by another user are not supported: AskHuman reports a conflict and leaves them as they are. See [linked configuration and declarative management](../specs/antigravity.md#31-链接与声明式配置管理).
+Both the plugin directory and global `mcp_config.json` refuse to overwrite symlinks, hard links, or files owned by another user (an already-matching declarative symlinked `mcp_config.json` is treated as an idempotent no-op and left untouched); otherwise AskHuman reports a conflict and leaves them as they are. See [linked configuration and declarative management](../specs/antigravity.md#31-链接与声明式配置管理).
 
 ## Sessions and history
 
@@ -139,8 +139,7 @@ Antigravity currently has no AskHuman integration for:
 
 ## Switching modes safely, and migration
 
-When you switch modes AskHuman first publishes (or removes) the whole plugin, then cleans up the shared rule `~/.gemini/config/rules/askhuman-antigravity.md` and the `askhuman` entry in the global `~/.gemini/config/mcp_config.json` that earlier versions left behind, so there is never a moment without the interaction rules, at most a short duplication.
-If you edited those old files AskHuman keeps them and reports it; the plugin is in place either way. Several files are not one atomic transaction.
+When switching modes or upgrading, AskHuman first validates plugin ownership and global `mcp_config.json`, then publishes global `~/.gemini/config/mcp_config.json` (`askhuman_mcp` in MCP mode while retiring legacy `askhuman`, or removing both in CLI/None) **before** updating the plugin and retiring any legacy plugin-embedded `plugins/askhuman/mcp_config.json`, and finally cleans up any earlier standalone rule `~/.gemini/config/rules/askhuman-antigravity.md`. This ensures there is never a gap without MCP during upgrades; if you hand-edited an old plugin `mcp_config.json` or standalone rule, AskHuman keeps it and reports a conflict. Several files are not one atomic transaction.
 
 If a mode switch reports an interrupted or incomplete update, inspect the reported state and retry the explicit target mode:
 

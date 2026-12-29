@@ -140,6 +140,7 @@ pub fn probe(ctx: &RuleContext) -> Result<RuleSnapshot> {
     platform::probe(ctx)
 }
 
+#[cfg(test)]
 pub fn install_unlocked(ctx: &RuleContext) -> Result<RuleSnapshot> {
     validate_context(ctx)?;
     platform::mutate(ctx, false)?;
@@ -155,11 +156,6 @@ pub fn uninstall_unlocked(ctx: &RuleContext) -> Result<()> {
 pub(crate) fn recover_unlocked(ctx: &RuleContext) -> Result<()> {
     validate_context(ctx)?;
     platform::recover_only(ctx)
-}
-
-#[cfg(all(test, unix))]
-pub(crate) fn set_test_failures(first: Option<&'static str>, second: Option<&'static str>) {
-    platform::set_test_failures(first, second);
 }
 
 #[cfg(not(unix))]
@@ -1317,18 +1313,9 @@ mod platform {
 
     #[cfg(test)]
     thread_local! { static FAIL_AT: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) }; }
-    #[cfg(test)]
-    thread_local! { static FAIL_ALSO: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) }; }
-    #[cfg(test)]
-    pub fn set_test_failures(first: Option<&'static str>, second: Option<&'static str>) {
-        FAIL_AT.with(|value| value.set(first));
-        FAIL_ALSO.with(|value| value.set(second));
-    }
     fn checkpoint(point: &str) -> Result<()> {
         #[cfg(test)]
-        if FAIL_AT.with(|v| v.get().is_some_and(|failure| failure == point))
-            || FAIL_ALSO.with(|v| v.get().is_some_and(|failure| failure == point))
-        {
+        if FAIL_AT.with(|v| v.get().is_some_and(|failure| failure == point)) {
             bail!("injected failure at {point}");
         }
         let _ = point;
