@@ -635,6 +635,19 @@ describe("console collaboration rows", () => {
     expect(wrapper.findAll(".sess-title").map(el => el.text())).toEqual(["Same native title", "mid", "leaf"]);
   });
 
+  it.each([
+    ["waitingChildren", "等待子任务"],
+    ["parkedOnBackground", "等待后台任务"],
+  ] as const)("keeps %s visible and sweeping in a collapsed project", async (quiescence, label) => {
+    const wrapper = render([record({ state: "idle", quiescence })]);
+    await wrapper.get(".proj-toggle").trigger("click");
+    expect(wrapper.get(".sess-status-dot").classes()).toContain(quiescence);
+    const state = wrapper.get(".sess-state");
+    expect(state.attributes("title")).toContain(label);
+    expect(state.get(".sr-only").text()).toBe(label);
+    expect(state.find(".ind.working .sweep").exists()).toBe(true);
+  });
+
   it("separates supervisor bubbles and inbox counts from human bells", () => {
     const wrapper = render([
       record({ pendingInboxCount: 2 }), child("agent", "parent-session", { waitingSupervisor: true }),

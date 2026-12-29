@@ -201,7 +201,12 @@ fun AgentDetailScreen(
                             Icon(Icons.Rounded.ChevronRight, null, Modifier.size(20.dp), MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(phaseLabel(agent.state), color = phaseColor(agent.state), style = MaterialTheme.typography.labelLarge)
+                            val waitLabel = agent.backgroundWaitLabel
+                            Text(
+                                if (waitLabel != null) stringResource(waitLabel) else phaseLabel(agent.state),
+                                color = if (waitLabel != null) MaterialTheme.colorScheme.primary else phaseColor(agent.state),
+                                style = MaterialTheme.typography.labelLarge,
+                            )
                             Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Outlined.Schedule, null, Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
@@ -324,7 +329,7 @@ private fun LiveWatchPanel(watch: WatchState?, frame: JsonObject?, agent: AgentV
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            WatchStatusDot(agent.state, active = watch?.active == true && notice == null)
+            WatchStatusDot(agent.effectivePhase, active = watch?.active == true && notice == null)
             Text(stringResource(R.string.agent_detail_live_watch), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
             if (frame != null) Icon(
                 if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,

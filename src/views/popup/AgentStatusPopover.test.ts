@@ -80,6 +80,19 @@ describe("persistent Agent button", () => {
     expect(wrapper.emitted("agentPopoverToggle")).toEqual([[true], [false], [true], [false]]);
   });
 
+  it.each([
+    ["waitingChildren", "Waiting for sub-agents"],
+    ["parkedOnBackground", "Waiting for background tasks"],
+  ] as const)("shows an active row for idle sessions with %s", async (quiescence, label) => {
+    const button = sidebar(summarizePopupAgents([{ ...local, agents: [{ ...agent, state: "idle", quiescence }] }]));
+    expect(button.get(".ws-agent-badge").text()).toBe("1");
+    await button.trigger("keydown", { key: "ArrowDown" });
+    const row = panel()!.querySelector<HTMLElement>(`.asp-row[data-state="${quiescence}"]`)!;
+    expect(row.title).toContain(label);
+    expect(row.querySelector(".asp-dot:not(.idle)")).toBeTruthy();
+    expect(row.querySelector(".ind.working .sweep")).toBeTruthy();
+  });
+
   it("shows idle context without a running indicator and annotates a managed worktree", async () => {
     const button = sidebar(summarizePopupAgents([{ ...local, agents: [
       { ...agent, state: "idle" },

@@ -1662,6 +1662,8 @@ export default {
       detached: "From parent",
       supervised: "Supervised",
       tally: "{total} sub · {active} live",
+      waitingChildren: "Waiting for sub-agents",
+      parkedOnBackground: "Waiting for background tasks",
       waitingSupervisor: "Waiting for supervisor",
       inbox: "Inbox ({n})",
       expand: "Expand {title}",

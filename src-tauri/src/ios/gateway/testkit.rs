@@ -866,6 +866,7 @@ pub fn sample_agent(key: &str, state: &str) -> AgentView {
         },
         cwd: None,
         state: state.to_string(),
+        quiescence: None,
         started_at: BASE_MS - 60_000,
         last_activity_at: BASE_MS,
         active_elapsed_secs: 30,

@@ -1630,6 +1630,7 @@ public struct AgentView: Codable, Equatable, Hashable, Sendable, Identifiable {
     public var cwd: String?
     /// `working`, `idle`, `waiting` or `ended`.
     public var state: String
+    public var quiescence: String?
     /// Unix milliseconds.
     public var startedAt: Int64
     public var lastActivityAt: Int64
@@ -1656,6 +1657,7 @@ public struct AgentView: Codable, Equatable, Hashable, Sendable, Identifiable {
 
     public init(
         key: String, kind: String, kindLabel: String, sessionId: String, title: String, project: ProjectRef, state: String,
+        quiescence: String? = nil,
         startedAt: Int64, lastActivityAt: Int64, activeElapsedSecs: UInt64 = 0, turnSteps: UInt64 = 0, currentTool: String? = nil,
         waitingRequestId: String? = nil, waitingPreview: String? = nil, pendingInterject: UInt64 = 0, editableInterject: UInt64? = nil,
         lastTurnFailed: Bool = false,
@@ -1671,6 +1673,7 @@ public struct AgentView: Codable, Equatable, Hashable, Sendable, Identifiable {
         self.title = title
         self.project = project
         self.state = state
+        self.quiescence = quiescence
         self.startedAt = startedAt
         self.lastActivityAt = lastActivityAt
         self.activeElapsedSecs = activeElapsedSecs

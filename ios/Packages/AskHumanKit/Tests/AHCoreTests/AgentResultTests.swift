@@ -3,10 +3,10 @@ import AHProtocol
 import AHCore
 
 final class AgentResultTests: XCTestCase {
-    private func item(state: String, outcome: String?) -> AgentItem {
+    private func item(state: String, quiescence: String? = nil, outcome: String?) -> AgentItem {
         AgentItem(macId: "mac", macName: "Mac", view: AgentView(
             key: "cursor:s", kind: "cursor", kindLabel: "Cursor", sessionId: "s", title: "Task",
-            project: ProjectRef(key: "p", name: "Project"), state: state, startedAt: 0, lastActivityAt: 0,
+            project: ProjectRef(key: "p", name: "Project"), state: state, quiescence: quiescence, startedAt: 0, lastActivityAt: 0,
             lastTurnResult: outcome.map { AgentTurnResult(outcome: $0) }
         ))
     }
@@ -24,6 +24,10 @@ final class AgentResultTests: XCTestCase {
         XCTAssertFalse(item(state: "waiting", outcome: "failed").showsLastResult)
         XCTAssertTrue(item(state: "idle", outcome: "failed").showsLastResult)
         XCTAssertTrue(item(state: "ended", outcome: "failed").showsLastResult, "a session that ended still reports how its last turn went")
+    }
+
+    func testAnIdleSupervisorHidesItsPreviousCompletionWhileWaitingForChildren() {
+        XCTAssertFalse(item(state: "idle", quiescence: "waitingChildren", outcome: "completed").showsLastResult)
     }
 
     func testResultsSurviveWireRoundTripsAndFutureOutcomesStayReadable() throws {

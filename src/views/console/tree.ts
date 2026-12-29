@@ -1,6 +1,6 @@
 import { recordSelectionKey, sessionSelectionKey } from "../../lib/desktopV7";
 import { displayProjectPath } from "../../lib/projectPath";
-import { basename, compareSessions, UNKNOWN_PROJECT_KEY, type ProjectGroup } from "./model";
+import { basename, compareSessions, stateWeight, UNKNOWN_PROJECT_KEY, type ProjectGroup } from "./model";
 import type { AgentRecord } from "../../lib/types";
 
 export interface TreeRow {
@@ -128,7 +128,7 @@ export function buildSessionTree(items: AgentRecord[], folded: ReadonlySet<strin
     nested.forEach((child, i) => {
       const sub = visit(child, record, depth + 1, guides, i === nested.length - 1, hidden || row.folded);
       row.descendantCount += 1 + sub.descendantCount;
-      row.activeDescendantCount += Number(child.state === "working") + sub.activeDescendantCount;
+      row.activeDescendantCount += Number(stateWeight(child) === 0) + sub.activeDescendantCount;
     });
     return row;
   }

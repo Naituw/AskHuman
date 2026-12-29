@@ -81,7 +81,7 @@ fun AgentsScreen(
     val groups = remember(state.agents, visibleMacs) {
         visibleMacs.flatMap { mac -> state.agents[mac.macId].orEmpty().values.map { mac to it } }
             .sortedByDescending { it.second.lastActivityAt }
-            .groupBy { it.second.state }
+            .groupBy { it.second.effectivePhase }
     }
 
     val openTask = { resumeId = null; showTask = true }
@@ -321,6 +321,26 @@ internal suspend fun agentAction(onError: (Int) -> Unit, action: suspend () -> U
 internal fun EngineState.isFollowing(key: AgentKey, agent: AgentView) =
     follows[key.macId]?.contains(key.agentKey) ?: agent.followed
 
+internal val AgentView.isWaitingChildren: Boolean
+    get() = state != "ended" && state != "waiting" && quiescence == "waitingChildren"
+
+internal val AgentView.isParkedOnBackground: Boolean
+    get() = state != "ended" && state != "waiting" && quiescence == "parkedOnBackground"
+
+internal val AgentView.isWaitingOnBackgroundWork: Boolean
+    get() = isWaitingChildren || isParkedOnBackground
+
+internal val AgentView.effectivePhase: String
+    get() = when (state) {
+        "ended", "waiting", "working" -> state
+        else -> if (isWaitingOnBackgroundWork) "working" else "idle"
+    }
+
+internal val AgentView.backgroundWaitLabel: Int?
+    get() = if (state == "idle" && isWaitingOnBackgroundWork) {
+        if (isWaitingChildren) R.string.agents_badge_waiting_children else R.string.agents_badge_parked_background
+    } else null
+
 @Composable
 internal fun phaseLabel(phase: String) = stringResource(when (phase) {
     "waiting" -> R.string.agents_phase_waiting
@@ -425,7 +445,7 @@ internal fun RequestChip(
 internal fun AgentBadges(agent: AgentView, maxLines: Int = Int.MAX_VALUE, modifier: Modifier = Modifier) {
     val result = agent.lastTurnResult
     val outcome = result?.outcome ?: if (agent.lastTurnFailed) "failed" else null
-    if (agent.state in listOf("idle", "ended") && outcome in listOf("failed", "incomplete", "interrupted")) {
+    if (agent.effectivePhase in listOf("idle", "ended") && outcome in listOf("failed", "incomplete", "interrupted")) {
         val color = when (outcome) {
             "failed" -> MaterialTheme.colorScheme.error
             "incomplete" -> phaseColor("waiting")
@@ -439,6 +459,16 @@ internal fun AgentBadges(agent: AgentView, maxLines: Int = Int.MAX_VALUE, modifi
         Box(modifier) {
             AgentPill(if (outcome == "interrupted") Icons.Rounded.StopCircle else Icons.Rounded.ErrorOutline,
                 listOfNotNull(label, reason).joinToString(" · "), color, maxLines)
+        }
+    }
+    agent.backgroundWaitLabel?.let { label ->
+        Box(modifier) {
+            AgentPill(
+                if (agent.isWaitingChildren) Icons.Rounded.AccountTree else Icons.Rounded.Schedule,
+                stringResource(label),
+                tint = MaterialTheme.colorScheme.primary,
+                maxLines = maxLines,
+            )
         }
     }
     if (agent.silent || agent.waitingSupervisor || agent.supervisorSessionId != null || agent.parentSessionId != null) {

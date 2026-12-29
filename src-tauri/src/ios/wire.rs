@@ -1343,6 +1343,8 @@ pub struct AgentView {
     pub cwd: Option<String>,
     /// `working`, `idle`, `waiting` or `ended`.
     pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiescence: Option<String>,
     /// Unix milliseconds.
     pub started_at: i64,
     pub last_activity_at: i64,

@@ -122,7 +122,7 @@ extension PhoneEngine {
             default: return 3
             }
         }
-        let (ra, rb) = (rank(a.view.state), rank(b.view.state))
+        let (ra, rb) = (rank(a.effectiveBucket), rank(b.effectiveBucket))
         if ra != rb { return ra < rb }
         if a.view.lastActivityAt != b.view.lastActivityAt { return a.view.lastActivityAt > b.view.lastActivityAt }
         return a.id < b.id

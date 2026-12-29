@@ -106,6 +106,7 @@ final class MessageFixtureTests: XCTestCase {
         }
 
         let legacy = try roundTrip(json)
+        XCTAssertNil(legacy.quiescence)
         XCTAssertNil(legacy.cwd)
         XCTAssertFalse(legacy.spawnedByCollab)
         XCTAssertNil(legacy.parentSessionId)
@@ -114,6 +115,11 @@ final class MessageFixtureTests: XCTestCase {
         XCTAssertFalse(legacy.waitingSupervisor)
         XCTAssertFalse(legacy.silent)
         XCTAssertNil(legacy.placementLabel)
+
+        let supervising = samples.first { $0["name"] as? String == "supervising-quiescence" }
+        let supervisingBody = try XCTUnwrap(supervising?["body"] as? [String: Any])
+        let sessions = try XCTUnwrap(supervisingBody["agents"] as? [[String: Any]])
+        XCTAssertEqual(try sessions.map { try roundTrip($0).quiescence }, ["waitingChildren", "parkedOnBackground", "working"])
 
         let worktree = try roundTrip(XCTUnwrap(fixture["worktreeAgent"] as? [String: Any]))
         XCTAssertEqual(worktree.cwd, "/work/SampleApp/tests")

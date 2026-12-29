@@ -14,7 +14,7 @@ public enum TodoActivity: Int, Comparable, Sendable {
 
     public static func < (lhs: TodoActivity, rhs: TodoActivity) -> Bool { lhs.rawValue < rhs.rawValue }
 
-    /// The activity of an Agent in `state` (`AgentView.state`); `nil` for a session that has ended.
+    /// The activity of an Agent in its effective bucket, or `nil` for a session that has ended.
     public init?(agentState state: String) {
         switch state {
         case "waiting": self = .waiting
@@ -47,7 +47,7 @@ public struct TodoActivityIndex: Equatable, Sendable {
 
     public init(agents: [AgentItem]) {
         for item in agents {
-            guard let activity = TodoActivity(agentState: item.view.state) else { continue }
+            guard let activity = TodoActivity(agentState: item.effectiveBucket) else { continue }
             let project = item.view.project
             if let repo = project.repo, !repo.isEmpty {
                 Self.raise(&byRepo, repo, to: activity)

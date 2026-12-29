@@ -313,13 +313,17 @@ function rowTime(a: AgentRecord): string {
 
 function rowState(a: AgentRecord) {
   const state = indState(a);
-  return a.waitingSupervisor && state !== "waiting" && state !== "ended" ? "supervisor" : state;
+  if (state === "waiting" || state === "ended") return state;
+  if (a.waitingSupervisor || a.quiescence === "waitingSupervisor") return "supervisor";
+  if (a.quiescence === "waitingChildren" || a.quiescence === "parkedOnBackground") return a.quiescence;
+  return state;
 }
 
 /** The word under a title: what the session is doing, in the colour of its status dot. */
 function stateText(a: AgentRecord): string {
   const state = rowState(a);
   if (state === "supervisor") return t("console.tree.waitingSupervisor");
+  if (state === "waitingChildren" || state === "parkedOnBackground") return t(`console.tree.${state}`);
   return state === "waiting" ? t("console.state.waiting") : t(`agents.state.${state}`);
 }
 
@@ -1023,6 +1027,10 @@ function forkParentLabel(a: AgentRecord): string {
 }
 .sess-status-dot.working {
   background: var(--ind-working, #30d158);
+}
+.sess-status-dot.waitingChildren,
+.sess-status-dot.parkedOnBackground {
+  background: var(--accent);
 }
 .sess-status-dot.waiting {
   background: var(--accent-orange, #ff9f0a);

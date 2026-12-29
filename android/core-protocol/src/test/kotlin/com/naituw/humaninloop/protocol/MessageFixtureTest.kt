@@ -66,6 +66,20 @@ class MessageFixtureTest {
     }
 
     @Test
+    fun agentQuiescenceRoundTrips() {
+        val snapshots = samples.filter { it.string("type") == WireType.AGENTS_SNAPSHOT }
+        val legacy = snapshots.single { "name" !in it }.getValue("body")
+        val original = WireCodec.decode(WireType.AGENTS_SNAPSHOT, legacy) as AgentsSnapshot
+        assertTrue(original.agents.all { it.quiescence == null })
+
+        val body = snapshots.single { it["name"]?.jsonPrimitive?.content == "supervising-quiescence" }.getValue("body")
+        val snapshot = WireCodec.decode(WireType.AGENTS_SNAPSHOT, body) as AgentsSnapshot
+        assertEquals("waitingChildren", snapshot.agents.single { it.sessionId == "lead" }.quiescence)
+        assertEquals("parkedOnBackground", snapshot.agents.single { it.sessionId == "bg" }.quiescence)
+        assertEquals(body, WireCodec.encode(snapshot))
+    }
+
+    @Test
     fun worktreeAgentRoundTrips() {
         val value = root.getValue("worktreeAgent")
         val child = WireCodec.json.decodeFromJsonElement<AgentView>(value)

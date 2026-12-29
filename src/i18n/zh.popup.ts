@@ -271,6 +271,7 @@ export default {
         openWindow: "打开 Agent 状态窗口",
         openWindowShort: "Agent 状态窗口",
         waitingChildren: "等待子任务",
+        parkedOnBackground: "等待后台任务",
         waitingSupervisor: "等待主 Agent 回复",
         waitingHuman: "等待你回复",
         adoptedTag: "托管",

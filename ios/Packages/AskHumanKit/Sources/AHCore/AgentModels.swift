@@ -29,8 +29,18 @@ public struct AgentItem: Identifiable, Sendable, Equatable {
     }
 
     public var agentKey: String { view.key }
-    public var isWorking: Bool { view.state == "working" }
+    public var isWorking: Bool { view.state == "working" || isWaitingOnBackgroundWork }
     public var isEnded: Bool { view.state == "ended" }
+    public var isWaitingChildren: Bool { !isEnded && view.state != "waiting" && view.quiescence == "waitingChildren" }
+    public var isParkedOnBackground: Bool { !isEnded && view.state != "waiting" && view.quiescence == "parkedOnBackground" }
+    public var isWaitingOnBackgroundWork: Bool { isWaitingChildren || isParkedOnBackground }
+
+    public var effectiveBucket: String {
+        switch view.state {
+        case "ended", "waiting", "working": view.state
+        default: isWaitingOnBackgroundWork ? "working" : "idle"
+        }
+    }
 
     /// The last result is worth showing now: nothing is running or waiting on a question that would replace it.
     public var showsLastResult: Bool { !isWorking && view.state != "waiting" }

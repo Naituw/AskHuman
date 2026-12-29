@@ -723,6 +723,10 @@ fn messages_fixture_round_trips_through_the_typed_models() {
             .unwrap_or_else(|| panic!("fixture uses a type missing from the registry: {ty}"))
             .unwrap_or_else(|e| panic!("{ty} {name}: body does not decode: {e}"));
         assert_eq!(&normalized, body, "{ty} {name}: re-encoded body differs");
+        if name == "supervising-quiescence" {
+            assert_eq!(normalized["agents"][0]["quiescence"], "waitingChildren");
+            assert_eq!(normalized["agents"][1]["quiescence"], "parkedOnBackground");
+        }
         if ty == wire::t::PUSH_DELIVER {
             assert_eq!(body["eventId"], body["payload"]["eid"]);
         }

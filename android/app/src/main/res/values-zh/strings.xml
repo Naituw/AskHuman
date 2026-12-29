@@ -171,6 +171,8 @@
     <string name="agents_open_request">打开请求</string>
     <string name="agents_following_desc">已关注完成通知</string>
     <string name="agents_badge_silent">静默</string>
+    <string name="agents_badge_waiting_children">等待子任务</string>
+    <string name="agents_badge_parked_background">等待后台任务</string>
     <string name="agents_badge_waiting_supervisor">等待上级</string>
     <string name="agents_badge_supervised">受管</string>
     <string name="agents_badge_detached">已分离</string>

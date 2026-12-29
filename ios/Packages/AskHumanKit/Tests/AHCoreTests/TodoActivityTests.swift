@@ -42,6 +42,14 @@ final class TodoActivityTests: XCTestCase {
         XCTAssertTrue(TodoActivity.idle < .working && TodoActivity.working < .waiting)
     }
 
+    func testAnIdleAgentWaitingOnBackgroundWorkKeepsTheProjectActive() {
+        var item = agent("lead", state: "idle")
+        for reason in ["waitingChildren", "parkedOnBackground"] {
+            item.view.quiescence = reason
+            XCTAssertEqual(TodoActivityIndex(agents: [item]).activity(of: project("/work/app")), .working)
+        }
+    }
+
     func testAnAgentOnAnotherMacMarksTheProjectOfTheSameRepository() {
         let index = TodoActivityIndex(agents: [
             agent("s1", mac: "b", state: "working", path: "/Users/other/app-wt", repo: "github.com/acme/app")

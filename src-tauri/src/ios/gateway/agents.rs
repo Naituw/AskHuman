@@ -160,6 +160,7 @@ fn delta_is_material(
         || delta.upsert.iter().any(|view| {
             held.get(&view.key).is_none_or(|old| {
                 old.state != view.state
+                    || old.quiescence != view.quiescence
                     || old.title != view.title
                     || old.project != view.project
                     || old.followed != view.followed
@@ -994,6 +995,7 @@ mod tests {
 
         for change in [
             |a: &mut AgentView| a.state = "idle".into(),
+            |a: &mut AgentView| a.quiescence = Some("waitingChildren".into()),
             |a: &mut AgentView| a.title = "Renamed".into(),
             |a: &mut AgentView| a.followed = true,
             |a: &mut AgentView| a.last_turn_failed = true,

@@ -1647,6 +1647,8 @@ export default {
       detached: "来自父树",
       supervised: "托管",
       tally: "{total} 子 · {active} 活",
+      waitingChildren: "等待子任务",
+      parkedOnBackground: "等待后台任务",
       waitingSupervisor: "等待监督者回复",
       inbox: "收件箱（{n}）",
       expand: "展开 {title}",

@@ -12,7 +12,9 @@ export function effectiveQuiescence(a: AgentRecord): AgentQuiescence {
 }
 
 export function isBackgroundRunning(a: AgentRecord): boolean {
-  return a.state === "working" && effectiveQuiescence(a) !== "waitingHuman";
+  if (a.state === "ended") return false;
+  const q = effectiveQuiescence(a);
+  return q === "working" || q === "waitingChildren" || q === "parkedOnBackground" || q === "waitingSupervisor";
 }
 
 export function isWaitingHuman(a: AgentRecord): boolean {

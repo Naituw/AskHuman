@@ -83,7 +83,7 @@ function timeTitle({ quiescence, time }: TimedRow) {
 }
 function rowTooltip({ record, quiescence, time, active }: TimedRow) {
   if (!active) return [record.title || t("agents.untitled"), t("agents.state.idle")].join("\n");
-  const stateLabel = t(prefix + (quiescence.startsWith("waiting") ? quiescence : "running"));
+  const stateLabel = t(prefix + (quiescence.startsWith("waiting") || quiescence === "parkedOnBackground" ? quiescence : "running"));
   return [record.title || t("agents.untitled"), `${stateLabel} · ${time}`, formatAgentAction(record)].filter(Boolean).join("\n");
 }
 
@@ -386,7 +386,8 @@ header span, .asp-proj-head, .asp-time, .asp-dev-tally { font-size:11px; color:v
 .adopted::after { border-bottom:1px dashed var(--tree-rail-dashed); }
 .asp-brand { position:relative; display:flex; flex:none; margin-right:9px; }
 .asp-dot { position:absolute; right:-2px; top:-2px; width:7px; height:7px; border-radius:50%; background:var(--ind-working); box-shadow:0 0 0 1.5px var(--cutout); }
-[data-state="waitingChildren"] .asp-dot { background:var(--accent); }
+[data-state="waitingChildren"] .asp-dot,
+[data-state="parkedOnBackground"] .asp-dot { background:var(--accent); }
 [data-state="waitingSupervisor"] .asp-dot { background:var(--accent-indigo); }
 [data-state="waitingHuman"] .asp-dot { background:var(--accent-orange); }
 .asp-dot.idle { background:var(--text-tertiary); }

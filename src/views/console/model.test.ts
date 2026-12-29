@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentRecord } from "../../lib/types";
-import { compareProjectGroups, compareSessions, groupHasActive, stateWeight, type ProjectGroup } from "./model";
+import { compareProjectGroups, compareSessions, groupHasActive, indState, stateWeight, type ProjectGroup } from "./model";
 
 function session(sessionId: string, extra: Partial<AgentRecord> = {}): AgentRecord {
   return {
@@ -31,6 +31,26 @@ describe("console sidebar ordering", () => {
     expect(stateWeight(session("q-idle", { state: "idle", waitingRequestId: "req-2" }))).toBe(0);
     expect(stateWeight(session("i", { state: "idle" }))).toBe(1);
     expect(stateWeight(session("e", { state: "ended", waitingRequestId: "stale" }))).toBe(2);
+  });
+
+  it.each(["waitingChildren", "parkedOnBackground", "waitingSupervisor"] as const)(
+    "includes idle sessions with %s in the active tier", quiescence => {
+      const active = session("active", { state: "idle", quiescence });
+      const idle = session("idle", { state: "idle", lastActivity: 999 });
+      expect(indState(idle)).toBe("idle");
+      expect(indState(active)).toBe("working");
+      expect(stateWeight(active)).toBe(0);
+      expect(groupHasActive(group("Project", [active]))).toBe(true);
+      expect([idle, active].sort(compareSessions)).toEqual([active, idle]);
+      expect(indState({ ...active, waitingRequestId: "req" })).toBe("waiting");
+      expect(stateWeight({ ...active, state: "ended" })).toBe(2);
+    },
+  );
+
+  it("recognizes a human wait without a legacy request ID", () => {
+    const human = session("human", { state: "idle", quiescence: "waitingHuman" });
+    expect(indState(human)).toBe("waiting");
+    expect(stateWeight(human)).toBe(0);
   });
 
   it("keeps active sessions anchored by startedAt ascending across activity spikes and Q&A transitions", () => {

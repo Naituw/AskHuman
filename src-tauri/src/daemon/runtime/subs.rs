@@ -58,6 +58,9 @@ pub(super) fn agents_snapshot_for_gui(state: &Arc<ServerState>) -> serde_json::V
                     rec["waitingPreview"] = serde_json::json!(preview);
                 }
             }
+            if rec["kind"].as_str().and_then(AgentKind::parse).is_some() {
+                rec["quiescence"] = collab::quiescence(state, rec).as_str().into();
+            }
         }
     }
     snap

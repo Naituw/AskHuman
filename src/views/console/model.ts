@@ -21,11 +21,10 @@ export interface ProjectGroup {
 
 export const UNKNOWN_PROJECT_KEY = "__unknown__";
 
-/** Ordering tier inside a project group: active (working or waitingHuman) -> idle -> ended. */
+/** Ordering tier inside a project group: active -> idle -> ended. */
 export function stateWeight(a: AgentRecord): number {
-  if (a.state === "ended") return 2;
-  if (a.state === "working" || Boolean(a.waitingRequestId)) return 0;
-  return 1;
+  const state = indState(a);
+  return state === "ended" ? 2 : state === "idle" ? 1 : 0;
 }
 
 /** 排序/相对时间的时间锚点（秒）。 */
@@ -36,7 +35,7 @@ export function anchor(a: AgentRecord): number {
 
 /**
  * Stable session order inside a project group:
- * - Active sessions (working and waitingHuman in one tier) sort by immutable creation time ascending,
+ * - Active sessions sort by immutable creation time ascending,
  *   so tool calls and Q&A transitions never bounce rows around.
  * - Idle and ended sessions sort by most recent activity / end time descending.
  * - Deterministic selection key breaks all ties.
@@ -51,7 +50,7 @@ export function compareSessions(x: AgentRecord, y: AgentRecord): number {
   return recordSelectionKey(x).localeCompare(recordSelectionKey(y));
 }
 
-/** Whether a project group currently contains at least one active (working or waitingHuman) session. */
+/** Whether a project group currently contains at least one active session. */
 export function groupHasActive(group: ProjectGroup): boolean {
   return group.items.some((item) => stateWeight(item) === 0);
 }
@@ -86,7 +85,9 @@ export function basename(p?: string | null): string {
 /** 会话行的指示器状态（等待覆盖工作中）。 */
 export function indState(a: AgentRecord): "working" | "waiting" | "idle" | "ended" {
   if (a.state === "ended") return "ended";
-  if (a.waitingRequestId) return "waiting";
+  const q = a.quiescence;
+  if (a.waitingRequestId || q === "waitingHuman") return "waiting";
+  if (q === "waitingChildren" || q === "parkedOnBackground" || q === "waitingSupervisor") return "working";
   return a.state === "working" ? "working" : "idle";
 }
 

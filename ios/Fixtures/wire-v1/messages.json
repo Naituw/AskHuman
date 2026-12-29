@@ -242,6 +242,21 @@
        "activeElapsedSecs": 30, "turnSteps": 1, "canInterject": {"ok": true}, "followed": false,
        "parentSessionId": "parent", "spawnLabel": "Review", "silent": true}
     ]}},
+    {"type": "agents.snapshot", "name": "supervising-quiescence", "body": {"epoch": "0123456789abcdef", "rev": 7, "agents": [
+      {"key": "antigravity:lead", "kind": "antigravity", "kindLabel": "Antigravity", "sessionId": "lead", "title": "Coordinate tracks",
+       "project": {"key": "p3", "name": "SampleApp"}, "state": "idle", "quiescence": "waitingChildren",
+       "startedAt": 1792890000000, "lastActivityAt": 1792900000000, "activeElapsedSecs": 120, "turnSteps": 4,
+       "lastTurnResult": {"id": "turn-lead", "outcome": "completed", "at": 1792899900000}, "canInterject": {"ok": true}, "followed": false},
+      {"key": "antigravity:bg", "kind": "antigravity", "kindLabel": "Antigravity", "sessionId": "bg", "title": "Wait on build",
+       "project": {"key": "p3", "name": "SampleApp"}, "state": "idle", "quiescence": "parkedOnBackground",
+       "startedAt": 1792891000000, "lastActivityAt": 1792900000000, "activeElapsedSecs": 45, "turnSteps": 2,
+       "canInterject": {"ok": true}, "followed": false},
+      {"key": "codex:worker", "kind": "codex", "kindLabel": "Codex", "sessionId": "worker", "title": "Run tests",
+       "project": {"key": "p3", "name": "SampleApp"}, "state": "working", "quiescence": "working",
+       "startedAt": 1792895000000, "lastActivityAt": 1792900000000, "activeElapsedSecs": 30, "turnSteps": 1,
+       "canInterject": {"ok": true}, "followed": false,
+       "parentSessionId": "lead", "spawnedByCollab": true, "spawnLabel": "Tests", "supervisorSessionId": "lead"}
+    ]}},
     {"type": "agents.delta", "body": {"rev": 4, "upsert": [
       {"key": "codex:s2", "kind": "codex", "kindLabel": "Codex", "sessionId": "s2", "title": "Write tests",
        "project": {"key": "p2", "name": "Other"}, "state": "ended", "startedAt": 1792890000000, "lastActivityAt": 1792899500000,

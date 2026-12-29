@@ -270,6 +270,7 @@ export default {
         openWindow: "Open Agents Window",
         openWindowShort: "Agents Window",
         waitingChildren: "Waiting for sub-agents",
+        parkedOnBackground: "Waiting for background tasks",
         waitingSupervisor: "Waiting for supervisor",
         waitingHuman: "Waiting for your reply",
         adoptedTag: "Managed",

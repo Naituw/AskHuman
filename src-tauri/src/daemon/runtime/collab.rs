@@ -304,7 +304,7 @@ fn key(r: &Value) -> (AgentKind, &str) {
     )
 }
 
-fn quiescence(state: &ServerState, r: &Value) -> Quiescence {
+pub(super) fn quiescence(state: &ServerState, r: &Value) -> Quiescence {
     let (kind, id) = key(r);
     if r["state"] == "ended" {
         return Quiescence::Ended;
@@ -318,13 +318,11 @@ fn quiescence(state: &ServerState, r: &Value) -> Quiescence {
     if has_working_children(state, id) {
         return Quiescence::WaitingChildren;
     }
-    if kind == AgentKind::Antigravity {
-        if state.antigravity_trees.parked_on_tasks(id) {
-            return Quiescence::ParkedOnBackground;
-        }
-        if state.antigravity_trees.has_running_descendants(id) {
-            return Quiescence::WaitingChildren;
-        }
+    if kind == AgentKind::Antigravity && state.antigravity_trees.parked_on_tasks(id) {
+        return Quiescence::ParkedOnBackground;
+    }
+    if coordinating(state, kind, id) {
+        return Quiescence::WaitingChildren;
     }
     if r["state"] == "working" {
         Quiescence::Working

@@ -26,6 +26,16 @@ describe("console session tree", () => {
     expect(rows[6].isLastSibling).toBe(true);
   });
 
+  it("counts nested idle sessions waiting on work in a folded subtree", () => {
+    const [root] = project([
+      session("root"),
+      session("parent", "root", { quiescence: "waitingChildren" }),
+      session("background", "parent", { quiescence: "parkedOnBackground" }),
+      session("idle", "root"),
+    ], "root");
+    expect(root).toMatchObject({ folded: true, descendantCount: 3, activeDescendantCount: 2 });
+  });
+
   it("counts silent children under their birth parent with a solid edge", () => {
     const child = session("child", "parent", { silent: true, supervisorSessionId: null, state: "working" });
     const parent = session("parent");

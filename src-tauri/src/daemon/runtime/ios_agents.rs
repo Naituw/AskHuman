@@ -175,6 +175,7 @@ fn agent_view_with(
         project: projects.of(text(rec, "cwd")),
         cwd: optional_text("cwd"),
         state: state.to_string(),
+        quiescence: optional_text("quiescence"),
         started_at: secs("startedAt") as i64 * 1000,
         last_activity_at: secs("lastActivity") as i64 * 1000,
         active_elapsed_secs: secs("activeElapsedSecs"),
@@ -525,6 +526,59 @@ mod tests {
             )
             .unwrap();
             assert_eq!(session.agent_key(), view.key, "{}", kind.as_str());
+        }
+    }
+
+    #[test]
+    fn gui_and_phone_preserve_idle_state_while_supervising_or_parked() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        let kind = AgentKind::Claude;
+        for id in ["grandparent", "parent", "child"] {
+            state.agents.upsert_working(kind, id, None, None);
+        }
+        for (child, parent) in [("parent", "grandparent"), ("child", "parent")] {
+            state
+                .agents
+                .set_supervisor(kind, child, kind, parent)
+                .unwrap();
+            state.agents.force_idle(parent);
+        }
+        state
+            .agents
+            .upsert_working(AgentKind::Antigravity, "background", None, None);
+        state.agents.force_idle("background");
+        state.antigravity_trees.park_for_test("background");
+
+        let snapshot = agents_snapshot_for_gui(&state);
+        let views = agent_views(&state, &ProjectCache::default());
+        for (id, expected) in [
+            ("grandparent", "waitingChildren"),
+            ("parent", "waitingChildren"),
+            ("background", "parkedOnBackground"),
+        ] {
+            let row = snapshot
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["sessionId"] == id)
+                .unwrap();
+            assert_eq!(row["state"], "idle");
+            assert_eq!(row["quiescence"], expected, "{id}");
+            let view = views.iter().find(|v| v.session_id == id).unwrap();
+            assert_eq!(view.state, "idle");
+            assert_eq!(view.quiescence.as_deref(), Some(expected), "{id}");
+        }
+    }
+
+    #[test]
+    fn agent_view_round_trips_optional_quiescence() {
+        let projects = ProjectCache::default();
+        for extra in [json!({}), json!({"quiescence": "waitingChildren"})] {
+            let view = agent_view(&record(extra.clone()), 0, &projects).unwrap();
+            let wire = serde_json::to_value(&view).unwrap();
+            assert_eq!(wire.get("quiescence"), extra.get("quiescence"));
+            assert_eq!(serde_json::from_value::<AgentView>(wire).unwrap(), view);
         }
     }
 

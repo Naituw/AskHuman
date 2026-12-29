@@ -257,6 +257,22 @@ async fn a_lean_phone_is_told_a_change_of_what_the_row_shows_with_the_latest_act
 }
 
 #[tokio::test(start_paused = true)]
+async fn quiescence_changes_reach_normal_and_lean_phones() {
+    for lean in [false, true] {
+        let mut parent = sample_agent("claude:parent", "idle");
+        parent.quiescence = Some("waitingChildren".into());
+        let fx = quiet_fixture(vec![parent]).await;
+        let mut phone = live(&fx, |p| p.lean_agents = lean).await;
+
+        fx.host
+            .update_agent("claude:parent", |a| a.quiescence = Some("idle".into()));
+        let delta: wire::AgentsDelta = phone.recv_body(t::AGENTS_DELTA).await;
+        assert_eq!(delta.upsert[0].state, "idle");
+        assert_eq!(delta.upsert[0].quiescence.as_deref(), Some("idle"));
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_lean_phone_is_told_when_an_agent_stops_working_and_when_it_starts_again() {
     let fx = quiet_fixture(working(1)).await;
     let mut phone = live(&fx, |p| p.lean_agents = true).await;

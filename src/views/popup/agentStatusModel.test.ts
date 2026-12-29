@@ -25,6 +25,16 @@ describe("popup agent status", () => {
     }
   });
 
+  it("counts idle sessions awaiting work and excludes ended and legacy idle sessions", () => {
+    const status = summarizePopupAgents([host("local", [
+      agent("parent", { state: "idle", quiescence: "waitingChildren" }),
+      agent("background", { state: "idle", quiescence: "parkedOnBackground" }),
+      agent("ended", { state: "ended", quiescence: "waitingChildren" }),
+      agent("idle", { state: "idle" }),
+    ])]);
+    expect(status).toMatchObject({ runningCount: 2, waitingCount: 0, totalActive: 2, devices: [{ count: 2 }] });
+  });
+
   it("groups by device then project, sorting local first and unknown projects last", () => {
     const cwd = "/Users/me/sample-app";
     const remote = { ...agent("a"), lastActivityAt: 110, project: { key: cwd, name: "SampleApp" } };
