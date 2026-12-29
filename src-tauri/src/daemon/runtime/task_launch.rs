@@ -621,6 +621,7 @@ fn resolve_daemon_terminal_workspace_trust<'a>(
     kind: AgentKind,
     workspace: &'a str,
     cfg: AppConfig,
+    yolo: bool,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, StartError>> + Send + 'a>> {
     Box::pin(async move {
         if !workspace_trust::supports_terminal_trust(kind) {
@@ -630,15 +631,20 @@ fn resolve_daemon_terminal_workspace_trust<'a>(
         let roots = state.workspace_trust_roots_for(kind, &cfg);
         let inherit_worktree_trust = cfg.agent_collaboration.inherit_worktree_trust;
         let (assessment, cwd) = tokio::task::spawn_blocking(move || {
-            let assessment =
-                workspace_trust::assess_with_roots(kind, &cwd, inherit_worktree_trust, &roots);
+            let assessment = workspace_trust::assess_with_roots(
+                kind,
+                &cwd,
+                inherit_worktree_trust,
+                yolo,
+                &roots,
+            );
             (assessment, cwd)
         })
         .await
         .map_err(|e| StartError::Terminal(e.into()))?;
         match assessment {
             TrustAssessment::NotApplicable | TrustAssessment::AlreadyTrusted => return Ok(false),
-            TrustAssessment::InheritableWorktree { .. } => {}
+            TrustAssessment::InheritableWorktree { .. } | TrustAssessment::YoloCleanDirectory => {}
             TrustAssessment::Untrusted | TrustAssessment::Distrusted => {
                 let lang = Lang::resolve(&cfg.general.language);
                 let task =
@@ -790,6 +796,7 @@ async fn start_task_with_title(
 
     let workspace =
         std::fs::canonicalize(&workspace).map_err(|e| StartError::Terminal(e.into()))?;
+    let yolo = permission == LaunchPermission::Yolo && agent_launch::permission_choice(kind);
     let approve_workspace = resolve_daemon_terminal_workspace_trust(
         state,
         kind,
@@ -797,6 +804,7 @@ async fn start_task_with_title(
             .to_str()
             .ok_or_else(|| StartError::Message("Workspace path is not valid UTF-8".into()))?,
         state.config_snapshot(),
+        yolo,
     )
     .await?;
     let mut delivery = crate::todo_attachments::TodoDelivery {
@@ -884,6 +892,7 @@ mod tests {
                 kind,
                 linked.to_str().unwrap(),
                 trust_config(true),
+                false,
             )
             .await;
             assert!(matches!(result, Ok(flag) if flag == (kind == AgentKind::Pi)));
@@ -902,6 +911,7 @@ mod tests {
             AgentKind::Claude,
             dir.path().to_str().unwrap(),
             trust_config(true),
+            false,
         )
         .await;
         assert!(matches!(result, Err(StartError::WorkspaceTrustDeclined)));
@@ -922,10 +932,101 @@ mod tests {
             kind,
             linked.to_str().unwrap(),
             trust_config(false),
+            false,
         )
         .await;
         assert!(matches!(result, Err(StartError::WorkspaceTrustDeclined)));
         assert_eq!(std::fs::read(&roots.codex_config_toml).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn yolo_clean_directory_auto_trusts_across_all_supported_agents_including_pi_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let clean = home.join("work/container");
+        std::fs::create_dir_all(clean.join("plain-sub")).unwrap();
+        std::fs::write(clean.join("BRIEF.md"), "# Task\n").unwrap();
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        let mut state = test_state(dir.path());
+        Arc::get_mut(&mut state).unwrap().trust_roots = Some(
+            workspace_trust::TrustRoots::under(&dir.path().join("trust-home")).with_home(home),
+        );
+        let roots = state.workspace_trust_roots();
+        let canonical = clean.canonicalize().unwrap();
+
+        for kind in [
+            AgentKind::Antigravity,
+            AgentKind::Claude,
+            AgentKind::Codex,
+            AgentKind::Grok,
+            AgentKind::Pi,
+        ] {
+            assert!(!workspace_trust::is_trusted_with_roots(
+                kind, &canonical, &roots
+            ));
+            let result = resolve_daemon_terminal_workspace_trust(
+                &state,
+                kind,
+                canonical.to_str().unwrap(),
+                trust_config(true),
+                true,
+            )
+            .await;
+            assert!(
+                matches!(result, Ok(flag) if flag == (kind == AgentKind::Pi)),
+                "YOLO clean directory should auto-trust for {kind:?}"
+            );
+            assert!(workspace_trust::is_trusted_with_roots(
+                kind, &canonical, &roots
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn yolo_dirty_or_distrusted_directory_still_declines_without_confirmation() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let dirty = home.join("repo");
+        let clean = home.join("distrusted");
+        std::fs::create_dir_all(dirty.join(".claude")).unwrap();
+        std::fs::create_dir_all(&clean).unwrap();
+        let mut state = test_state(dir.path());
+        Arc::get_mut(&mut state).unwrap().trust_roots = Some(
+            workspace_trust::TrustRoots::under(&dir.path().join("trust-home")).with_home(home),
+        );
+        let roots = state.workspace_trust_roots();
+        let dirty_canon = dirty.canonicalize().unwrap();
+        let clean_canon = clean.canonicalize().unwrap();
+
+        let result = resolve_daemon_terminal_workspace_trust(
+            &state,
+            AgentKind::Claude,
+            dirty_canon.to_str().unwrap(),
+            trust_config(true),
+            true,
+        )
+        .await;
+        assert!(matches!(result, Err(StartError::WorkspaceTrustDeclined)));
+        assert!(!roots.claude_json.exists());
+
+        let key = serde_json::to_string(&clean_canon).unwrap();
+        let refusal = format!("[projects.{key}]\ntrust_level = 'untrusted'\n");
+        std::fs::create_dir_all(roots.codex_config_toml.parent().unwrap()).unwrap();
+        std::fs::write(&roots.codex_config_toml, &refusal).unwrap();
+        let result = resolve_daemon_terminal_workspace_trust(
+            &state,
+            AgentKind::Codex,
+            clean_canon.to_str().unwrap(),
+            trust_config(true),
+            true,
+        )
+        .await;
+        assert!(matches!(result, Err(StartError::WorkspaceTrustDeclined)));
+        assert_eq!(
+            std::fs::read_to_string(&roots.codex_config_toml).unwrap(),
+            refusal
+        );
     }
 
     #[test]

@@ -2374,6 +2374,40 @@ async fn finalize_spawn_status(
     ("launched", None)
 }
 
+async fn assess_spawn_trust(
+    state: &Arc<ServerState>,
+    cfg: &AppConfig,
+    agent: AgentKind,
+    cwd: &str,
+    parent_terminal: Option<&str>,
+    permission: SpawnPermission,
+) -> Result<TrustAssessment, String> {
+    if !workspace_trust::supports_terminal_trust(agent) {
+        return Ok(TrustAssessment::NotApplicable);
+    }
+    let roots = state.workspace_trust_roots_for(agent, cfg);
+    let cwd = cwd.to_owned();
+    let parent_terminal = parent_terminal.map(str::to_owned);
+    let inherit = cfg.agent_collaboration.inherit_worktree_trust;
+    let yolo = permission == SpawnPermission::Yolo
+        && crate::integrations::agent_launch::permission_choice(agent);
+    tokio::task::spawn_blocking(move || {
+        if spawn_uses_desktop_route(agent, parent_terminal.as_deref()) {
+            TrustAssessment::NotApplicable
+        } else {
+            workspace_trust::assess_with_roots(
+                agent,
+                std::path::Path::new(&cwd),
+                inherit,
+                yolo,
+                &roots,
+            )
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 async fn spawn(
     state: &Arc<ServerState>,
     cfg: &AppConfig,
@@ -2492,35 +2526,19 @@ async fn spawn(
             .and_then(detect::terminal_kind)
             .map(str::to_owned)
     };
-    let trust_assessment = if workspace_trust::supports_terminal_trust(agent) {
-        let roots = state.workspace_trust_roots_for(agent, cfg);
-        let cwd = cwd.clone();
-        let parent_terminal = parent_terminal.clone();
-        let inherit = rules.inherit_worktree_trust;
-        tokio::task::spawn_blocking(move || {
-            if spawn_uses_desktop_route(agent, parent_terminal.as_deref()) {
-                TrustAssessment::NotApplicable
-            } else {
-                workspace_trust::assess_with_roots(
-                    agent,
-                    std::path::Path::new(&cwd),
-                    inherit,
-                    &roots,
-                )
-            }
-        })
-        .await
-        .map_err(|e| e.to_string())?
-    } else {
-        TrustAssessment::NotApplicable
-    };
+    let trust_assessment = assess_spawn_trust(
+        state,
+        cfg,
+        agent,
+        &cwd,
+        parent_terminal.as_deref(),
+        permission,
+    )
+    .await?;
 
     let lang = Lang::resolve(&cfg.general.language);
     let untrusted_workspace = trust_assessment.needs_approval();
-    let inheritable = matches!(
-        trust_assessment,
-        TrustAssessment::InheritableWorktree { .. }
-    );
+    let auto_grant_trust = trust_assessment.should_auto_grant();
     let should_grant_trust = if let (CollabPolicy::Ask, Some(from)) = (policy, from_kind) {
         let ctx = ApprovalContext {
             from_kind: from,
@@ -2549,7 +2567,7 @@ async fn spawn(
                 .map_err(|e| e.to_string())?;
             return Ok(denied_error(decision.reason.as_deref()));
         }
-        decision.grant_workspace_trust || inheritable
+        decision.grant_workspace_trust || auto_grant_trust
     } else if untrusted_workspace {
         match authorize_standalone_workspace_trust(
             state,
@@ -2575,7 +2593,7 @@ async fn spawn(
             StandaloneTrustAction::LaunchInTerminal => false,
         }
     } else {
-        inheritable
+        auto_grant_trust
     };
 
     let supervisor = parent.filter(|_| !detached);
@@ -6368,6 +6386,185 @@ mod tests {
         let entries = state.collab_audit.query(Some("parent"), 1).unwrap();
         assert_eq!(entries[0].outcome, "denied");
         assert_eq!(entries[0].reason.as_deref(), Some("workspaceTrustDeclined"));
+    }
+
+    #[tokio::test]
+    async fn collab_spawn_trust_uses_resolved_yolo_permission_and_never_trusts_when_yolo_denied() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let clean = home.join("work/container");
+        let dirty = home.join("work/dirty");
+        std::fs::create_dir_all(clean.join("sub")).unwrap();
+        std::fs::write(clean.join("BRIEF.md"), "# Task\n").unwrap();
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        std::fs::create_dir_all(dirty.join(".claude")).unwrap();
+        let mut state = super::super::test_state(dir.path());
+        Arc::get_mut(&mut state).unwrap().trust_roots = Some(
+            workspace_trust::TrustRoots::under(&dir.path().join("trust-home")).with_home(home),
+        );
+        let clean_canon = clean.canonicalize().unwrap();
+        let dirty_canon = dirty.canonicalize().unwrap();
+
+        // Register a confirmed YOLO parent session.
+        state.agents.apply_observed(
+            AgentKind::Claude,
+            LifecycleEvent::TurnStart,
+            "parent",
+            Some(std::process::id()),
+            Some(clean_canon.to_string_lossy().into_owned()),
+            0,
+            Some(&crate::agents::result::Observation {
+                session_yolo: Some(true),
+                ..Default::default()
+            }),
+        );
+        let caller = VerifiedCaller::Agent {
+            kind: AgentKind::Claude,
+            session_id: "parent".into(),
+            title: None,
+        };
+        let mut cfg = AppConfig::default();
+        cfg.agent_collaboration.default_policy = CollabPolicy::Allow;
+        cfg.agent_collaboration.default_spawn_permission = DefaultSpawnPermission::Inherit;
+
+        // 1. Explicit YOLO denied when allow_yolo_spawn is false -> yoloNotAllowed, zero trust write.
+        cfg.agent_collaboration.allow_yolo_spawn = false;
+        let explicit_denied = spawn(
+            &state,
+            &cfg,
+            &caller,
+            std::process::id(),
+            CollabAction::Spawn {
+                agent: AgentKind::Claude,
+                task: "review".into(),
+                cwd: Some(clean_canon.to_string_lossy().into_owned()),
+                title: None,
+                label: None,
+                model: None,
+                effort: None,
+                permission: SpawnPermission::Yolo,
+                permission_omitted: false,
+                placement: None,
+                keep_open: false,
+                detached: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(explicit_denied["code"], "yoloNotAllowed");
+        assert!(!state.workspace_trust_roots().claude_json.exists());
+
+        // 2. Omitted permission from YOLO parent falls back to default when allow_yolo_spawn is false ->
+        //    must prompt (declined in draining test_state) and never auto-trust.
+        let omitted_denied = spawn(
+            &state,
+            &cfg,
+            &caller,
+            std::process::id(),
+            CollabAction::Spawn {
+                agent: AgentKind::Claude,
+                task: "review".into(),
+                cwd: Some(clean_canon.to_string_lossy().into_owned()),
+                title: None,
+                label: None,
+                model: None,
+                effort: None,
+                permission: SpawnPermission::AgentDefault,
+                permission_omitted: true,
+                placement: None,
+                keep_open: false,
+                detached: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(omitted_denied["code"], "workspaceTrustDeclined");
+        assert!(!state.workspace_trust_roots().claude_json.exists());
+
+        // 3. When allow_yolo_spawn is true, dirty dir still declines even with inherited YOLO.
+        cfg.agent_collaboration.allow_yolo_spawn = true;
+        let dirty_yolo = spawn(
+            &state,
+            &cfg,
+            &caller,
+            std::process::id(),
+            CollabAction::Spawn {
+                agent: AgentKind::Claude,
+                task: "review".into(),
+                cwd: Some(dirty_canon.to_string_lossy().into_owned()),
+                title: None,
+                label: None,
+                model: None,
+                effort: None,
+                permission: SpawnPermission::AgentDefault,
+                permission_omitted: true,
+                placement: None,
+                keep_open: false,
+                detached: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(dirty_yolo["code"], "workspaceTrustDeclined");
+        assert!(!state.workspace_trust_roots().claude_json.exists());
+
+        // 4. Resolved inherited YOLO on a clean directory produces YoloCleanDirectory, skips the
+        //    untrusted-folder disclosure in Ask cards, and auto-grants through grant_workspace_trust.
+        let resolved = resolve_spawn_permission(
+            &cfg.agent_collaboration,
+            AgentKind::Claude,
+            SpawnPermission::AgentDefault,
+            true,
+            || state.agents.session_yolo(AgentKind::Claude, "parent"),
+        );
+        assert_eq!(resolved, SpawnPermission::Yolo);
+        let assessment = assess_spawn_trust(
+            &state,
+            &cfg,
+            AgentKind::Claude,
+            clean_canon.to_str().unwrap(),
+            None,
+            resolved,
+        )
+        .await
+        .unwrap();
+        assert_eq!(assessment, TrustAssessment::YoloCleanDirectory);
+        assert!(assessment.should_auto_grant());
+        assert!(!assessment.needs_approval());
+
+        let ask_spec = build_approval_spec(
+            Lang::En,
+            &ApprovalContext {
+                from_kind: AgentKind::Claude,
+                from_session_id: "parent",
+                from_title: None,
+                to_kind: AgentKind::Claude,
+                cwd: clean_canon.to_str().unwrap(),
+                action: ApprovalAction::Spawn {
+                    trust: &assessment,
+                    permission: resolved,
+                    inherited_yolo: true,
+                    label: None,
+                    title: None,
+                    model: None,
+                    effort: None,
+                    detached: false,
+                    task: "review",
+                },
+            },
+        );
+        assert!(!ask_spec.title.contains("trust folder"));
+        assert!(!ask_spec.detail.body_md.contains("**Workspace trust**"));
+
+        let outcome = state
+            .grant_workspace_trust(AgentKind::Claude, &clean_canon, &cfg, &assessment)
+            .unwrap();
+        assert!(outcome.wrote_config);
+        assert!(workspace_trust::is_trusted_with_roots(
+            AgentKind::Claude,
+            &clean_canon,
+            &state.workspace_trust_roots(),
+        ));
     }
 
     #[tokio::test]

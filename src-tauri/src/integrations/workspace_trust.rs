@@ -33,8 +33,26 @@ pub struct TrustRoots {
     pub grok_trusted_folders_toml: PathBuf,
     pub pi_trust_json: PathBuf,
     pub pi_settings_json: PathBuf,
+    home_dirs: Vec<PathBuf>,
     #[cfg(test)]
     pub lock_dir: PathBuf,
+}
+
+fn live_home_dirs() -> Vec<PathBuf> {
+    let mut homes = Vec::new();
+    let mut push = |dir: PathBuf| {
+        if dir.is_absolute() && !homes.iter().any(|existing| existing == &dir) {
+            homes.push(dir);
+        }
+    };
+    push(paths::integration_home());
+    if let Ok(dir) = paths::account::home() {
+        push(dir);
+    }
+    if let Some(dir) = dirs::home_dir() {
+        push(dir);
+    }
+    homes
 }
 
 impl TrustRoots {
@@ -46,6 +64,7 @@ impl TrustRoots {
             grok_trusted_folders_toml: paths::grok_trusted_folders_toml(),
             pi_trust_json: paths::pi_trust_json(),
             pi_settings_json: paths::pi_settings_json(),
+            home_dirs: live_home_dirs(),
             #[cfg(test)]
             lock_dir: paths::state_dir().join("locks"),
         }
@@ -119,6 +138,51 @@ impl TrustRoots {
         }
     }
 
+    fn resolved_home_dirs(&self) -> Option<Vec<PathBuf>> {
+        let mut resolved: Vec<PathBuf> = Vec::new();
+        let mut has_live_home = false;
+        let mut push_unique = |path: PathBuf| {
+            if !resolved
+                .iter()
+                .any(|existing| path_is_same(existing, &path))
+            {
+                resolved.push(path);
+            }
+        };
+        for home in &self.home_dirs {
+            if !home.is_absolute() {
+                continue;
+            }
+            let has_parent_dir = home
+                .components()
+                .any(|c| c == std::path::Component::ParentDir);
+            match fs::canonicalize(home) {
+                Ok(canonical_home) => {
+                    has_live_home = true;
+                    push_unique(canonical_home);
+                    // Preserve the lexical home path (with its parent canonicalized) so a
+                    // symlinked `$HOME` (e.g. `/Users/me -> /Volumes/Data/me`) still protects
+                    // `/Users` as an ancestor even when `/var -> /private/var` is also a symlink.
+                    if !has_parent_dir {
+                        if let (Some(parent), Some(name)) = (home.parent(), home.file_name()) {
+                            if let Ok(canonical_parent) = fs::canonicalize(parent) {
+                                push_unique(canonical_parent.join(name));
+                            }
+                        }
+                        push_unique(home.clone());
+                    }
+                }
+                Err(err) if err.kind() == ErrorKind::NotFound => {
+                    if !has_parent_dir {
+                        push_unique(home.clone());
+                    }
+                }
+                Err(_) => return None,
+            }
+        }
+        has_live_home.then_some(resolved)
+    }
+
     #[cfg(test)]
     pub fn under(root: &Path) -> Self {
         Self {
@@ -128,8 +192,21 @@ impl TrustRoots {
             grok_trusted_folders_toml: root.join(".grok/trusted_folders.toml"),
             pi_trust_json: root.join(".pi/agent/trust.json"),
             pi_settings_json: root.join(".pi/agent/settings.json"),
+            home_dirs: live_home_dirs(),
             lock_dir: root.join("locks"),
         }
+    }
+
+    #[cfg(test)]
+    pub fn with_home(mut self, home: PathBuf) -> Self {
+        self.home_dirs = vec![home];
+        self
+    }
+
+    #[cfg(test)]
+    pub fn with_homes(mut self, homes: Vec<PathBuf>) -> Self {
+        self.home_dirs = homes;
+        self
     }
 }
 
@@ -147,6 +224,7 @@ pub enum TrustAssessment {
         main_checkout: PathBuf,
         worktree_root: PathBuf,
     },
+    YoloCleanDirectory,
     Untrusted,
     Distrusted,
 }
@@ -154,6 +232,13 @@ pub enum TrustAssessment {
 impl TrustAssessment {
     pub fn needs_approval(&self) -> bool {
         matches!(self, Self::Untrusted | Self::Distrusted)
+    }
+
+    pub fn should_auto_grant(&self) -> bool {
+        matches!(
+            self,
+            Self::InheritableWorktree { .. } | Self::YoloCleanDirectory
+        )
     }
 
     pub fn warn_about_override(&self, lang: Lang, summary: &mut String) {
@@ -178,7 +263,11 @@ fn canonical(path: &Path) -> PathBuf {
 
 #[cfg(windows)]
 fn paths_match(a: &str, b: &str) -> bool {
-    crate::path_identity::equivalent(a, b)
+    windows_is_same_path(a, b)
+        || matches!(
+            (fs::canonicalize(a), fs::canonicalize(b)),
+            (Ok(a), Ok(b)) if a == b
+        )
 }
 
 #[cfg(not(windows))]
@@ -195,21 +284,39 @@ fn paths_match(a: &str, b: &str) -> bool {
     a == b || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
-fn git_pointer(path: &Path, prefix: &str) -> Option<PathBuf> {
-    let meta = fs::symlink_metadata(path).ok()?;
+enum GitPointer {
+    Path(PathBuf),
+    Missing,
+    Indeterminate,
+}
+
+fn read_git_pointer(path: &Path, prefix: &str) -> GitPointer {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == ErrorKind::NotFound => return GitPointer::Missing,
+        Err(_) => return GitPointer::Indeterminate,
+    };
     if !meta.is_file() || meta.len() > 4096 {
-        return None;
+        return GitPointer::Indeterminate;
     }
-    let contents = fs::read_to_string(path).ok()?;
+    let Ok(contents) = fs::read_to_string(path) else {
+        return GitPointer::Indeterminate;
+    };
     let mut lines = contents.lines();
-    let raw = lines.next()?.strip_prefix(prefix)?.trim();
-    if lines.next().is_some() {
-        return None;
+    let Some(raw) = lines
+        .next()
+        .and_then(|line| line.strip_prefix(prefix))
+        .map(str::trim)
+    else {
+        return GitPointer::Indeterminate;
+    };
+    if lines.next().is_some() || raw.is_empty() {
+        return GitPointer::Indeterminate;
     }
-    if raw.is_empty() {
-        return None;
+    match path.parent() {
+        Some(parent) => GitPointer::Path(parent.join(raw)),
+        None => GitPointer::Indeterminate,
     }
-    Some(path.parent()?.join(raw))
 }
 
 fn declares_bare(config: &str) -> bool {
@@ -232,57 +339,126 @@ fn declares_bare(config: &str) -> bool {
     false
 }
 
-pub fn resolve_linked_worktree(cwd: &Path) -> Option<LinkedWorktree> {
-    let cwd = canonical(cwd);
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum WorktreeLookup {
+    NotWorktree,
+    Linked(LinkedWorktree),
+    Indeterminate,
+}
+
+fn inspect_linked_worktree(cwd: &Path) -> WorktreeLookup {
+    let Ok(cwd) = fs::canonicalize(cwd) else {
+        return WorktreeLookup::Indeterminate;
+    };
     // A nested repository, even a malformed one, ends the search.
     let mut ancestors = cwd.ancestors();
-    let root = loop {
-        let dir = ancestors.next()?;
-        if dir.join("HEAD").is_file()
-            && dir.join("objects").is_dir()
-            && fs::read_to_string(dir.join("config")).is_ok_and(|c| declares_bare(&c))
-        {
-            return None;
+    let (root, marker_meta) = loop {
+        let Some(dir) = ancestors.next() else {
+            return WorktreeLookup::NotWorktree;
+        };
+        if dir.join("HEAD").is_file() && dir.join("objects").is_dir() {
+            match fs::read_to_string(dir.join("config")) {
+                Ok(c) if declares_bare(&c) => return WorktreeLookup::NotWorktree,
+                Err(e) if e.kind() != ErrorKind::NotFound => return WorktreeLookup::Indeterminate,
+                _ => {}
+            }
         }
         match fs::symlink_metadata(dir.join(".git")) {
-            Ok(_) => break dir,
+            Ok(meta) => break (dir, meta),
             Err(e) if e.kind() == ErrorKind::NotFound => continue,
-            Err(_) => return None,
+            Err(_) => return WorktreeLookup::Indeterminate,
         }
     };
-    let marker = root.join(".git");
-    let git = git_pointer(&marker, "gitdir:")?.canonicalize().ok()?;
-    let back = git_pointer(&git.join("gitdir"), "")?;
-    // A symlink at an old checkout's marker is not a reciprocal registration.
-    if !fs::symlink_metadata(&back).ok()?.is_file() || back.canonicalize().ok()? != marker {
-        return None;
+    if marker_meta.is_dir() {
+        return WorktreeLookup::NotWorktree;
     }
-    let common = git_pointer(&git.join("commondir"), "")?
-        .canonicalize()
-        .ok()?;
+    if !marker_meta.is_file() {
+        return WorktreeLookup::Indeterminate;
+    }
+    let marker = root.join(".git");
+    let raw_git = match read_git_pointer(&marker, "gitdir:") {
+        GitPointer::Path(path) => path,
+        GitPointer::Missing | GitPointer::Indeterminate => return WorktreeLookup::Indeterminate,
+    };
+    let Ok(git) = raw_git.canonicalize() else {
+        return WorktreeLookup::Indeterminate;
+    };
+    // Ordinary git submodules have a `.git` file pointing to a real repository directory
+    // (`.git/modules/<name>` with `HEAD` and `objects/`) and have neither `commondir` nor a
+    // worktree `gitdir` backpointer. A missing `commondir` in a worktree admin directory is a
+    // damaged registration and must fail closed as `Indeterminate`.
+    let raw_common = match read_git_pointer(&git.join("commondir"), "") {
+        GitPointer::Path(path) => path,
+        GitPointer::Missing => {
+            let has_gitdir = match fs::symlink_metadata(git.join("gitdir")) {
+                Ok(_) => true,
+                Err(e) if e.kind() == ErrorKind::NotFound => false,
+                Err(_) => return WorktreeLookup::Indeterminate,
+            };
+            let under_worktrees = git
+                .parent()
+                .is_some_and(|p| p.file_name() == Some(OsStr::new("worktrees")));
+            if !has_gitdir
+                && !under_worktrees
+                && git.join("HEAD").is_file()
+                && git.join("objects").is_dir()
+            {
+                return WorktreeLookup::NotWorktree;
+            }
+            return WorktreeLookup::Indeterminate;
+        }
+        GitPointer::Indeterminate => return WorktreeLookup::Indeterminate,
+    };
+    let back = match read_git_pointer(&git.join("gitdir"), "") {
+        GitPointer::Path(path) => path,
+        GitPointer::Missing | GitPointer::Indeterminate => return WorktreeLookup::Indeterminate,
+    };
+    // A symlink at an old checkout's marker is not a reciprocal registration.
+    let Ok(back_meta) = fs::symlink_metadata(&back) else {
+        return WorktreeLookup::Indeterminate;
+    };
+    if !back_meta.is_file() || back.canonicalize().ok().as_deref() != Some(marker.as_path()) {
+        return WorktreeLookup::Indeterminate;
+    }
+    let Ok(common) = raw_common.canonicalize() else {
+        return WorktreeLookup::Indeterminate;
+    };
     if !common.is_dir()
         || common.file_name() != Some(OsStr::new(".git"))
         || !common.join("HEAD").is_file()
     {
-        return None;
+        return WorktreeLookup::Indeterminate;
     }
     let worktrees_dir = common.join("worktrees");
     if git.parent() != Some(worktrees_dir.as_path()) {
-        return None;
+        return WorktreeLookup::Indeterminate;
     }
     match fs::read_to_string(common.join("config")) {
-        Ok(config) if declares_bare(&config) => return None,
-        Err(e) if e.kind() != ErrorKind::NotFound => return None,
+        Ok(config) if declares_bare(&config) => return WorktreeLookup::NotWorktree,
+        Err(e) if e.kind() != ErrorKind::NotFound => return WorktreeLookup::Indeterminate,
         _ => {}
     }
-    let main_checkout = common.parent()?.canonicalize().ok()?;
-    if !main_checkout.is_dir() || paths_match(main_checkout.to_str()?, root.to_str()?) {
-        return None;
+    let Some(main_checkout) = common.parent().and_then(|p| p.canonicalize().ok()) else {
+        return WorktreeLookup::Indeterminate;
+    };
+    let (Some(main_str), Some(root_str)) = (main_checkout.to_str(), root.to_str()) else {
+        return WorktreeLookup::Indeterminate;
+    };
+    if !main_checkout.is_dir() || paths_match(main_str, root_str) {
+        return WorktreeLookup::Indeterminate;
     }
-    Some(LinkedWorktree {
+    WorktreeLookup::Linked(LinkedWorktree {
         worktree_root: root.to_owned(),
         main_checkout,
     })
+}
+
+#[cfg(test)]
+pub fn resolve_linked_worktree(cwd: &Path) -> Option<LinkedWorktree> {
+    match inspect_linked_worktree(cwd) {
+        WorktreeLookup::Linked(wt) => Some(wt),
+        WorktreeLookup::NotWorktree | WorktreeLookup::Indeterminate => None,
+    }
 }
 
 pub fn supports_terminal_trust(kind: AgentKind) -> bool {
@@ -296,63 +472,330 @@ pub fn supports_terminal_trust(kind: AgentKind) -> bool {
     )
 }
 
-pub fn assess_for(kind: AgentKind, cwd: &Path, cfg: &crate::config::AppConfig) -> TrustAssessment {
-    assess_with_roots(
-        kind,
-        cwd,
-        cfg.agent_collaboration.inherit_worktree_trust,
-        &TrustRoots::live_for(kind, cfg),
-    )
+/// Project-level entries that any of the five terminal-trust CLIs (`agy`, `claude`, `codex`,
+/// `grok`, `pi`) may auto-load as executable hooks, MCP servers, extensions, plugins, or project
+/// settings once the workspace is trusted:
+/// - `.codex`: Codex CLI project config (`config.toml`, `hooks.json`, MCP servers).
+/// - `.claude`: Claude Code project config (`settings.json`, `settings.local.json`, hooks),
+///   also auto-loaded by Grok CLI compatibility layers.
+/// - `.mcp.json`: Claude Code and Grok CLI project MCP server definitions.
+/// - `.gemini`: Gemini CLI / Antigravity workspace config, hooks, and extensions.
+/// - `.grok`: Grok CLI project config (`config.toml`, `hooks/`, MCP servers, plugins).
+/// - `.pi`: Pi project extensions (executable TypeScript/JS), `settings.json`, and `mcp.json`.
+/// - `.agents`, `.agent`, `_agents`, `_agent`: Antigravity workspace customization roots
+///   (`hooks.json`, `plugins/<name>/hooks.json`, `plugins/<name>/mcp_config.json`, `plugins.json`,
+///   `skills.json`); `.agents` is also scanned by Codex, Grok, and Pi.
+/// - `.cursor`: Auto-loaded by Grok CLI compatibility layers (`.cursor/hooks.json`,
+///   `.cursor/mcp.json`).
+const AGENT_PROJECT_CONFIG_ENTRIES: [&str; 11] = [
+    ".codex",
+    ".claude",
+    ".mcp.json",
+    ".gemini",
+    ".grok",
+    ".pi",
+    ".agents",
+    ".agent",
+    "_agents",
+    "_agent",
+    ".cursor",
+];
+
+#[cfg(any(windows, test))]
+fn normalize_windows_path(value: &str) -> String {
+    let mut normalized = crate::path_identity::windows_path(value).to_ascii_lowercase();
+    while normalized.ends_with('/') {
+        let is_drive_root = matches!(normalized.as_bytes(), [b'a'..=b'z', b':', b'/']);
+        if is_drive_root || normalized == "/" {
+            break;
+        }
+        normalized.pop();
+    }
+    normalized
+}
+
+#[cfg(any(windows, test))]
+fn windows_is_same_path(a: &str, b: &str) -> bool {
+    let a = normalize_windows_path(a);
+    let b = normalize_windows_path(b);
+    !a.is_empty() && a == b
+}
+
+#[cfg(any(windows, test))]
+fn windows_is_same_or_ancestor(ancestor: &str, descendant: &str) -> bool {
+    let anc = normalize_windows_path(ancestor);
+    let desc = normalize_windows_path(descendant);
+    if anc.is_empty() || desc.is_empty() {
+        return false;
+    }
+    if desc == anc {
+        return true;
+    }
+    if anc.ends_with('/') {
+        desc.starts_with(&anc)
+    } else {
+        desc.strip_prefix(&anc)
+            .is_some_and(|rest| rest.starts_with('/'))
+    }
+}
+
+#[cfg(windows)]
+fn path_is_same(a: &Path, b: &Path) -> bool {
+    match (a.to_str(), b.to_str()) {
+        (Some(a), Some(b)) => windows_is_same_path(a, b),
+        _ => a == b,
+    }
+}
+
+#[cfg(not(windows))]
+fn path_is_same(a: &Path, b: &Path) -> bool {
+    a == b
+}
+
+#[cfg(windows)]
+fn path_is_same_or_ancestor(ancestor: &Path, descendant: &Path) -> bool {
+    match (ancestor.to_str(), descendant.to_str()) {
+        (Some(a), Some(b)) => windows_is_same_or_ancestor(a, b),
+        _ => descendant.starts_with(ancestor),
+    }
+}
+
+#[cfg(not(windows))]
+fn path_is_same_or_ancestor(ancestor: &Path, descendant: &Path) -> bool {
+    descendant.starts_with(ancestor)
+}
+
+fn dir_has_no_agent_project_configs(dir: &Path) -> bool {
+    if !fs::metadata(dir).is_ok_and(|meta| meta.is_dir()) {
+        return false;
+    }
+    for entry in AGENT_PROJECT_CONFIG_ENTRIES {
+        match fs::symlink_metadata(dir.join(entry)) {
+            Ok(_) => return false,
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+fn git_root_marker(dir: &Path) -> std::result::Result<bool, ()> {
+    let dot_git = dir.join(".git");
+    match fs::symlink_metadata(&dot_git) {
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(()),
+        Ok(meta) if meta.is_dir() => match fs::symlink_metadata(dot_git.join("HEAD")) {
+            Ok(head) if head.is_file() => Ok(true),
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
+            _ => Err(()),
+        },
+        Ok(meta) if meta.is_file() => Ok(true),
+        Ok(_) => Err(()),
+    }
+}
+
+fn is_clean_yolo_directory(
+    kind: AgentKind,
+    raw_cwd: &Path,
+    roots: &TrustRoots,
+    store: &TrustStore,
+    extra_dir_to_verify: Option<&Path>,
+) -> bool {
+    if !store.is_clean_snapshot() {
+        return false;
+    }
+    let Ok(canonical_cwd) = fs::canonicalize(raw_cwd) else {
+        return false;
+    };
+    let Ok(meta) = fs::metadata(&canonical_cwd) else {
+        return false;
+    };
+    if !meta.is_dir() {
+        return false;
+    }
+    // Never auto-trust a world-writable directory such as `/tmp` or `/var/tmp` directly.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o002 != 0 {
+            return false;
+        }
+    }
+    // Never auto-trust a filesystem root (Unix `/`, Windows `C:\`, UNC share root).
+    if canonical_cwd.parent().is_none() {
+        return false;
+    }
+    // Fail closed if the user's home directory cannot be resolved.
+    let Some(homes) = roots.resolved_home_dirs() else {
+        return false;
+    };
+    // Never auto-trust `$HOME` itself or any ancestor of `$HOME` (e.g. `/Users`, `C:\Users`, `/`).
+    if homes
+        .iter()
+        .any(|home| path_is_same_or_ancestor(&canonical_cwd, home))
+    {
+        return false;
+    }
+    if let Some(extra_dir) = extra_dir_to_verify {
+        if !dir_has_no_agent_project_configs(extra_dir) {
+            return false;
+        }
+    }
+    let mut saw_git_root_below_home = false;
+    for dir in canonical_cwd.ancestors() {
+        if dir != canonical_cwd {
+            // Stop exclusively at `$HOME`: global user dotfiles (`~/.codex`, `~/.claude`, ...)
+            // live there and are not project-scoped configs. Exception: for Codex, if `$HOME`
+            // itself is the enclosing Git repository root (e.g. a dotfiles repo at `$HOME/.git`)
+            // and is explicitly distrusted, honor that refusal without scanning `$HOME` dotfiles.
+            if homes.iter().any(|home| path_is_same(dir, home)) {
+                if kind == AgentKind::Codex && !saw_git_root_below_home {
+                    let Ok(home_is_git_root) = git_root_marker(dir) else {
+                        return false;
+                    };
+                    if home_is_git_root
+                        && matches!(
+                            store.lookup(dir),
+                            ExplicitTrust::Distrusted | ExplicitTrust::Indeterminate
+                        )
+                    {
+                        return false;
+                    }
+                }
+                break;
+            }
+            match store.lookup(dir) {
+                ExplicitTrust::Distrusted | ExplicitTrust::Indeterminate => return false,
+                // Skip project-config scanning on an ancestor already explicitly trusted for this
+                // agent, while still continuing upward to check for any untrusted/distrusted outer
+                // ancestors below `$HOME`.
+                ExplicitTrust::Trusted => {
+                    if !saw_git_root_below_home {
+                        match git_root_marker(dir) {
+                            Ok(true) => saw_git_root_below_home = true,
+                            Ok(false) => {}
+                            Err(()) => return false,
+                        }
+                    }
+                    continue;
+                }
+                ExplicitTrust::Unknown => {}
+            }
+        }
+        if !saw_git_root_below_home {
+            match git_root_marker(dir) {
+                Ok(true) => saw_git_root_below_home = true,
+                Ok(false) => {}
+                Err(()) => return false,
+            }
+        }
+        if !dir_has_no_agent_project_configs(dir) {
+            return false;
+        }
+    }
+    true
 }
 
 pub fn assess_with_roots(
     kind: AgentKind,
     cwd: &Path,
     inherit_worktree_trust: bool,
+    yolo: bool,
     roots: &TrustRoots,
 ) -> TrustAssessment {
     if !supports_terminal_trust(kind) {
         return TrustAssessment::NotApplicable;
     }
-    let cwd = canonical(cwd);
-    match explicit_trust_with_roots(kind, &cwd, roots) {
+    let canonical_cwd = canonical(cwd);
+    let store = TrustStore::load(kind, roots);
+    match store.lookup(&canonical_cwd) {
         ExplicitTrust::Trusted => return TrustAssessment::AlreadyTrusted,
         ExplicitTrust::Distrusted => return TrustAssessment::Distrusted,
+        ExplicitTrust::Indeterminate => return TrustAssessment::Untrusted,
         ExplicitTrust::Unknown => {}
     }
-    if inherit_worktree_trust {
-        if let Some(wt) = resolve_linked_worktree(&cwd) {
-            let trust = |path: &Path| explicit_trust_with_roots(kind, path, roots);
-            let mut source = trust(&wt.main_checkout);
-            if let Ok(rel) = cwd.strip_prefix(&wt.worktree_root) {
+    let mut main_checkout_to_verify: Option<PathBuf> = None;
+    let mut worktree_blocks_yolo = false;
+    match (inherit_worktree_trust || yolo).then(|| inspect_linked_worktree(&canonical_cwd)) {
+        Some(WorktreeLookup::Indeterminate) => {
+            worktree_blocks_yolo = true;
+        }
+        Some(WorktreeLookup::Linked(wt)) => {
+            let main_trust = store.lookup(&wt.main_checkout);
+            let root_trust = store.lookup(&wt.worktree_root);
+            let mut inherited_source = main_trust;
+            let mut any_distrusted =
+                main_trust == ExplicitTrust::Distrusted || root_trust == ExplicitTrust::Distrusted;
+            if let Ok(rel) = canonical_cwd.strip_prefix(&wt.worktree_root) {
                 if !rel.as_os_str().is_empty() {
-                    if trust(&wt.worktree_root) == ExplicitTrust::Distrusted {
-                        return TrustAssessment::Untrusted;
+                    for ancestor in canonical_cwd.ancestors().skip(1) {
+                        if ancestor == wt.worktree_root {
+                            break;
+                        }
+                        if store.lookup(ancestor) == ExplicitTrust::Distrusted {
+                            any_distrusted = true;
+                            break;
+                        }
+                    }
+                    let counterpart = wt.main_checkout.join(rel);
+                    // Honor a stored refusal even when the counterpart no longer exists on disk.
+                    if store.lookup(&counterpart) == ExplicitTrust::Distrusted {
+                        any_distrusted = true;
                     }
                     // A symlink into an unrelated trusted project cannot vouch for this child.
-                    let counterpart = wt.main_checkout.join(rel);
-                    if counterpart.canonicalize().is_ok_and(|p| p == counterpart) {
-                        match trust(&counterpart) {
+                    if !any_distrusted && counterpart.canonicalize().is_ok_and(|p| p == counterpart)
+                    {
+                        match store.lookup(&counterpart) {
                             ExplicitTrust::Unknown => {}
-                            decision => source = decision,
+                            decision => inherited_source = decision,
                         }
                     }
                 }
             }
-            if source == ExplicitTrust::Trusted {
+            if any_distrusted {
+                return TrustAssessment::Untrusted;
+            }
+            if inherit_worktree_trust && inherited_source == ExplicitTrust::Trusted {
                 return TrustAssessment::InheritableWorktree {
                     main_checkout: wt.main_checkout,
                     worktree_root: wt.worktree_root,
                 };
             }
+            // Claude can load `.claude/settings.local.json` from a linked worktree's main
+            // checkout; inspect an untrusted main checkout before allowing YOLO auto-trust.
+            if main_trust != ExplicitTrust::Trusted {
+                main_checkout_to_verify = Some(wt.main_checkout);
+            }
         }
+        Some(WorktreeLookup::NotWorktree) | None => {}
+    }
+    if yolo
+        && !worktree_blocks_yolo
+        && is_clean_yolo_directory(kind, cwd, roots, &store, main_checkout_to_verify.as_deref())
+    {
+        return TrustAssessment::YoloCleanDirectory;
     }
     TrustAssessment::Untrusted
 }
 
-fn read_json(path: &Path) -> Option<Value> {
-    jsonc_parser::parse_to_serde_value(&fs::read_to_string(path).ok()?, &ParseOptions::default())
-        .ok()
+fn read_json_optional(path: &Path) -> std::result::Result<Option<Value>, ()> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(()),
+    };
+    jsonc_parser::parse_to_serde_value(&text, &ParseOptions::default())
+        .map(Some)
+        .map_err(|_| ())
+}
+
+fn read_toml_optional(path: &Path) -> std::result::Result<Option<DocumentMut>, ()> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(()),
+    };
+    text.parse::<DocumentMut>().map(Some).map_err(|_| ())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -360,101 +803,343 @@ enum ExplicitTrust {
     Trusted,
     Distrusted,
     Unknown,
+    Indeterminate,
 }
 
-// A stale alias must not hide the decision for the actual launch path.
-// Use the same key when displaying the decision and applying a manual grant.
-fn project_key<K: AsRef<str>>(keys: impl Iterator<Item = K>, target: &str) -> Option<K> {
+// Prefer the exact canonical key for writes. When only one alias matches, update it in place;
+// if multiple aliases match with no exact key, return `None` so the writer inserts the exact
+// canonical key and resolves any conflict deterministically.
+fn project_key_for_write<K: AsRef<str>>(keys: impl Iterator<Item = K>, target: &str) -> Option<K> {
     let mut alias = None;
+    let mut multiple_aliases = false;
     for key in keys {
         if key.as_ref() == target {
             return Some(key);
         }
-        if alias.is_none() && paths_match(key.as_ref(), target) {
-            alias = Some(key);
+        if paths_match(key.as_ref(), target) {
+            if alias.is_some() {
+                multiple_aliases = true;
+            } else {
+                alias = Some(key);
+            }
         }
     }
-    alias
+    (!multiple_aliases).then_some(alias).flatten()
 }
 
-fn toml_trust(
-    path: &Path,
-    section: &str,
-    target: &str,
-    field: &str,
-    decision: fn(&Item) -> Option<bool>,
-) -> Option<bool> {
-    let doc = fs::read_to_string(path).ok()?.parse::<DocumentMut>().ok()?;
-    let entries = doc.get(section)?.as_table_like()?;
-    let keys = entries
-        .iter()
-        .filter_map(|(k, v)| decision(v.as_table_like()?.get(field)?).map(|_| k));
-    let key = project_key(keys, target)?;
-    decision(entries.get(key)?.as_table_like()?.get(field)?)
+enum TrustStore {
+    NotApplicable,
+    Indeterminate,
+    Antigravity {
+        paths: Vec<String>,
+        has_malformed_entries: bool,
+    },
+    Map {
+        entries: Vec<(String, Option<bool>)>,
+        inherit_ancestors: bool,
+        default_always: bool,
+        has_malformed_entries: bool,
+    },
+}
+
+impl TrustStore {
+    fn is_clean_snapshot(&self) -> bool {
+        match self {
+            Self::NotApplicable => true,
+            Self::Indeterminate => false,
+            Self::Antigravity {
+                has_malformed_entries,
+                ..
+            }
+            | Self::Map {
+                has_malformed_entries,
+                ..
+            } => !has_malformed_entries,
+        }
+    }
+
+    fn load(kind: AgentKind, roots: &TrustRoots) -> Self {
+        match kind {
+            AgentKind::Antigravity => match read_json_optional(&roots.agy_settings_json) {
+                Err(()) => Self::Indeterminate,
+                Ok(None) => Self::Antigravity {
+                    paths: Vec::new(),
+                    has_malformed_entries: false,
+                },
+                Ok(Some(value)) => {
+                    let Some(obj) = value.as_object() else {
+                        return Self::Indeterminate;
+                    };
+                    let Some(workspaces) = obj.get("trustedWorkspaces") else {
+                        return Self::Antigravity {
+                            paths: Vec::new(),
+                            has_malformed_entries: false,
+                        };
+                    };
+                    let Some(array) = workspaces.as_array() else {
+                        return Self::Indeterminate;
+                    };
+                    let mut paths = Vec::with_capacity(array.len());
+                    let mut has_malformed_entries = false;
+                    for item in array {
+                        if let Some(path) = item.as_str() {
+                            paths.push(path.to_owned());
+                        } else {
+                            has_malformed_entries = true;
+                        }
+                    }
+                    Self::Antigravity {
+                        paths,
+                        has_malformed_entries,
+                    }
+                }
+            },
+            AgentKind::Claude => match read_json_optional(&roots.claude_json) {
+                Err(()) => Self::Indeterminate,
+                Ok(None) => Self::Map {
+                    entries: Vec::new(),
+                    inherit_ancestors: false,
+                    default_always: false,
+                    has_malformed_entries: false,
+                },
+                Ok(Some(value)) => {
+                    let Some(obj) = value.as_object() else {
+                        return Self::Indeterminate;
+                    };
+                    let mut entries = Vec::new();
+                    let mut has_malformed_entries = false;
+                    if let Some(projects) = obj.get("projects") {
+                        let Some(projects) = projects.as_object() else {
+                            return Self::Indeterminate;
+                        };
+                        for (k, entry) in projects {
+                            let Some(project) = entry.as_object() else {
+                                has_malformed_entries = true;
+                                entries.push((k.clone(), None));
+                                continue;
+                            };
+                            if let Some(accepted) = project.get("hasTrustDialogAccepted") {
+                                if let Some(flag) = accepted.as_bool() {
+                                    entries.push((k.clone(), Some(flag)));
+                                } else if !accepted.is_null() {
+                                    has_malformed_entries = true;
+                                    entries.push((k.clone(), None));
+                                }
+                            }
+                        }
+                    }
+                    Self::Map {
+                        entries,
+                        inherit_ancestors: false,
+                        default_always: false,
+                        has_malformed_entries,
+                    }
+                }
+            },
+            AgentKind::Codex => Self::load_toml(
+                &roots.codex_config_toml,
+                "projects",
+                "trust_level",
+                |item| match item.as_str() {
+                    Some("trusted") => Some(true),
+                    Some("untrusted") => Some(false),
+                    _ => None,
+                },
+            ),
+            AgentKind::Grok => Self::load_toml(
+                &roots.grok_trusted_folders_toml,
+                "folders",
+                "trusted",
+                Item::as_bool,
+            ),
+            AgentKind::Pi => {
+                let mut entries = Vec::new();
+                let mut has_malformed_entries = false;
+                match read_json_optional(&roots.pi_trust_json) {
+                    Err(()) => return Self::Indeterminate,
+                    Ok(None) => {}
+                    Ok(Some(value)) => {
+                        let Some(obj) = value.as_object() else {
+                            return Self::Indeterminate;
+                        };
+                        for (k, val) in obj {
+                            if let Some(flag) = val.as_bool() {
+                                entries.push((k.clone(), Some(flag)));
+                            } else if !val.is_null() {
+                                has_malformed_entries = true;
+                                entries.push((k.clone(), None));
+                            }
+                        }
+                    }
+                }
+                // Preserve valid `trust.json` decisions even if the separate `settings.json` fails
+                // to parse or has an invalid `defaultProjectTrust`, so explicit refusals never lose
+                // their override disclosure while YOLO auto-trust still fails closed.
+                let default_always = match read_json_optional(&roots.pi_settings_json) {
+                    Err(()) => {
+                        has_malformed_entries = true;
+                        false
+                    }
+                    Ok(None) => false,
+                    Ok(Some(value)) => match value.as_object() {
+                        Some(obj) => match obj.get("defaultProjectTrust") {
+                            None | Some(Value::Null) => false,
+                            Some(Value::String(mode))
+                                if matches!(mode.as_str(), "always" | "ask" | "never") =>
+                            {
+                                mode == "always"
+                            }
+                            Some(_) => {
+                                has_malformed_entries = true;
+                                false
+                            }
+                        },
+                        None => {
+                            has_malformed_entries = true;
+                            false
+                        }
+                    },
+                };
+                Self::Map {
+                    entries,
+                    inherit_ancestors: true,
+                    default_always,
+                    has_malformed_entries,
+                }
+            }
+            AgentKind::Cursor | AgentKind::Dsh => Self::NotApplicable,
+        }
+    }
+
+    fn load_toml(
+        path: &Path,
+        section: &str,
+        field: &str,
+        decision: fn(&Item) -> Option<bool>,
+    ) -> Self {
+        let doc = match read_toml_optional(path) {
+            Err(()) => return Self::Indeterminate,
+            Ok(None) => {
+                return Self::Map {
+                    entries: Vec::new(),
+                    inherit_ancestors: false,
+                    default_always: false,
+                    has_malformed_entries: false,
+                };
+            }
+            Ok(Some(doc)) => doc,
+        };
+        let mut entries = Vec::new();
+        let mut has_malformed_entries = false;
+        if let Some(section_item) = doc.get(section) {
+            let Some(table) = section_item.as_table_like() else {
+                return Self::Indeterminate;
+            };
+            for (k, item) in table.iter() {
+                let Some(entry) = item.as_table_like() else {
+                    has_malformed_entries = true;
+                    entries.push((k.to_owned(), None));
+                    continue;
+                };
+                if let Some(field_item) = entry.get(field) {
+                    match decision(field_item) {
+                        Some(flag) => entries.push((k.to_owned(), Some(flag))),
+                        None => {
+                            has_malformed_entries = true;
+                            entries.push((k.to_owned(), None));
+                        }
+                    }
+                }
+            }
+        }
+        Self::Map {
+            entries,
+            inherit_ancestors: false,
+            default_always: false,
+            has_malformed_entries,
+        }
+    }
+
+    fn lookup(&self, target: &Path) -> ExplicitTrust {
+        let Some(path) = target.to_str() else {
+            return ExplicitTrust::Unknown;
+        };
+        match self {
+            Self::NotApplicable => ExplicitTrust::Unknown,
+            Self::Indeterminate => ExplicitTrust::Indeterminate,
+            Self::Antigravity { paths, .. } => {
+                if paths.iter().any(|entry| paths_match(entry, path)) {
+                    ExplicitTrust::Trusted
+                } else {
+                    ExplicitTrust::Unknown
+                }
+            }
+            Self::Map {
+                entries,
+                inherit_ancestors,
+                default_always,
+                ..
+            } => {
+                if *inherit_ancestors {
+                    for dir in target.ancestors() {
+                        let Some(dir_str) = dir.to_str() else {
+                            return ExplicitTrust::Unknown;
+                        };
+                        match lookup_map_entries(entries, dir_str) {
+                            ExplicitTrust::Unknown => continue,
+                            decision => return decision,
+                        }
+                    }
+                    if *default_always {
+                        ExplicitTrust::Trusted
+                    } else {
+                        ExplicitTrust::Unknown
+                    }
+                } else {
+                    lookup_map_entries(entries, path)
+                }
+            }
+        }
+    }
+}
+
+/// Prefer an exact match for `target`; when falling back to symlink/separator aliases,
+/// explicit refusal (`Distrusted`) and malformed entries (`Indeterminate`) take precedence
+/// over a conflicting `Trusted` alias, without preempting an exact match later in the list.
+fn lookup_map_entries(entries: &[(String, Option<bool>)], target: &str) -> ExplicitTrust {
+    let mut alias_decision = ExplicitTrust::Unknown;
+    for (key, value) in entries {
+        if key == target {
+            return match value {
+                Some(true) => ExplicitTrust::Trusted,
+                Some(false) => ExplicitTrust::Distrusted,
+                None => ExplicitTrust::Indeterminate,
+            };
+        }
+        if paths_match(key, target) {
+            let candidate = match value {
+                Some(true) => ExplicitTrust::Trusted,
+                Some(false) => ExplicitTrust::Distrusted,
+                None => ExplicitTrust::Indeterminate,
+            };
+            alias_decision = match (alias_decision, candidate) {
+                (ExplicitTrust::Distrusted, _) | (_, ExplicitTrust::Distrusted) => {
+                    ExplicitTrust::Distrusted
+                }
+                (ExplicitTrust::Indeterminate, _) | (_, ExplicitTrust::Indeterminate) => {
+                    ExplicitTrust::Indeterminate
+                }
+                (ExplicitTrust::Trusted, _) | (_, ExplicitTrust::Trusted) => ExplicitTrust::Trusted,
+                (ExplicitTrust::Unknown, ExplicitTrust::Unknown) => ExplicitTrust::Unknown,
+            };
+        }
+    }
+    alias_decision
 }
 
 #[cfg(test)]
 pub fn is_trusted_with_roots(kind: AgentKind, target: &Path, roots: &TrustRoots) -> bool {
-    explicit_trust_with_roots(kind, target, roots) == ExplicitTrust::Trusted
-}
-
-fn explicit_trust_with_roots(kind: AgentKind, target: &Path, roots: &TrustRoots) -> ExplicitTrust {
-    let Some(path) = target.to_str() else {
-        return ExplicitTrust::Unknown;
-    };
-    let decision = match kind {
-        AgentKind::Antigravity => read_json(&roots.agy_settings_json).and_then(|v| {
-            v["trustedWorkspaces"]
-                .as_array()?
-                .iter()
-                .filter_map(Value::as_str)
-                .any(|s| paths_match(s, path))
-                .then_some(true)
-        }),
-        AgentKind::Claude => read_json(&roots.claude_json).and_then(|v| {
-            let entries = v["projects"].as_object()?;
-            let keys = entries
-                .iter()
-                .filter_map(|(k, v)| v["hasTrustDialogAccepted"].as_bool().map(|_| k));
-            let key = project_key(keys, path)?;
-            entries[key]["hasTrustDialogAccepted"].as_bool()
-        }),
-        AgentKind::Codex => toml_trust(
-            &roots.codex_config_toml,
-            "projects",
-            path,
-            "trust_level",
-            |i| i.as_str().map(|level| level == "trusted"),
-        ),
-        AgentKind::Grok => toml_trust(
-            &roots.grok_trusted_folders_toml,
-            "folders",
-            path,
-            "trusted",
-            Item::as_bool,
-        ),
-        AgentKind::Pi => read_json(&roots.pi_trust_json)
-            .and_then(|v| {
-                let entries = v.as_object()?;
-                target.ancestors().find_map(|dir| {
-                    let dir_str = dir.to_str()?;
-                    let keys = entries.iter().filter_map(|(k, v)| v.as_bool().map(|_| k));
-                    let key = project_key(keys, dir_str)?;
-                    entries[key].as_bool()
-                })
-            })
-            .or_else(|| {
-                read_json(&roots.pi_settings_json)
-                    .is_some_and(|v| v["defaultProjectTrust"] == "always")
-                    .then_some(true)
-            }),
-        AgentKind::Cursor | AgentKind::Dsh => None,
-    };
-    match decision {
-        Some(true) => ExplicitTrust::Trusted,
-        Some(false) => ExplicitTrust::Distrusted,
-        None => ExplicitTrust::Unknown,
-    }
+    TrustStore::load(kind, roots).lookup(target) == ExplicitTrust::Trusted
 }
 
 // A custom launch home or a file symlink can lie outside the default
@@ -578,7 +1263,7 @@ pub fn grant_with_roots(
     roots: &TrustRoots,
 ) -> Result<TrustGrantOutcome> {
     let cwd = cwd.canonicalize()?;
-    let expected = assess_with_roots(kind, &cwd, true, roots);
+    let expected = assess_with_roots(kind, &cwd, true, false, roots);
     grant_checked_with_roots(kind, &cwd, roots, &expected)
 }
 
@@ -629,10 +1314,11 @@ fn grant_unlocked(
         require_private_destination(&destination, &fixture.account_home)?;
     }
     let original = read_config(&destination)?;
-    // Re-read both sides of inheritance under the writer lock. A manual grant can
-    // override a refusal only when that refusal was disclosed on the card.
+    // Re-read both sides of inheritance and clean-directory checks under the writer lock.
+    // A manual grant can override a refusal only when that refusal was disclosed on the card.
     let inherit = matches!(expected, TrustAssessment::InheritableWorktree { .. });
-    let current = assess_with_roots(kind, cwd, inherit, roots);
+    let yolo = matches!(expected, TrustAssessment::YoloCleanDirectory);
+    let current = assess_with_roots(kind, cwd, inherit, yolo, roots);
     if current == TrustAssessment::AlreadyTrusted {
         return Ok(TrustGrantOutcome {
             wrote_config: false,
@@ -684,7 +1370,7 @@ fn edit_json(kind: AgentKind, source: &str, target: &str) -> Result<Option<Strin
             let projects = obj
                 .object_value_or_create("projects")
                 .context("projects must be an object")?;
-            let key = project_key(
+            let key = project_key_for_write(
                 projects
                     .properties()
                     .iter()
@@ -696,7 +1382,7 @@ fn edit_json(kind: AgentKind, source: &str, target: &str) -> Result<Option<Strin
                 .context("project must be an object")?;
             (project, "hasTrustDialogAccepted".into())
         } else {
-            let key = project_key(
+            let key = project_key_for_write(
                 obj.properties()
                     .iter()
                     .filter_map(|p| p.name()?.decoded_value().ok()),
@@ -756,7 +1442,7 @@ fn edit_toml(kind: AgentKind, source: &str, target: &str) -> Result<Option<Strin
     let entries = parent
         .as_table_like_mut()
         .context("expected a trust table")?;
-    let key = project_key(entries.iter().map(|(k, _)| k), target).map(str::to_owned);
+    let key = project_key_for_write(entries.iter().map(|(k, _)| k), target).map(str::to_owned);
     let entry = entries
         .entry(key.as_deref().unwrap_or(target))
         .or_insert_with(|| {
@@ -927,7 +1613,10 @@ pub fn build_standalone_trust_confirm_spec(
 mod tests {
     use super::*;
     use AgentKind::{Antigravity, Claude, Codex, Grok, Pi};
-    use TrustAssessment::{AlreadyTrusted, InheritableWorktree, NotApplicable, Untrusted};
+    use TrustAssessment::{
+        AlreadyTrusted, Distrusted, InheritableWorktree, NotApplicable, Untrusted,
+        YoloCleanDirectory,
+    };
 
     const SUPPORTED: [AgentKind; 5] = [Antigravity, Claude, Codex, Grok, Pi];
 
@@ -939,6 +1628,7 @@ mod tests {
             grok_trusted_folders_toml: dir.join("grok.toml"),
             pi_trust_json: dir.join("trust.json"),
             pi_settings_json: dir.join("pi.json"),
+            home_dirs: live_home_dirs(),
             lock_dir: dir.join("locks"),
         }
     }
@@ -1060,7 +1750,7 @@ mod tests {
         .unwrap();
         assert_eq!(resolve_linked_worktree(&wt.worktree_root), None);
         assert_eq!(
-            assess_with_roots(Codex, &wt.worktree_root, true, &roots),
+            assess_with_roots(Codex, &wt.worktree_root, true, false, &roots),
             Untrusted
         );
     }
@@ -1078,7 +1768,7 @@ mod tests {
         fs::remove_dir(wt.main_checkout.join("src")).unwrap();
         symlink(&other, wt.main_checkout.join("src")).unwrap();
         assert_eq!(
-            assess_with_roots(Codex, &wt.worktree_root.join("src"), true, &roots),
+            assess_with_roots(Codex, &wt.worktree_root.join("src"), true, false, &roots),
             Untrusted
         );
         let marker = wt.worktree_root.join(".git");
@@ -1101,7 +1791,7 @@ mod tests {
             .unwrap();
             grant_with_roots(Codex, &wt.main_checkout, &roots).unwrap();
             assert_eq!(
-                assess_with_roots(Codex, &wt.worktree_root.join("src"), true, &roots),
+                assess_with_roots(Codex, &wt.worktree_root.join("src"), true, false, &roots),
                 Untrusted
             );
         }
@@ -1148,7 +1838,7 @@ mod tests {
         let wt = linked(dir.path(), true);
         let cwd = &wt.worktree_root;
         grant_with_roots(Codex, &wt.main_checkout, &roots).unwrap();
-        let inherited = assess_with_roots(Codex, cwd, true, &roots);
+        let inherited = assess_with_roots(Codex, cwd, true, false, &roots);
         let grant =
             |expected: &TrustAssessment| grant_checked_with_roots(Codex, cwd, &roots, expected);
         fs::write(&roots.codex_config_toml, "").unwrap();
@@ -1208,7 +1898,7 @@ mod tests {
             grant_with_roots(kind, &wt.main_checkout, &roots).unwrap();
             assert!(is_trusted_with_roots(kind, &wt.main_checkout, &roots));
             assert_eq!(
-                assess_with_roots(kind, &wt.worktree_root, true, &roots),
+                assess_with_roots(kind, &wt.worktree_root, true, false, &roots),
                 TrustAssessment::Distrusted,
                 "{kind:?}"
             );
@@ -1232,8 +1922,8 @@ mod tests {
             (Pi, &roots.pi_trust_json, format!("{{{a}:true,{key}:false}}")),
         ] {
             fs::write(path, source).unwrap();
-            assert_eq!(assess_with_roots(kind, &wt.main_checkout, true, &roots), TrustAssessment::Distrusted);
-            assert_eq!(assess_with_roots(kind, &wt.worktree_root, true, &roots), Untrusted);
+            assert_eq!(assess_with_roots(kind, &wt.main_checkout, true, false, &roots), TrustAssessment::Distrusted);
+            assert_eq!(assess_with_roots(kind, &wt.worktree_root, true, false, &roots), Untrusted);
             assert!(grant_with_roots(kind, &wt.main_checkout, &roots).unwrap().wrote_config);
             assert!(is_trusted_with_roots(kind, &wt.main_checkout, &roots));
         }
@@ -1339,7 +2029,7 @@ mod tests {
             let wt = linked(dir.path(), true);
             let root = &wt.worktree_root;
             let assess =
-                |agent, cwd: &Path, inherit| assess_with_roots(agent, cwd, inherit, &roots);
+                |agent, cwd: &Path, inherit| assess_with_roots(agent, cwd, inherit, false, &roots);
             assert_eq!(assess(kind, root, true), Untrusted);
             let expected = InheritableWorktree {
                 main_checkout: wt.main_checkout.clone(),
@@ -1367,7 +2057,7 @@ mod tests {
         let roots = roots(dir.path());
         for kind in [AgentKind::Dsh, AgentKind::Cursor] {
             assert_eq!(
-                assess_with_roots(kind, dir.path(), true, &roots),
+                assess_with_roots(kind, dir.path(), true, false, &roots),
                 NotApplicable
             );
             assert_eq!(
@@ -1407,7 +2097,7 @@ mod tests {
         ];
         for (kind, path, source, preserved) in cases {
             fs::write(path, &source).unwrap();
-            assert!(assess_with_roots(kind, &cwd, true, &roots).needs_approval());
+            assert!(assess_with_roots(kind, &cwd, true, false, &roots).needs_approval());
             let grant = || grant_with_roots(kind, &cwd, &roots).unwrap();
             assert_eq!(
                 grant(),
@@ -1422,7 +2112,10 @@ mod tests {
                 "{edited}"
             );
             assert!(edited.ends_with('\n'));
-            assert_eq!(assess_with_roots(kind, &cwd, false, &roots), AlreadyTrusted);
+            assert_eq!(
+                assess_with_roots(kind, &cwd, false, false, &roots),
+                AlreadyTrusted
+            );
             if kind == Grok {
                 let doc = edited.parse::<DocumentMut>().unwrap();
                 assert!(
@@ -1594,5 +2287,703 @@ mod tests {
             }
         }
         assert_eq!(StandaloneTrustAction::from_action_id("unknown"), None);
+    }
+
+    #[test]
+    fn yolo_auto_trusts_clean_container_directory_and_non_yolo_still_prompts() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let container = home.join("work/container");
+        fs::create_dir_all(container.join("sub-a")).unwrap();
+        fs::write(container.join("BRIEF.md"), "# Track brief\n").unwrap();
+        // Global user dotfiles in $HOME must never cause false rejection.
+        for global in [
+            ".codex", ".claude", ".gemini", ".grok", ".pi", ".agents", ".cursor",
+        ] {
+            fs::create_dir_all(home.join(global)).unwrap();
+        }
+        fs::write(home.join(".mcp.json"), "{}").unwrap();
+        let roots = roots(dir.path()).with_home(home.clone());
+        let canonical_container = container.canonicalize().unwrap();
+
+        for kind in SUPPORTED {
+            assert_eq!(
+                assess_with_roots(kind, &canonical_container, true, false, &roots),
+                Untrusted,
+                "non-YOLO clean dir must prompt for {kind:?}"
+            );
+            assert_eq!(
+                assess_with_roots(kind, &canonical_container, true, true, &roots),
+                YoloCleanDirectory,
+                "YOLO clean dir under $HOME must auto-trust for {kind:?}"
+            );
+            let outcome =
+                grant_checked_with_roots(kind, &canonical_container, &roots, &YoloCleanDirectory)
+                    .unwrap();
+            assert_eq!(
+                outcome,
+                TrustGrantOutcome {
+                    wrote_config: true,
+                    pass_pi_approve_flag: kind == Pi,
+                },
+                "{kind:?}"
+            );
+            assert!(is_trusted_with_roots(kind, &canonical_container, &roots));
+            assert_eq!(
+                assess_with_roots(kind, &canonical_container, true, true, &roots),
+                AlreadyTrusted
+            );
+        }
+    }
+
+    #[test]
+    fn yolo_rejects_any_agent_project_config_in_cwd_or_untrusted_ancestor() {
+        // Explicit independent fixture list (not iterated from the production constant) so
+        // removing any required entry from AGENT_PROJECT_CONFIG_ENTRIES fails this test.
+        const REQUIRED_CONFIGS: [&str; 11] = [
+            ".codex",
+            ".claude",
+            ".mcp.json",
+            ".gemini",
+            ".grok",
+            ".pi",
+            ".agents",
+            ".agent",
+            "_agents",
+            "_agent",
+            ".cursor",
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        fs::create_dir_all(&home).unwrap();
+        let roots = roots(dir.path()).with_home(home.clone());
+
+        for (index, entry) in REQUIRED_CONFIGS.iter().enumerate() {
+            let direct = home.join(format!("direct-{index}"));
+            fs::create_dir_all(&direct).unwrap();
+            if entry.ends_with(".json") {
+                fs::write(direct.join(entry), "{}").unwrap();
+            } else {
+                fs::create_dir_all(direct.join(entry)).unwrap();
+            }
+            for kind in SUPPORTED {
+                assert_eq!(
+                    assess_with_roots(kind, &direct, true, true, &roots),
+                    Untrusted,
+                    "direct {entry} must block YOLO auto-trust for {kind:?}"
+                );
+            }
+
+            let nested = home.join(format!("ancestor-{index}/deep/clean-sub"));
+            fs::create_dir_all(&nested).unwrap();
+            let parent = home.join(format!("ancestor-{index}"));
+            if entry.ends_with(".json") {
+                fs::write(parent.join(entry), "{}").unwrap();
+            } else {
+                fs::create_dir_all(parent.join(entry)).unwrap();
+            }
+            for kind in SUPPORTED {
+                assert_eq!(
+                    assess_with_roots(kind, &nested, true, true, &roots),
+                    Untrusted,
+                    "ancestor {entry} must block YOLO auto-trust for {kind:?}"
+                );
+            }
+        }
+
+        #[cfg(unix)]
+        {
+            let broken = home.join("dangling");
+            fs::create_dir_all(&broken).unwrap();
+            std::os::unix::fs::symlink("/nonexistent/target", broken.join(".mcp.json")).unwrap();
+            assert_eq!(
+                assess_with_roots(Claude, &broken, true, true, &roots),
+                Untrusted,
+                "dangling symlink for project config must fail closed"
+            );
+        }
+    }
+
+    #[test]
+    fn yolo_skips_config_scan_on_trusted_ancestor_for_same_agent_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let repo = home.join("trusted-repo");
+        let clean_sub = repo.join("packages/clean");
+        let dirty_sub = repo.join("packages/dirty");
+        fs::create_dir_all(repo.join(".claude")).unwrap();
+        fs::create_dir_all(&clean_sub).unwrap();
+        fs::create_dir_all(dirty_sub.join(".claude")).unwrap();
+        let roots = roots(dir.path()).with_home(home);
+
+        grant_with_roots(Claude, &repo, &roots).unwrap();
+        assert_eq!(
+            assess_with_roots(Claude, &clean_sub, true, true, &roots),
+            YoloCleanDirectory
+        );
+        // A different agent that has NOT trusted `repo` must still be blocked by `repo/.claude`.
+        assert_eq!(
+            assess_with_roots(Codex, &clean_sub, true, true, &roots),
+            Untrusted
+        );
+        // A new config directly inside `cwd` is still untrusted even beneath a trusted parent.
+        assert_eq!(
+            assess_with_roots(Claude, &dirty_sub, true, true, &roots),
+            Untrusted
+        );
+    }
+
+    #[test]
+    fn yolo_never_auto_trusts_home_ancestors_roots_or_missing_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent_of_home = dir.path().join("users");
+        let home = parent_of_home.join("alice");
+        let clean = home.join("work/clean");
+        fs::create_dir_all(&clean).unwrap();
+        let roots = roots(dir.path()).with_home(home.clone());
+
+        for kind in SUPPORTED {
+            assert_eq!(
+                assess_with_roots(kind, &home, true, true, &roots),
+                Untrusted,
+                "$HOME itself must never auto-trust for {kind:?}"
+            );
+            assert_eq!(
+                assess_with_roots(kind, &parent_of_home, true, true, &roots),
+                Untrusted,
+                "ancestor of $HOME must never auto-trust for {kind:?}"
+            );
+        }
+
+        let fs_root = home
+            .canonicalize()
+            .unwrap()
+            .ancestors()
+            .last()
+            .unwrap()
+            .to_path_buf();
+        for kind in SUPPORTED {
+            assert_eq!(
+                assess_with_roots(kind, &fs_root, true, true, &roots),
+                Untrusted,
+                "filesystem root must never auto-trust for {kind:?}"
+            );
+        }
+
+        // Fail closed when $HOME cannot be resolved.
+        let no_home = roots.clone().with_homes(Vec::new());
+        assert_eq!(
+            assess_with_roots(Codex, &clean, true, true, &no_home),
+            Untrusted
+        );
+        let missing_home = roots.clone().with_home(dir.path().join("does-not-exist"));
+        assert_eq!(
+            assess_with_roots(Codex, &clean, true, true, &missing_home),
+            Untrusted
+        );
+
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link-to-home");
+            std::os::unix::fs::symlink(&home, &link).unwrap();
+            assert_eq!(
+                assess_with_roots(Claude, &link, true, true, &roots),
+                Untrusted,
+                "symlink pointing to $HOME must never auto-trust"
+            );
+        }
+    }
+
+    #[test]
+    fn yolo_never_overrides_distrusted_cwd_ancestor_or_worktree_main() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let blocked = home.join("blocked");
+        let child = blocked.join("clean-child");
+        fs::create_dir_all(&child).unwrap();
+        let roots = roots(dir.path()).with_home(home.clone());
+        let key = serde_json::to_string(&blocked.canonicalize().unwrap()).unwrap();
+
+        for (kind, path, config) in [
+            (
+                Codex,
+                &roots.codex_config_toml,
+                format!("[projects.{key}]\ntrust_level = 'untrusted'\n"),
+            ),
+            (
+                Grok,
+                &roots.grok_trusted_folders_toml,
+                format!("[folders.{key}]\ntrusted = false\n"),
+            ),
+            (
+                Claude,
+                &roots.claude_json,
+                format!(r#"{{"projects":{{{key}:{{"hasTrustDialogAccepted":false}}}}}}"#),
+            ),
+            (Pi, &roots.pi_trust_json, format!("{{{key}:false}}")),
+        ] {
+            fs::write(path, config).unwrap();
+            assert_eq!(
+                assess_with_roots(kind, &blocked, true, true, &roots),
+                Distrusted,
+                "explicitly distrusted cwd must remain Distrusted for {kind:?}"
+            );
+            let child_assessment = assess_with_roots(kind, &child, true, true, &roots);
+            assert!(
+                child_assessment.needs_approval(),
+                "clean child under explicitly distrusted ancestor must need approval for {kind:?}, got {child_assessment:?}"
+            );
+        }
+
+        // Distrusted main checkout of a linked worktree must also block YOLO auto-trust.
+        let wt_parent = home.join("wt-case");
+        fs::create_dir_all(&wt_parent).unwrap();
+        let wt = linked(&wt_parent, false);
+        let main_key = serde_json::to_string(&wt.main_checkout).unwrap();
+        fs::write(
+            &roots.codex_config_toml,
+            format!("[projects.{main_key}]\ntrust_level = 'untrusted'\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            assess_with_roots(Codex, &wt.worktree_root, true, true, &roots),
+            Untrusted
+        );
+        assert_eq!(
+            assess_with_roots(Codex, &wt.worktree_root, false, true, &roots),
+            Untrusted
+        );
+    }
+
+    #[test]
+    fn linked_worktree_inheritance_takes_precedence_in_both_yolo_and_non_yolo() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        fs::create_dir_all(&home).unwrap();
+        let wt = linked(&home, true);
+        let roots = roots(dir.path()).with_home(home);
+        for kind in SUPPORTED {
+            grant_with_roots(kind, &wt.main_checkout, &roots).unwrap();
+            let expected = InheritableWorktree {
+                main_checkout: wt.main_checkout.clone(),
+                worktree_root: wt.worktree_root.clone(),
+            };
+            assert_eq!(
+                assess_with_roots(kind, &wt.worktree_root, true, false, &roots),
+                expected
+            );
+            assert_eq!(
+                assess_with_roots(kind, &wt.worktree_root, true, true, &roots),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn yolo_grant_rechecks_cleanliness_and_distrust_under_writer_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let clean = home.join("work/clean");
+        fs::create_dir_all(&clean).unwrap();
+        let roots = roots(dir.path()).with_home(home);
+        let canonical_clean = clean.canonicalize().unwrap();
+        assert_eq!(
+            assess_with_roots(Claude, &canonical_clean, true, true, &roots),
+            YoloCleanDirectory
+        );
+
+        // TOCTOU: `.claude` appears before the locked grant executes.
+        fs::create_dir(canonical_clean.join(".claude")).unwrap();
+        assert!(
+            grant_checked_with_roots(Claude, &canonical_clean, &roots, &YoloCleanDirectory)
+                .is_err()
+        );
+        assert!(!roots.claude_json.exists());
+
+        // Remove `.claude`, then mark explicitly distrusted before the locked grant executes.
+        fs::remove_dir(canonical_clean.join(".claude")).unwrap();
+        let key = serde_json::to_string(&canonical_clean).unwrap();
+        let refusal = format!(r#"{{"projects":{{{key}:{{"hasTrustDialogAccepted":false}}}}}}"#);
+        fs::write(&roots.claude_json, &refusal).unwrap();
+        assert!(
+            grant_checked_with_roots(Claude, &canonical_clean, &roots, &YoloCleanDirectory)
+                .is_err()
+        );
+        assert_eq!(fs::read_to_string(&roots.claude_json).unwrap(), refusal);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_directory_fails_closed_for_yolo_auto_trust() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let locked = home.join("locked");
+        fs::create_dir_all(&locked).unwrap();
+        let roots = roots(dir.path()).with_home(home);
+        let canonical_locked = locked.canonicalize().unwrap();
+        fs::set_permissions(&canonical_locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let assessment = assess_with_roots(Codex, &canonical_locked, true, true, &roots);
+        fs::set_permissions(&canonical_locked, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(assessment, Untrusted);
+    }
+
+    #[test]
+    fn windows_home_and_root_boundary_rules_are_case_and_separator_insensitive() {
+        let home = r"\\?\C:\Users\me";
+        // $HOME itself and its ancestors match regardless of verbatim prefix, slash, or casing.
+        assert!(windows_is_same_path(home, r"c:\users\me\"));
+        assert!(windows_is_same_or_ancestor(r"C:\Users\me", home));
+        assert!(windows_is_same_or_ancestor(r"c:/users", home));
+        assert!(windows_is_same_or_ancestor(r"C:\", home));
+        assert!(windows_is_same_or_ancestor(r"\\?\c:\", home));
+        // Sibling directories with a shared string prefix and other drives do not match.
+        assert!(!windows_is_same_or_ancestor(r"C:\Users\mellow", home));
+        assert!(!windows_is_same_or_ancestor(home, r"C:\Users\mellow"));
+        assert!(!windows_is_same_or_ancestor(r"D:\", home));
+        // Descendants under $HOME match $HOME as an ancestor, not vice versa.
+        assert!(windows_is_same_or_ancestor(home, r"c:\users\me\work\clean"));
+        assert!(!windows_is_same_or_ancestor(
+            r"c:\users\me\work\clean",
+            home
+        ));
+        // UNC share boundary matching.
+        assert!(windows_is_same_path(
+            r"\\?\UNC\Server\Share\",
+            r"\\server\share"
+        ));
+        assert!(windows_is_same_or_ancestor(
+            r"\\?\UNC\Server\Share",
+            r"\\server\share\work"
+        ));
+        assert!(!windows_is_same_or_ancestor(
+            r"\\?\UNC\Server\Share",
+            r"\\server\share2\work"
+        ));
+    }
+
+    #[test]
+    fn distrusted_outer_ancestor_and_untrusted_outer_config_cannot_be_hidden_by_trusted_mid() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let outer = home.join("outer");
+        let mid = outer.join("trusted-mid");
+        let clean = mid.join("clean");
+        fs::create_dir_all(&clean).unwrap();
+        let roots = roots(dir.path()).with_home(home.clone());
+        grant_with_roots(Claude, &mid, &roots).unwrap();
+        assert_eq!(
+            assess_with_roots(Claude, &clean, true, true, &roots),
+            YoloCleanDirectory
+        );
+
+        // An untrusted `.claude` above `trusted-mid` still blocks YOLO auto-trust.
+        fs::create_dir(outer.join(".claude")).unwrap();
+        assert_eq!(
+            assess_with_roots(Claude, &clean, true, true, &roots),
+            Untrusted
+        );
+        fs::remove_dir(outer.join(".claude")).unwrap();
+
+        // An explicit refusal above `trusted-mid` cannot be bypassed by the intermediate trust.
+        let outer_key = serde_json::to_string(&outer.canonicalize().unwrap()).unwrap();
+        let mid_key = serde_json::to_string(&mid.canonicalize().unwrap()).unwrap();
+        fs::write(
+            &roots.claude_json,
+            format!(
+                r#"{{"projects":{{{outer_key}:{{"hasTrustDialogAccepted":false}},{mid_key}:{{"hasTrustDialogAccepted":true}}}}}}"#
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            assess_with_roots(Claude, &clean, true, true, &roots),
+            Untrusted
+        );
+    }
+
+    #[test]
+    fn worktree_refusals_and_untrusted_main_configs_block_inheritance_and_yolo() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        fs::create_dir_all(&home).unwrap();
+        let wt = linked(&home, false);
+        let roots = roots(dir.path()).with_home(home.clone());
+        let main_key = serde_json::to_string(&wt.main_checkout).unwrap();
+        let sub_key = serde_json::to_string(&wt.main_checkout.join("src")).unwrap();
+
+        // A trusted counterpart (`main/src`) must never override a distrusted `main_checkout`.
+        fs::write(
+            &roots.codex_config_toml,
+            format!(
+                "[projects.{main_key}]\ntrust_level = 'untrusted'\n[projects.{sub_key}]\ntrust_level = 'trusted'\n"
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            assess_with_roots(Codex, &wt.worktree_root.join("src"), true, false, &roots),
+            Untrusted
+        );
+        assert_eq!(
+            assess_with_roots(Codex, &wt.worktree_root.join("src"), false, true, &roots),
+            Untrusted
+        );
+        assert_eq!(
+            assess_with_roots(Codex, &wt.worktree_root.join("src"), true, true, &roots),
+            Untrusted
+        );
+
+        // A stored refusal on a missing counterpart still blocks both inheritance and YOLO.
+        let missing_sub = wt.worktree_root.join("new-sub");
+        fs::create_dir(&missing_sub).unwrap();
+        let missing_counterpart_key =
+            serde_json::to_string(&wt.main_checkout.join("new-sub")).unwrap();
+        fs::write(
+            &roots.codex_config_toml,
+            format!(
+                "[projects.{main_key}]\ntrust_level = 'trusted'\n[projects.{missing_counterpart_key}]\ntrust_level = 'untrusted'\n"
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            assess_with_roots(Codex, &missing_sub, true, true, &roots),
+            Untrusted
+        );
+
+        // An untrusted `main_checkout` with `.claude` blocks YOLO auto-trust on a linked worktree.
+        fs::remove_file(&roots.codex_config_toml).unwrap();
+        fs::create_dir(wt.main_checkout.join(".claude")).unwrap();
+        assert_eq!(
+            assess_with_roots(Claude, &wt.worktree_root, true, true, &roots),
+            Untrusted
+        );
+    }
+
+    #[test]
+    fn corrupt_trust_files_and_broken_worktree_metadata_fail_closed_for_yolo() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let clean = home.join("work/clean");
+        fs::create_dir_all(&clean).unwrap();
+        let roots = roots(dir.path()).with_home(home.clone());
+
+        // Corrupt trust files must fail closed (`Untrusted`), never `YoloCleanDirectory`.
+        for (kind, path) in [
+            (Antigravity, &roots.agy_settings_json),
+            (Claude, &roots.claude_json),
+            (Codex, &roots.codex_config_toml),
+            (Grok, &roots.grok_trusted_folders_toml),
+            (Pi, &roots.pi_trust_json),
+            (Pi, &roots.pi_settings_json),
+        ] {
+            fs::write(path, "[broken").unwrap();
+            assert_eq!(
+                assess_with_roots(kind, &clean, true, true, &roots),
+                Untrusted,
+                "corrupt trust store must fail closed for {kind:?}"
+            );
+            fs::remove_file(path).unwrap();
+        }
+
+        // A forged or broken `.git` file prevents verifying worktree refusal and fails closed.
+        let broken_wt = home.join("work/broken-wt");
+        fs::create_dir_all(&broken_wt).unwrap();
+        fs::write(broken_wt.join(".git"), "gitdir: /nonexistent/worktree\n").unwrap();
+        assert_eq!(
+            assess_with_roots(Codex, &broken_wt, true, true, &roots),
+            Untrusted
+        );
+
+        // A damaged linked worktree missing `commondir` (with surviving `gitdir`) must fail closed.
+        let damaged_parent = home.join("work/damaged-wt");
+        fs::create_dir_all(&damaged_parent).unwrap();
+        let damaged = linked(&damaged_parent, false);
+        fs::remove_file(
+            damaged
+                .main_checkout
+                .join(".git/worktrees/branch/commondir"),
+        )
+        .unwrap();
+        assert_eq!(
+            assess_with_roots(Codex, &damaged.worktree_root, true, true, &roots),
+            Untrusted
+        );
+
+        // A valid git submodule (`.git` file pointing to a real repo dir with `HEAD` + `objects/`
+        // and no `commondir`/`gitdir`) is not a linked worktree and still auto-trusts when clean.
+        let repo = home.join("work/submodule-host");
+        let mod_git = repo.join(".git/modules/sub");
+        let sub = repo.join("sub");
+        fs::create_dir_all(mod_git.join("objects")).unwrap();
+        fs::write(mod_git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join(".git"), "gitdir: ../.git/modules/sub\n").unwrap();
+        assert_eq!(
+            assess_with_roots(Codex, &sub, true, true, &roots),
+            YoloCleanDirectory
+        );
+
+        // An unrelated malformed entry in a trust store must NOT suppress `Distrusted` disclosure
+        // on a valid target entry, while still failing closed on clean YOLO candidates.
+        let target = home.join("work/valid-distrusted");
+        fs::create_dir_all(&target).unwrap();
+        let target_key = serde_json::to_string(&target.canonicalize().unwrap()).unwrap();
+        fs::write(
+            &roots.codex_config_toml,
+            format!(
+                "[projects.{target_key}]\ntrust_level = 'untrusted'\n[projects.'/other/malformed']\ntrust_level = 123\n"
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            assess_with_roots(Codex, &target, true, false, &roots),
+            Distrusted
+        );
+        assert_eq!(
+            assess_with_roots(Codex, &clean, true, true, &roots),
+            Untrusted
+        );
+
+        // Pi must preserve an explicit refusal from `trust.json` even when `settings.json` is
+        // corrupt or has an unrecognized `defaultProjectTrust`, while still failing closed on clean
+        // YOLO candidates.
+        fs::write(&roots.pi_trust_json, format!("{{{target_key}:false}}")).unwrap();
+        for bad_settings in ["[broken", "[]", r#"{"defaultProjectTrust":"bogus"}"#] {
+            fs::write(&roots.pi_settings_json, bad_settings).unwrap();
+            assert_eq!(
+                assess_with_roots(Pi, &target, true, false, &roots),
+                Distrusted,
+                "Pi refusal must survive bad settings: {bad_settings}"
+            );
+            assert_eq!(
+                assess_with_roots(Pi, &clean, true, true, &roots),
+                Untrusted,
+                "Pi YOLO must fail closed with bad settings: {bad_settings}"
+            );
+        }
+    }
+
+    #[test]
+    fn codex_honors_distrusted_home_when_home_is_active_git_project_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let clean = home.join("work/clean");
+        let empty_dot_git = home.join("work/empty-dot-git");
+        let nested_repo = home.join("work/nested-repo");
+        fs::create_dir_all(&clean).unwrap();
+        fs::create_dir_all(empty_dot_git.join(".git")).unwrap();
+        fs::create_dir_all(nested_repo.join(".git")).unwrap();
+        fs::write(nested_repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let roots = roots(dir.path()).with_home(home.clone());
+        let home_key = serde_json::to_string(&home.canonicalize().unwrap()).unwrap();
+        fs::write(
+            &roots.codex_config_toml,
+            format!("[projects.{home_key}]\ntrust_level = 'untrusted'\n"),
+        )
+        .unwrap();
+
+        // Without `$HOME/.git/HEAD`, `$HOME` is not Codex's enclosing repo root.
+        assert_eq!(
+            assess_with_roots(Codex, &clean, true, true, &roots),
+            YoloCleanDirectory
+        );
+        // Once `$HOME/.git/HEAD` exists (dotfiles repo), `$HOME` is Codex's enclosing repo root for
+        // `clean` and for `empty_dot_git` (an empty `.git/` without `HEAD` is skipped by Codex).
+        fs::create_dir(home.join(".git")).unwrap();
+        fs::write(home.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert_eq!(
+            assess_with_roots(Codex, &clean, true, true, &roots),
+            Untrusted
+        );
+        assert_eq!(
+            assess_with_roots(Codex, &empty_dot_git, true, true, &roots),
+            Untrusted
+        );
+        // A valid nested repository (`.git/HEAD`) has its own root, so clean nested repos work.
+        assert_eq!(
+            assess_with_roots(Codex, &nested_repo, true, true, &roots),
+            YoloCleanDirectory
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn conflicting_aliases_symlinked_home_and_world_writable_cwd_fail_closed() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let volume_home = dir.path().join("volumes/data/me");
+        let users_dir = dir.path().join("users");
+        let symlinked_home = users_dir.join("me");
+        let clean = volume_home.join("work/clean");
+        fs::create_dir_all(&clean).unwrap();
+        fs::create_dir_all(&users_dir).unwrap();
+        symlink(&volume_home, &symlinked_home).unwrap();
+        let roots = roots(dir.path()).with_home(symlinked_home.clone());
+
+        // Clean child under a symlinked `$HOME` auto-trusts, while both lexical and canonical
+        // home ancestors stay protected.
+        assert_eq!(
+            assess_with_roots(Codex, &clean, true, true, &roots),
+            YoloCleanDirectory
+        );
+        assert_eq!(
+            assess_with_roots(Codex, &users_dir, true, true, &roots),
+            Untrusted
+        );
+        assert_eq!(
+            assess_with_roots(Codex, &dir.path().join("volumes/data"), true, true, &roots),
+            Untrusted
+        );
+
+        // Conflicting aliases without an exact canonical key must let `Distrusted` win in both
+        // entry orders, and a manual override grant must write the exact key so reassessment trusts.
+        let alias_a = dir.path().canonicalize().unwrap().join("alias-a");
+        let alias_b = dir.path().canonicalize().unwrap().join("alias-b");
+        symlink(&clean, &alias_a).unwrap();
+        symlink(&clean, &alias_b).unwrap();
+        let a = serde_json::to_string(&alias_a).unwrap();
+        let b = serde_json::to_string(&alias_b).unwrap();
+        let exact = serde_json::to_string(&clean.canonicalize().unwrap()).unwrap();
+        for config in [
+            format!("[projects.{a}]\ntrust_level = 'trusted'\n[projects.{b}]\ntrust_level = 'untrusted'\n"),
+            format!("[projects.{b}]\ntrust_level = 'untrusted'\n[projects.{a}]\ntrust_level = 'trusted'\n"),
+        ] {
+            fs::write(&roots.codex_config_toml, config).unwrap();
+            assert_eq!(
+                assess_with_roots(Codex, &clean, true, true, &roots),
+                Distrusted
+            );
+            assert!(
+                grant_checked_with_roots(Codex, &clean.canonicalize().unwrap(), &roots, &Distrusted)
+                    .unwrap()
+                    .wrote_config
+            );
+            assert_eq!(
+                assess_with_roots(Codex, &clean, true, true, &roots),
+                AlreadyTrusted
+            );
+        }
+        // An exact canonical `trusted` key beats an earlier `untrusted` alias in either order.
+        for config in [
+            format!("[projects.{b}]\ntrust_level = 'untrusted'\n[projects.{exact}]\ntrust_level = 'trusted'\n"),
+            format!("[projects.{exact}]\ntrust_level = 'trusted'\n[projects.{b}]\ntrust_level = 'untrusted'\n"),
+        ] {
+            fs::write(&roots.codex_config_toml, config).unwrap();
+            assert_eq!(
+                assess_with_roots(Codex, &clean, true, true, &roots),
+                AlreadyTrusted
+            );
+        }
+        fs::remove_file(&roots.codex_config_toml).unwrap();
+
+        // A world-writable `cwd` (such as `/tmp`) must never auto-trust directly.
+        let shared = volume_home.join("shared-tmp");
+        fs::create_dir(&shared).unwrap();
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o1777)).unwrap();
+        let assessment = assess_with_roots(Codex, &shared, true, true, &roots);
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(assessment, Untrusted);
     }
 }

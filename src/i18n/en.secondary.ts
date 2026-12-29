@@ -1093,7 +1093,7 @@ export default {
       inheritYolo: "Inherit parent YOLO",
       agentDefault: "Use Agent defaults",
       inheritWorktreeTrust: "Inherit trust for Git worktrees",
-      inheritWorktreeTrustTip: "When on, launching a terminal Agent in a linked git worktree whose main repository is already trusted for that Agent pre-registers the worktree in that Agent's trust config (or passes --approve for Pi). Unrelated untrusted folders still ask for your approval.",
+      inheritWorktreeTrustTip: "When on, launching a terminal Agent in a linked git worktree whose main repository is already trusted for that Agent pre-registers the worktree in that Agent's trust config (or passes --approve for Pi). Separately, YOLO launches in clean folders without Agent project configs auto-trust regardless of this setting; all other untrusted folders still ask for your approval.",
       autoCloseTitle: "Completed child auto-close",
       autoCloseTip: "Choose how long to wait before closing a child session after it finishes. This applies only to sessions started by Agent Collaboration.",
       autoCloseOff: "Off",

@@ -5651,26 +5651,59 @@ fn merge_task_files(target: &mut Vec<String>, extra: Vec<String>) -> Result<(), 
 async fn resolve_local_terminal_workspace_trust(
     kind: crate::agents::AgentKind,
     workspace: &str,
+    yolo: bool,
 ) -> Result<bool, String> {
-    use crate::integrations::workspace_trust::{self, StandaloneTrustAction, TrustAssessment};
+    let cwd = std::path::Path::new(workspace).to_owned();
+    let cfg = tokio::task::spawn_blocking(AppConfig::load_without_secrets)
+        .await
+        .map_err(|e| e.to_string())?;
+    resolve_local_terminal_workspace_trust_with(
+        kind,
+        cwd,
+        yolo,
+        cfg,
+        None,
+        crate::client::run_confirm_async,
+    )
+    .await
+}
+
+async fn resolve_local_terminal_workspace_trust_with<Confirm, ConfirmFut>(
+    kind: crate::agents::AgentKind,
+    cwd: std::path::PathBuf,
+    yolo: bool,
+    cfg: AppConfig,
+    test_roots: Option<crate::integrations::workspace_trust::TrustRoots>,
+    confirm: Confirm,
+) -> Result<bool, String>
+where
+    Confirm: FnOnce(crate::ipc::ConfirmTask) -> ConfirmFut,
+    ConfirmFut: std::future::Future<Output = Option<crate::models::ConfirmResult>>,
+{
+    use crate::integrations::workspace_trust::{
+        self, StandaloneTrustAction, TrustAssessment, TrustRoots,
+    };
     if !workspace_trust::supports_terminal_trust(kind) {
         return Ok(false);
     }
-    let cwd = std::path::Path::new(workspace).to_owned();
-    let (assessment, lang, cwd, cfg) = tokio::task::spawn_blocking(move || {
-        let cfg = AppConfig::load_without_secrets();
-        let lang = crate::i18n::Lang::resolve(&cfg.general.language);
-        let assessment = workspace_trust::assess_for(kind, &cwd, &cfg);
-        (assessment, lang, cwd, cfg)
+    let workspace = cwd.to_string_lossy().into_owned();
+    let lang = crate::i18n::Lang::resolve(&cfg.general.language);
+    let inherit = cfg.agent_collaboration.inherit_worktree_trust;
+    let roots = test_roots
+        .clone()
+        .unwrap_or_else(|| TrustRoots::live_for(kind, &cfg));
+    let (assessment, cwd) = tokio::task::spawn_blocking(move || {
+        let assessment = workspace_trust::assess_with_roots(kind, &cwd, inherit, yolo, &roots);
+        (assessment, cwd)
     })
     .await
     .map_err(|e| e.to_string())?;
     match assessment {
         TrustAssessment::NotApplicable | TrustAssessment::AlreadyTrusted => return Ok(false),
-        TrustAssessment::InheritableWorktree { .. } => {}
+        TrustAssessment::InheritableWorktree { .. } | TrustAssessment::YoloCleanDirectory => {}
         TrustAssessment::Untrusted | TrustAssessment::Distrusted => {
-            let task = crate::client::new_task_trust_confirm(lang, kind, workspace, &assessment);
-            let result = crate::client::run_confirm_async(task).await;
+            let task = crate::client::new_task_trust_confirm(lang, kind, &workspace, &assessment);
+            let result = confirm(task).await;
             match result.and_then(|r| StandaloneTrustAction::from_action_id(&r.action_id)) {
                 Some(StandaloneTrustAction::TrustAndLaunch) => {}
                 Some(StandaloneTrustAction::LaunchInTerminal) => return Ok(false),
@@ -5681,6 +5714,12 @@ async fn resolve_local_terminal_workspace_trust(
         }
     }
     let outcome = tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        if let Some(roots) = test_roots {
+            return workspace_trust::grant_checked_with_roots(kind, &cwd, &roots, &assessment);
+        }
+        #[cfg(not(test))]
+        let _ = test_roots;
         workspace_trust::grant_live(kind, &cwd, &cfg, &assessment)
     })
     .await
@@ -5726,6 +5765,11 @@ pub async fn new_task_launch(
         "yolo" => crate::integrations::agent_launch::LaunchPermission::Yolo,
         _ => return Err("permission choice is required".to_string()),
     };
+    if !agent_launch::permission_choice(parsed_kind)
+        && permission_mode != crate::integrations::agent_launch::LaunchPermission::AgentDefault
+    {
+        return Err("Pi does not expose a built-in permission mode; use AgentDefault".to_string());
+    }
     let skills = skills.unwrap_or_default();
     let file_paths = file_paths.unwrap_or_default();
     let pasted_images = pasted_images.unwrap_or_default();
@@ -5918,11 +5962,14 @@ pub async fn new_task_launch(
     }
     let kind = parsed_kind;
     let workspace = std::fs::canonicalize(&workspace).map_err(|e| e.to_string())?;
+    let yolo = permission_mode == crate::integrations::agent_launch::LaunchPermission::Yolo
+        && agent_launch::permission_choice(kind);
     let approve_workspace = resolve_local_terminal_workspace_trust(
         kind,
         workspace
             .to_str()
             .ok_or("Workspace path is not valid UTF-8")?,
+        yolo,
     )
     .await?;
     let permission = permission_mode;
@@ -10359,6 +10406,94 @@ mod tests {
         assert!(err.contains("permission"));
         let err = launch("claude", "yolo", "bad\0task").await.unwrap_err();
         assert!(err.contains("NUL"));
+        let err = launch("pi", "yolo", "task").await.unwrap_err();
+        assert!(err.contains("Pi"));
+    }
+
+    #[tokio::test]
+    async fn local_terminal_workspace_trust_auto_grants_only_clean_yolo_directories() {
+        use crate::agents::AgentKind;
+        use crate::integrations::workspace_trust::{self, TrustRoots};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let clean = home.join("work/container");
+        let dirty = home.join("work/dirty");
+        std::fs::create_dir_all(clean.join("sub")).unwrap();
+        std::fs::write(clean.join("BRIEF.md"), "# Local task\n").unwrap();
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        std::fs::create_dir_all(dirty.join(".codex")).unwrap();
+        let roots = TrustRoots::under(&dir.path().join("trust-home")).with_home(home);
+        let clean_canon = clean.canonicalize().unwrap();
+        let dirty_canon = dirty.canonicalize().unwrap();
+
+        let prompts = Arc::new(AtomicUsize::new(0));
+        let run = |kind: AgentKind, cwd: &std::path::Path, yolo: bool| {
+            let roots = roots.clone();
+            let prompts = Arc::clone(&prompts);
+            let cwd = cwd.to_path_buf();
+            async move {
+                resolve_local_terminal_workspace_trust_with(
+                    kind,
+                    cwd,
+                    yolo,
+                    AppConfig::default(),
+                    Some(roots),
+                    move |_task| async move {
+                        prompts.fetch_add(1, Ordering::SeqCst);
+                        None
+                    },
+                )
+                .await
+            }
+        };
+
+        // Non-YOLO on the clean directory still prompts and declines without writing trust.
+        assert_eq!(
+            run(AgentKind::Codex, &clean_canon, false).await,
+            Err("workspaceTrustDeclined".into())
+        );
+        assert_eq!(prompts.load(Ordering::SeqCst), 1);
+        assert!(!workspace_trust::is_trusted_with_roots(
+            AgentKind::Codex,
+            &clean_canon,
+            &roots
+        ));
+
+        // YOLO on a directory containing `.codex` still prompts and declines.
+        assert_eq!(
+            run(AgentKind::Codex, &dirty_canon, true).await,
+            Err("workspaceTrustDeclined".into())
+        );
+        assert_eq!(prompts.load(Ordering::SeqCst), 2);
+        assert!(!workspace_trust::is_trusted_with_roots(
+            AgentKind::Codex,
+            &dirty_canon,
+            &roots
+        ));
+
+        // YOLO on the clean directory auto-grants without prompting across supported agents.
+        for kind in [
+            AgentKind::Antigravity,
+            AgentKind::Claude,
+            AgentKind::Codex,
+            AgentKind::Grok,
+            AgentKind::Pi,
+        ] {
+            let before = prompts.load(Ordering::SeqCst);
+            let approve_flag = run(kind, &clean_canon, true).await.unwrap();
+            assert_eq!(prompts.load(Ordering::SeqCst), before);
+            assert_eq!(approve_flag, kind == AgentKind::Pi);
+            assert!(workspace_trust::is_trusted_with_roots(
+                kind,
+                &clean_canon,
+                &roots
+            ));
+        }
     }
 
     #[tokio::test]

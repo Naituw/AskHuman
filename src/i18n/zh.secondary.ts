@@ -1084,7 +1084,7 @@ export default {
       inheritYolo: "继承父会话权限（YOLO）",
       agentDefault: "遵循 Agent 默认权限",
       inheritWorktreeTrust: "Git Worktree 自动继承信任",
-      inheritWorktreeTrustTip: "开启后，在已信任仓库的关联 git worktree 中启动终端 Agent 时，会自动为该 Agent 写入该 worktree 的官方信任配置（Pi 传 --approve），避免首次信任弹窗阻塞。普通未信任目录仍会先经你确认。",
+      inheritWorktreeTrustTip: "开启后，在已信任仓库的关联 git worktree 中启动终端 Agent 时，会自动为该 Agent 写入该 worktree 的官方信任配置（Pi 传 --approve），避免首次信任弹窗阻塞。另，以 YOLO 模式在不含 Agent 项目配置的干净目录启动时会独立自动信任；其余未信任目录仍会先经你确认。",
       autoCloseTitle: "已完成子会话自动关闭",
       autoCloseTip: "选择子会话完成后等待多久再自动关闭。仅适用于由 Agent 协作创建的子会话。",
       autoCloseOff: "关闭",
