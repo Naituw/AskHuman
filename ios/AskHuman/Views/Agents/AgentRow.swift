@@ -18,7 +18,8 @@ struct AgentRow: View {
     private var guides: AgentTreeGuides {
         AgentTreeGuides(
             depth: row.depth, ancestorGuides: row.ancestorGuides, isLastSibling: row.isLastSibling,
-            isAdopted: row.isAdopted, elbowY: topPadding + 18
+            isAdopted: row.isAdopted, hasVisibleChildren: row.hasVisibleChildren,
+            elbowY: topPadding + 18, stemStartY: topPadding + 35.5
         )
     }
     var indent: CGFloat { guides.indent }
@@ -188,6 +189,9 @@ struct AgentFoldDisclosureRow: View {
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.tertiary)
                     .frame(width: 12)
+                if !row.previewAgents.isEmpty {
+                    AgentBadgeStack(kinds: row.previewAgents)
+                }
                 Text(summary)
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(.secondary)
@@ -214,41 +218,64 @@ struct AgentFoldDisclosureRow: View {
 }
 
 private struct AgentTreeGuides: ViewModifier {
+    private static let maxVisualDepth = 3
+    /// Half the 36pt `AgentBadge` width so each parent's downward stem and its direct children's
+    /// vertical rail share the exact horizontal center of the parent avatar.
+    private static let stemOffset: CGFloat = 18
+    /// Indent per nesting level (`stemOffset` + 8pt horizontal elbow to the child badge or chevron).
+    private static let step: CGFloat = 26
+
     let depth: Int
     let ancestorGuides: [Bool]
     let isLastSibling: Bool
     var isAdopted = false
+    var hasVisibleChildren = false
     var elbowY: CGFloat?
-    var indent: CGFloat { CGFloat(min(depth, 3)) * 14 }
+    var stemStartY: CGFloat?
+
+    private var visualDepth: Int { min(depth, Self.maxVisualDepth) }
+    var indent: CGFloat { CGFloat(visualDepth) * Self.step }
+    private var drawsChildStem: Bool { hasVisibleChildren && depth < Self.maxVisualDepth }
 
     func body(content: Content) -> some View {
-        content.padding(.leading, indent).overlay(alignment: .leading) {
-            if depth > 0 {
+        let canvasWidth = drawsChildStem ? indent + Self.stemOffset + 1 : indent
+        content.padding(.leading, indent).background(alignment: .leading) {
+            if depth > 0 || drawsChildStem {
                 Canvas { context, size in
                     let rail = GraphicsContext.Shading.color(.secondary.opacity(0.45))
-                    for (index, show) in ancestorGuides.prefix(2).enumerated() where show {
-                        let x = CGFloat(index) * 14 + 7
-                        var path = Path()
-                        path.move(to: CGPoint(x: x, y: 0))
-                        path.addLine(to: CGPoint(x: x, y: size.height))
-                        context.stroke(path, with: rail, lineWidth: 1)
+                    if depth > 0 {
+                        for (index, show) in ancestorGuides.prefix(Self.maxVisualDepth - 1).enumerated() where show {
+                            let x = CGFloat(index) * Self.step + Self.stemOffset
+                            var path = Path()
+                            path.move(to: CGPoint(x: x, y: 0))
+                            path.addLine(to: CGPoint(x: x, y: size.height))
+                            context.stroke(path, with: rail, lineWidth: 1)
+                        }
+                        let x = CGFloat(visualDepth - 1) * Self.step + Self.stemOffset
+                        let y = elbowY ?? size.height / 2
+                        let continuesDown = !isLastSibling || (hasVisibleChildren && depth >= Self.maxVisualDepth)
+                        var edge = Path()
+                        if continuesDown {
+                            edge.move(to: CGPoint(x: x, y: 0))
+                            edge.addLine(to: CGPoint(x: x, y: size.height))
+                            edge.move(to: CGPoint(x: isAdopted ? x : x + 0.5, y: y))
+                            edge.addLine(to: CGPoint(x: indent, y: y))
+                        } else {
+                            edge.move(to: CGPoint(x: x, y: 0))
+                            edge.addLine(to: CGPoint(x: x, y: y))
+                            edge.addLine(to: CGPoint(x: indent, y: y))
+                        }
+                        context.stroke(edge, with: rail, style: StrokeStyle(lineWidth: 1, dash: isAdopted ? [3, 2] : []))
                     }
-                    let x = indent - 7
-                    let y = elbowY ?? size.height / 2
-                    var edge = Path()
-                    if isLastSibling {
-                        edge.move(to: CGPoint(x: x, y: 0))
-                        edge.addLine(to: CGPoint(x: x, y: y))
-                        edge.addLine(to: CGPoint(x: indent, y: y))
-                    } else {
-                        edge.move(to: CGPoint(x: x, y: 0))
-                        edge.addLine(to: CGPoint(x: x, y: size.height))
-                        edge.move(to: CGPoint(x: isAdopted ? x : x + 0.5, y: y))
-                        edge.addLine(to: CGPoint(x: indent, y: y))
+                    if drawsChildStem, let startY = stemStartY, startY < size.height {
+                        let stemX = indent + Self.stemOffset
+                        var stem = Path()
+                        stem.move(to: CGPoint(x: stemX, y: startY))
+                        stem.addLine(to: CGPoint(x: stemX, y: size.height))
+                        context.stroke(stem, with: rail, lineWidth: 1)
                     }
-                    context.stroke(edge, with: rail, style: StrokeStyle(lineWidth: 1, dash: isAdopted ? [3, 2] : []))
                 }
-                .frame(width: indent)
+                .frame(width: canvasWidth)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             }

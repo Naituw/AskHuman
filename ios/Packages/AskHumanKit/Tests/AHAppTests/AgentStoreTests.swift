@@ -33,13 +33,15 @@ final class AgentStoreTests: XCTestCase {
     }
 
     private func session(
-        _ id: String, _ state: String, mac: String = "local", cwd: String? = nil, parent: String? = nil,
-        supervisor: String? = nil, silent: Bool = false, spawned: Bool = false
+        _ id: String, _ state: String, kind: String = "codex", mac: String = "local", cwd: String? = nil,
+        parent: String? = nil, supervisor: String? = nil, silent: Bool = false, spawned: Bool = false,
+        lastActivityAt: Int64 = 2
     ) -> AgentItem {
         AgentItem(macId: mac, macName: mac, view: AgentView(
-            key: "codex:" + id, kind: "codex", kindLabel: "Codex", sessionId: id, title: id,
-            project: ProjectRef(key: "/work/app", name: "app"), state: state, startedAt: 1, lastActivityAt: 2,
-            cwd: cwd, parentSessionId: parent, spawnedByCollab: spawned, supervisorSessionId: supervisor, silent: silent
+            key: kind + ":" + id, kind: kind, kindLabel: kind, sessionId: id, title: id,
+            project: ProjectRef(key: "/work/app", name: "app"), state: state, startedAt: 1,
+            lastActivityAt: lastActivityAt, cwd: cwd, parentSessionId: parent, spawnedByCollab: spawned,
+            supervisorSessionId: supervisor, silent: silent
         ))
     }
 
@@ -197,6 +199,10 @@ final class AgentStoreTests: XCTestCase {
         let past = try XCTUnwrap(folds(in: collapsed[1]).first)
         XCTAssertEqual(active.idleCount, 5)
         XCTAssertEqual(past.idleCount, 3)
+        XCTAssertEqual(active.previewAgents, ["codex", "antigravity", "claude"])
+        XCTAssertEqual(past.previewAgents, ["codex", "antigravity", "codex"])
+        XCTAssertEqual(collapsed[0].rows.map(\.hasVisibleChildren), [true, false])
+        XCTAssertEqual(collapsed[1].rows.map(\.hasVisibleChildren), [true])
         XCTAssertFalse(active.isExpanded)
         XCTAssertFalse(past.isExpanded)
 
@@ -221,6 +227,88 @@ final class AgentStoreTests: XCTestCase {
         XCTAssertEqual(store.agentSections()[1], expanded[1])
         store.toggleAgentFold(past.parentId)
         XCTAssertEqual(store.agentSections(), collapsed)
+    }
+
+    func testHasVisibleChildrenTracksActiveFoldedNestedAndLeafRows() {
+        let activeRoot = session("active-root", "idle", lastActivityAt: 50)
+        let activeMid = session("active-mid", "idle", parent: "active-root", supervisor: "active-root", lastActivityAt: 40)
+        let workingLeaf = session("working-leaf", "working", parent: "active-mid", supervisor: "active-mid", lastActivityAt: 30)
+        let idleSub = session("idle-sub", "idle", parent: "active-mid", supervisor: "active-mid", lastActivityAt: 20)
+        let endedLeaf = session("ended-leaf", "ended", parent: "idle-sub", spawned: true, lastActivityAt: 10)
+        let foldedRoot = session("folded-root", "idle", lastActivityAt: 9)
+        let foldedChild = session("folded-child", "idle", parent: "folded-root", supervisor: "folded-root", lastActivityAt: 8)
+        let standalone = session("standalone", "idle", lastActivityAt: 7)
+
+        let items = [activeRoot, activeMid, workingLeaf, idleSub, endedLeaf, foldedRoot, foldedChild, standalone]
+        let collapsed = AgentSection.grouped(items)
+        XCTAssertEqual(collapsed.map(\.id), ["working", "idle"])
+        // Active parent (depth 0) + nested parent (depth 1) have visible entries; working leaf does not.
+        XCTAssertEqual(collapsed[0].rows.map(\.item.view.sessionId), ["active-root", "active-mid", "working-leaf"])
+        XCTAssertEqual(collapsed[0].rows.map(\.hasVisibleChildren), [true, true, false])
+        // Idle parent with only a collapsed fold row has visible children; standalone leaf does not.
+        XCTAssertEqual(collapsed[1].rows.map(\.item.view.sessionId), ["folded-root", "standalone"])
+        XCTAssertEqual(collapsed[1].rows.map(\.hasVisibleChildren), [true, false])
+
+        let expanded = AgentSection.grouped(items, expandedFolds: [activeMid.id, foldedRoot.id])
+        XCTAssertEqual(
+            expanded[0].rows.map(\.item.view.sessionId),
+            ["active-root", "active-mid", "working-leaf", "idle-sub", "ended-leaf"]
+        )
+        XCTAssertEqual(expanded[0].rows.map(\.hasVisibleChildren), [true, true, false, true, false])
+        XCTAssertEqual(expanded[1].rows.map(\.item.view.sessionId), ["folded-root", "folded-child", "standalone"])
+        XCTAssertEqual(expanded[1].rows.map(\.hasVisibleChildren), [true, false, false])
+    }
+
+    func testFoldPreviewAgentsPrioritizesDistinctKindsAndCapsAtThree() throws {
+        // Case 1: Mixed with >3 distinct kinds and duplicates — distinct first in child display order, capped at 3.
+        let lead = session("lead", "working", kind: "antigravity", lastActivityAt: 100)
+        let mixedItems = [
+            lead,
+            session("c1", "idle", kind: "codex", parent: "lead", supervisor: "lead", lastActivityAt: 90),
+            session("c2", "idle", kind: "codex", parent: "lead", supervisor: "lead", lastActivityAt: 80),
+            session("c3", "idle", kind: "claude", parent: "lead", supervisor: "lead", lastActivityAt: 70),
+            session("c4", "idle", kind: "cursor", parent: "lead", supervisor: "lead", lastActivityAt: 60),
+            session("c5", "idle", kind: "grok", parent: "lead", supervisor: "lead", lastActivityAt: 50),
+        ]
+        let mixedFold = try XCTUnwrap(folds(in: AgentSection.grouped(mixedItems)[0]).first)
+        XCTAssertEqual(mixedFold.previewAgents, ["codex", "claude", "cursor"])
+
+        // Case 2: Fewer than 3 distinct kinds with >=3 total — distinct first, then fill remaining slots up to 3.
+        let fillRoot = session("fill-root", "idle", kind: "antigravity", lastActivityAt: 100)
+        let fillItems = [
+            fillRoot,
+            session("f1", "idle", kind: "codex", parent: "fill-root", supervisor: "fill-root", lastActivityAt: 90),
+            session("f2", "idle", kind: "codex", parent: "fill-root", supervisor: "fill-root", lastActivityAt: 80),
+            session("f3", "idle", kind: "codex", parent: "fill-root", supervisor: "fill-root", lastActivityAt: 70),
+            session("f4", "idle", kind: "claude", parent: "fill-root", supervisor: "fill-root", lastActivityAt: 60),
+        ]
+        let fillFold = try XCTUnwrap(folds(in: AgentSection.grouped(fillItems)[0]).first)
+        XCTAssertEqual(fillFold.previewAgents, ["codex", "claude", "codex"])
+
+        // Case 3: Homogeneous 5 sessions — capped at 3 logos.
+        let sameRoot = session("same-root", "idle", kind: "antigravity", lastActivityAt: 100)
+        let sameItems = [sameRoot] + (1...5).map { i in
+            session("s\(i)", "idle", kind: "codex", parent: "same-root", supervisor: "same-root", lastActivityAt: Int64(100 - i))
+        }
+        let sameFold = try XCTUnwrap(folds(in: AgentSection.grouped(sameItems)[0]).first)
+        XCTAssertEqual(sameFold.previewAgents, ["codex", "codex", "codex"])
+
+        // Case 4: Fewer than 3 folded sessions (1 and 2, including nested subtree) — length matches totalCount.
+        let oneRoot = session("one-root", "idle", lastActivityAt: 100)
+        let oneFold = try XCTUnwrap(folds(in: AgentSection.grouped([
+            oneRoot,
+            session("o1", "idle", kind: "claude", parent: "one-root", supervisor: "one-root", lastActivityAt: 90),
+        ])[0]).first)
+        XCTAssertEqual(oneFold.previewAgents, ["claude"])
+
+        let twoRoot = session("two-root", "ended", kind: "antigravity", lastActivityAt: 100)
+        let twoFold = try XCTUnwrap(folds(in: AgentSection.grouped([
+            twoRoot,
+            session("t1", "ended", kind: "codex", parent: "two-root", spawned: true, lastActivityAt: 90),
+            session("t2", "ended", kind: "claude", parent: "t1", spawned: true, lastActivityAt: 80),
+        ])[0]).first)
+        XCTAssertEqual(twoFold.totalCount, 2)
+        XCTAssertEqual(twoFold.previewAgents, ["codex", "claude"])
     }
 
     func testFiltersNarrowTheAgents() async {

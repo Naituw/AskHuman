@@ -15,6 +15,7 @@ public struct AgentTreeRow: Identifiable, Equatable, Sendable {
     public let ancestorGuides: [Bool]
     public let isLastSibling: Bool
     public let isAdopted: Bool
+    public let hasVisibleChildren: Bool
     public let childDirectory: String?
 }
 
@@ -28,6 +29,7 @@ public struct AgentFoldRow: Identifiable, Equatable, Sendable {
     public let idleCount: Int
     public let endedCount: Int
     public let isExpanded: Bool
+    public let previewAgents: [String]
     public var totalCount: Int { idleCount + endedCount }
 }
 
@@ -116,13 +118,7 @@ public struct AgentSection: Identifiable, Equatable, Sendable {
             func append(_ item: AgentItem, parent: AgentItem?, guides: [Bool], last: Bool, revealAll: Bool = false) {
                 let cwd = item.view.cwd ?? item.view.project.key
                 let parentCwd = parent.map { $0.view.cwd ?? $0.view.project.key } ?? ""
-                entries.append(.session(AgentTreeRow(
-                    item: item, depth: parent == nil ? 0 : guides.count + 1, ancestorGuides: guides, isLastSibling: last,
-                    isAdopted: parent != nil && parent?.view.sessionId != item.view.parentSessionId,
-                    childDirectory: !cwd.isEmpty && !parentCwd.isEmpty && cwd != parentCwd ? cwd : nil
-                )))
-                guard let nested = children[item.id] else { return }
-                let next = parent == nil ? [] : guides + [!last]
+                let nested = children[item.id] ?? []
                 var visible: [AgentItem] = []
                 var folded: [AgentItem] = []
                 var idle = 0
@@ -136,6 +132,14 @@ public struct AgentSection: Identifiable, Equatable, Sendable {
                         visible.append(child)
                     }
                 }
+                entries.append(.session(AgentTreeRow(
+                    item: item, depth: parent == nil ? 0 : guides.count + 1, ancestorGuides: guides, isLastSibling: last,
+                    isAdopted: parent != nil && parent?.view.sessionId != item.view.parentSessionId,
+                    hasVisibleChildren: !visible.isEmpty || !folded.isEmpty,
+                    childDirectory: !cwd.isEmpty && !parentCwd.isEmpty && cwd != parentCwd ? cwd : nil
+                )))
+                guard !visible.isEmpty || !folded.isEmpty else { return }
+                let next = parent == nil ? [] : guides + [!last]
                 for (i, child) in visible.enumerated() {
                     append(child, parent: item, guides: next, last: i == visible.count - 1 && folded.isEmpty, revealAll: revealAll)
                 }
@@ -143,7 +147,8 @@ public struct AgentSection: Identifiable, Equatable, Sendable {
                 let expanded = expandedFolds.contains(item.id)
                 entries.append(.disclosure(AgentFoldRow(
                     parentId: item.id, sectionId: id, depth: next.count + 1, ancestorGuides: next,
-                    isLastSibling: !expanded, idleCount: idle, endedCount: ended, isExpanded: expanded
+                    isLastSibling: !expanded, idleCount: idle, endedCount: ended, isExpanded: expanded,
+                    previewAgents: Self.foldPreviewAgents(for: folded, children: children)
                 )))
                 if expanded {
                     for (i, child) in folded.enumerated() {
@@ -157,6 +162,41 @@ public struct AgentSection: Identifiable, Equatable, Sendable {
             }
             return AgentSection(id: id, entries: entries, count: count)
         }
+    }
+
+    /// Selects up to `limit` agent kinds from the folded subtrees in display order, prioritizing
+    /// distinct kinds first and filling any remaining slots from the rest.
+    private static func foldPreviewAgents(
+        for folded: [AgentItem], children: [String: [AgentItem]], limit: Int = 3
+    ) -> [String] {
+        var all: [String] = []
+        func collect(_ item: AgentItem) {
+            all.append(item.view.kind)
+            for child in children[item.id] ?? [] {
+                collect(child)
+            }
+        }
+        for item in folded {
+            collect(item)
+        }
+
+        var distinct: [String] = []
+        var remainder: [String] = []
+        var seen = Set<String>()
+        for kind in all {
+            let normalized = kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if seen.insert(normalized).inserted {
+                distinct.append(kind)
+                if distinct.count == limit { return distinct }
+            } else {
+                remainder.append(kind)
+            }
+        }
+        let needed = min(limit, all.count) - distinct.count
+        if needed > 0 {
+            distinct.append(contentsOf: remainder.prefix(needed))
+        }
+        return distinct
     }
 }
 

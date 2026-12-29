@@ -61,6 +61,39 @@ struct AgentBadge: View {
     }
 }
 
+/// Compact overlapping stack of mini Agent badges for folded tree disclosure rows.
+/// Carves each 1.5pt cutout ring via `destinationOut` inside a compositing group so the ring
+/// reveals the true surface behind it across light cards, dark cards, and translucent sidebar glass.
+struct AgentBadgeStack: View {
+    let kinds: [String]
+    var size: CGFloat = 18
+    var overlap: CGFloat = 4
+    var cutout: CGFloat = 1.5
+
+    var body: some View {
+        let step = size - overlap
+        let corner = size * 0.3
+        let totalWidth = kinds.isEmpty ? 0 : size + CGFloat(kinds.count - 1) * step
+        ZStack(alignment: .leading) {
+            ForEach(Array(kinds.enumerated().reversed()), id: \.offset) { index, kind in
+                let x = CGFloat(index) * step
+                if index < kinds.count - 1 {
+                    RoundedRectangle(cornerRadius: corner + cutout, style: .continuous)
+                        .fill(Color.black)
+                        .frame(width: size + cutout * 2, height: size + cutout * 2)
+                        .offset(x: x - cutout)
+                        .blendMode(.destinationOut)
+                }
+                AgentBadge(agent: AgentRef(kind: kind, label: ""), size: size)
+                    .offset(x: x)
+            }
+        }
+        .frame(width: totalWidth, height: size, alignment: .leading)
+        .compositingGroup()
+        .accessibilityHidden(true)
+    }
+}
+
 /// How an Agent kind looks: the logo in the asset catalog (`AgentLogos`, see `ios/Tools/agent-logos`)
 /// and the tile behind it.
 struct AgentStyle {

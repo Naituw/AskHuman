@@ -82,9 +82,12 @@ extension MockData {
             startedAgo: 10_800, activeAgo: 7_200, elapsed: 960, interject: interject, now: now
         )
 
-        func child(_ id: String, _ title: String, _ label: String, of parent: AgentView, ago: TimeInterval, working: Bool = false) -> AgentView {
+        func child(
+            _ id: String, _ title: String, _ label: String, of parent: AgentView, ago: TimeInterval,
+            kind: String = "codex", working: Bool = false
+        ) -> AgentView {
             var session = view(
-                "codex:" + id, title: title, project: humanInLoop, state: working ? "working" : "idle",
+                kind + ":" + id, title: title, project: humanInLoop, state: working ? "working" : "idle",
                 startedAgo: ago + 300, activeAgo: ago, elapsed: 240, steps: working ? 8 : 0,
                 tool: working ? "Edit: wire.rs" : nil, interject: interject, now: now
             )
@@ -98,16 +101,16 @@ extension MockData {
 
         return [
             lead,
-            child("track-api", "Update wire schema", "API", of: lead, ago: 5, working: true),
-            child("track-ios", "Review the iOS layout", "iOS", of: lead, ago: 90),
-            child("track-android", "Check Android navigation", "Android", of: lead, ago: 180),
-            child("track-desktop", "Verify desktop shortcuts", "Desktop", of: lead, ago: 270),
-            child("track-tests", "Run integration checks", "Tests", of: lead, ago: 360),
-            child("track-docs", "Draft release notes", "Docs", of: lead, ago: 450),
+            child("track-api", "Update wire schema", "API", of: lead, ago: 5, kind: "codex", working: true),
+            child("track-ios", "Review the iOS layout", "iOS", of: lead, ago: 90, kind: "codex"),
+            child("track-android", "Check Android navigation", "Android", of: lead, ago: 180, kind: "antigravity"),
+            child("track-desktop", "Verify desktop shortcuts", "Desktop", of: lead, ago: 270, kind: "claude"),
+            child("track-tests", "Run integration checks", "Tests", of: lead, ago: 360, kind: "cursor"),
+            child("track-docs", "Draft release notes", "Docs", of: lead, ago: 450, kind: "codex"),
             past,
-            child("past-fixes", "Summarize fixes", "Fixes", of: past, ago: 7_500),
-            child("past-metrics", "Compare build times", "Metrics", of: past, ago: 7_800),
-            child("past-notes", "Archive sprint notes", "Notes", of: past, ago: 8_100),
+            child("past-fixes", "Summarize fixes", "Fixes", of: past, ago: 7_500, kind: "codex"),
+            child("past-metrics", "Compare build times", "Metrics", of: past, ago: 7_800, kind: "antigravity"),
+            child("past-notes", "Archive sprint notes", "Notes", of: past, ago: 8_100, kind: "codex"),
         ].map { AgentItem(macId: home.id, macName: home.name, view: $0) }
     }
 
