@@ -2149,6 +2149,107 @@ fn run_wrapped(
     }
 }
 
+#[cfg(unix)]
+const TERMINAL_RESET_SEQUENCE: &[u8] = concat!(
+    "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1015l\x1b[?1016l",
+    "\x1b[?1004l\x1b[?2004l\x1b[?2031l",
+    "\x1b[>4m\x1b[<u\x1b[=0u",
+    "\x1b[?1049l\x1b[?25h\x1b[0m",
+)
+.as_bytes();
+
+/// Saved TTY state captured before running a wrapped Agent TUI so abnormal exit can restore cooked
+/// line discipline and reset terminal modes before handing the pane to an interactive login shell.
+#[cfg(unix)]
+struct SavedTerminal {
+    termios: Option<(libc::c_int, libc::termios)>,
+    stdin_flags: Option<libc::c_int>,
+    stdout_flags: Option<libc::c_int>,
+    stdout_is_tty: bool,
+}
+
+#[cfg(unix)]
+impl SavedTerminal {
+    fn capture() -> Self {
+        Self::capture_fds(libc::STDIN_FILENO, libc::STDOUT_FILENO)
+    }
+
+    fn capture_fds(stdin_fd: libc::c_int, stdout_fd: libc::c_int) -> Self {
+        // SAFETY: `isatty`, `tcgetattr`, and `fcntl(F_GETFL)` inspect file descriptors without
+        // taking ownership; invalid or non-TTY descriptors return 0 / -1 cleanly.
+        let stdin_is_tty = unsafe { libc::isatty(stdin_fd) } != 0;
+        let stdout_is_tty = unsafe { libc::isatty(stdout_fd) } != 0;
+        let termios = [
+            stdin_is_tty.then_some(stdin_fd),
+            stdout_is_tty.then_some(stdout_fd),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(|fd| {
+            let mut saved: libc::termios = unsafe { std::mem::zeroed() };
+            (unsafe { libc::tcgetattr(fd, &mut saved) } == 0).then_some((fd, saved))
+        });
+        let get_flags = |fd: libc::c_int, is_tty: bool| -> Option<libc::c_int> {
+            if !is_tty {
+                return None;
+            }
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+            (flags >= 0).then_some(flags)
+        };
+        Self {
+            termios,
+            stdin_flags: get_flags(stdin_fd, stdin_is_tty),
+            stdout_flags: get_flags(stdout_fd, stdout_is_tty),
+            stdout_is_tty,
+        }
+    }
+
+    fn restore(&self) {
+        self.restore_fds(libc::STDIN_FILENO, libc::STDOUT_FILENO);
+    }
+
+    fn restore_fds(&self, stdin_fd: libc::c_int, stdout_fd: libc::c_int) {
+        // SAFETY: restore saved descriptor status flags and termios on the same TTY descriptors
+        // captured earlier before emitting terminal reset sequences or printing diagnostics.
+        if let Some(flags) = self.stdin_flags {
+            unsafe {
+                libc::fcntl(stdin_fd, libc::F_SETFL, flags);
+            }
+        }
+        if let Some(flags) = self.stdout_flags {
+            unsafe {
+                libc::fcntl(stdout_fd, libc::F_SETFL, flags);
+            }
+        }
+        if let Some((fd, saved)) = self.termios {
+            unsafe {
+                libc::tcsetattr(fd, libc::TCSANOW, &saved);
+            }
+        }
+        if self.stdout_is_tty {
+            write_all_fd(stdout_fd, TERMINAL_RESET_SEQUENCE);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn write_all_fd(fd: libc::c_int, mut bytes: &[u8]) {
+    while !bytes.is_empty() {
+        // SAFETY: `bytes` is a valid slice for `bytes.len()` bytes; `write` does not retain the
+        // pointer or take ownership of `fd`.
+        let written = unsafe { libc::write(fd, bytes.as_ptr().cast(), bytes.len()) };
+        if written > 0 {
+            bytes = &bytes[written as usize..];
+        } else if written < 0
+            && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+        {
+            continue;
+        } else {
+            break;
+        }
+    }
+}
+
 fn run_claimed(
     record: &mut LaunchRecord,
     token: &str,
@@ -2184,13 +2285,18 @@ fn run_claimed(
         use std::os::unix::process::CommandExt;
         if record.keep_open_on_error {
             use super::launch_ctrl::ManagedExit;
+            let saved_terminal = SavedTerminal::capture();
             match run_wrapped(record, command) {
                 Ok(ManagedExit::ControlledShutdown) => return Ok(()),
                 Ok(ManagedExit::Natural(status)) if status.success() => return Ok(()),
                 Ok(ManagedExit::Natural(status)) => {
-                    eprintln!("AskHuman: Agent exited with {status}")
+                    saved_terminal.restore();
+                    eprintln!("AskHuman: Agent exited with {status}");
                 }
-                Err(error) => eprintln!("AskHuman: failed to start Agent: {error}"),
+                Err(error) => {
+                    saved_terminal.restore();
+                    eprintln!("AskHuman: failed to start Agent: {error}");
+                }
             }
             return Err(Command::new(login_shell()).arg("-i").exec())
                 .context("failed to open interactive shell");
@@ -6289,5 +6395,133 @@ mod custom_launch_tests {
             )),
             RexLaunchFocus::Background
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saved_terminal_restores_termios_flags_and_resets_tui_modes_on_pty() {
+        use std::io::Read;
+        use std::os::fd::{AsRawFd, FromRawFd};
+
+        let mut master_fd: libc::c_int = -1;
+        let mut slave_fd: libc::c_int = -1;
+        // SAFETY: `openpty` writes valid master/slave descriptors when it returns 0.
+        let rc = unsafe {
+            libc::openpty(
+                &mut master_fd,
+                &mut slave_fd,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(rc, 0, "openpty failed");
+        // SAFETY: both descriptors were created by `openpty` above and are owned by these Files.
+        let mut master = unsafe { std::fs::File::from_raw_fd(master_fd) };
+        let slave = unsafe { std::fs::File::from_raw_fd(slave_fd) };
+        let sfd = slave.as_raw_fd();
+
+        let saved = SavedTerminal::capture_fds(sfd, sfd);
+        let (_, initial) = saved.termios.expect("PTY termios captured");
+        let initial_flags = saved.stdout_flags.expect("PTY flags captured");
+        assert!(saved.stdout_is_tty);
+
+        // Simulate a crashed TUI leaving raw mode (-opost/-icanon/-echo) and O_NONBLOCK behind.
+        let mut raw = initial;
+        unsafe {
+            libc::cfmakeraw(&mut raw);
+            assert_eq!(libc::tcsetattr(sfd, libc::TCSANOW, &raw), 0);
+            assert_eq!(
+                libc::fcntl(sfd, libc::F_SETFL, initial_flags | libc::O_NONBLOCK),
+                0
+            );
+        }
+        let mut mutated: libc::termios = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { libc::tcgetattr(sfd, &mut mutated) }, 0);
+        assert_eq!(mutated.c_oflag & libc::OPOST, 0);
+        assert_eq!(mutated.c_lflag & libc::ICANON, 0);
+        assert_ne!(
+            unsafe { libc::fcntl(sfd, libc::F_GETFL) } & libc::O_NONBLOCK,
+            0
+        );
+
+        saved.restore_fds(sfd, sfd);
+
+        let mut restored: libc::termios = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { libc::tcgetattr(sfd, &mut restored) }, 0);
+        assert_eq!(restored.c_iflag, initial.c_iflag);
+        assert_eq!(restored.c_oflag, initial.c_oflag);
+        assert_eq!(restored.c_cflag, initial.c_cflag);
+        // BSD/macOS PTY drivers set kernel-internal `PENDIN` when transitioning back to canonical mode.
+        assert_eq!(
+            restored.c_lflag & !libc::PENDIN,
+            initial.c_lflag & !libc::PENDIN
+        );
+        assert_ne!(restored.c_oflag & libc::OPOST, 0);
+        assert_ne!(restored.c_lflag & libc::ICANON, 0);
+        assert_ne!(restored.c_lflag & libc::ECHO, 0);
+        assert_eq!(
+            unsafe { libc::fcntl(sfd, libc::F_GETFL) } & libc::O_NONBLOCK,
+            initial_flags & libc::O_NONBLOCK
+        );
+
+        let mut buf = vec![0u8; TERMINAL_RESET_SEQUENCE.len()];
+        master.read_exact(&mut buf).unwrap();
+        assert_eq!(buf, TERMINAL_RESET_SEQUENCE);
+        let text = std::str::from_utf8(&buf).unwrap();
+        for seq in [
+            "\x1b[?1000l",
+            "\x1b[?1002l",
+            "\x1b[?1003l",
+            "\x1b[?1005l",
+            "\x1b[?1006l",
+            "\x1b[?1015l",
+            "\x1b[?1016l",
+            "\x1b[?1004l",
+            "\x1b[?2004l",
+            "\x1b[?2031l",
+            "\x1b[>4m",
+            "\x1b[<u",
+            "\x1b[=0u",
+            "\x1b[?1049l",
+            "\x1b[?25h",
+            "\x1b[0m",
+        ] {
+            assert!(text.contains(seq), "missing reset sequence {seq:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saved_terminal_is_safe_noop_on_non_tty_descriptors() {
+        use std::io::Read;
+        use std::os::fd::{AsRawFd, FromRawFd};
+
+        let mut fds = [-1 as libc::c_int; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        // SAFETY: both descriptors were created by `pipe` above and are owned by these Files.
+        let mut reader = unsafe { std::fs::File::from_raw_fd(fds[0]) };
+        let writer = unsafe { std::fs::File::from_raw_fd(fds[1]) };
+        let rfd = reader.as_raw_fd();
+        let wfd = writer.as_raw_fd();
+
+        let flags = unsafe { libc::fcntl(rfd, libc::F_GETFL) };
+        assert!(flags >= 0);
+        assert_eq!(
+            unsafe { libc::fcntl(rfd, libc::F_SETFL, flags | libc::O_NONBLOCK) },
+            0
+        );
+
+        let saved = SavedTerminal::capture_fds(rfd, wfd);
+        assert!(saved.termios.is_none());
+        assert!(saved.stdin_flags.is_none());
+        assert!(saved.stdout_flags.is_none());
+        assert!(!saved.stdout_is_tty);
+
+        saved.restore_fds(rfd, wfd);
+
+        let mut byte = [0u8; 1];
+        let err = reader.read(&mut byte).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
     }
 }
