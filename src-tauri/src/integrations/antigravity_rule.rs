@@ -140,7 +140,7 @@ pub fn probe(ctx: &RuleContext) -> Result<RuleSnapshot> {
     platform::probe(ctx)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub fn install_unlocked(ctx: &RuleContext) -> Result<RuleSnapshot> {
     validate_context(ctx)?;
     platform::mutate(ctx, false)?;

@@ -812,11 +812,7 @@ fn format_failures(failures: &[ProfileFailure]) -> Result<()> {
 }
 
 fn primary_mode_for(target: AgentTarget) -> Result<Mode> {
-    if target == AgentTarget::Antigravity {
-        Ok(agent_mode::antigravity_status()?.0)
-    } else {
-        Ok(agent_mode::current(target))
-    }
+    agent_mode::current_strict(target)
 }
 
 fn find_entry_index(store: &Store, kind: AgentKind, id_or_path: &str) -> Option<usize> {
@@ -1503,5 +1499,90 @@ mod tests {
         )
         .unwrap();
         assert!(v["mcpServers"].get("askhuman_mcp").is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn corrupted_primary_mcp_config_aborts_lifecycle_and_stop_toggles_without_touching_extra_profiles(
+    ) {
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "ASKHUMAN_TEST_ANTIGRAVITY_CORRUPT_PRIMARY_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            let home = root.path().canonicalize().unwrap();
+            let state = home.join("state");
+            std::fs::create_dir(&state).unwrap();
+            std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "integrations::agent_profiles::tests::corrupted_primary_mcp_config_aborts_lifecycle_and_stop_toggles_without_touching_extra_profiles",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("HOME", &home)
+                .env(
+                    crate::development::routing::TARGET_ENV,
+                    crate::development::testkit::isolated_target_json(&state),
+                )
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "stdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let target = AgentTarget::Antigravity;
+        let kind = AgentKind::Antigravity;
+        agent_mode::set(target, Mode::Mcp).unwrap();
+
+        let extra_root = paths::integration_home().join("healthy-extra-gemini");
+        std::fs::create_dir_all(extra_root.join("config")).unwrap();
+        let added = add(
+            target,
+            &extra_root,
+            Some("Healthy Extra"),
+            ProfileSource::Manual,
+            true,
+        )
+        .unwrap();
+        assert_eq!(added.state, "synced");
+
+        let extra_plugin = extra_root.join("config/plugins/askhuman");
+        let extra_mcp = paths::antigravity_mcp_config_json_in_root(&extra_root);
+        let extra_mcp_before = std::fs::read_to_string(&extra_mcp).unwrap();
+        assert!(extra_plugin.is_dir());
+        assert!(extra_mcp_before.contains("askhuman_mcp"));
+
+        // Corrupt primary `~/.gemini/config/mcp_config.json`.
+        let primary_mcp = paths::antigravity_mcp_config_json();
+        std::fs::write(&primary_mcp, "{ bad json").unwrap();
+
+        // Toggling lifecycle or stop in either direction must fail strictly without collapsing
+        // primary mode to `Mode::None` or uninstalling healthy extra profiles.
+        assert!(agent_lifecycle::set_enabled(kind, false).is_err());
+        assert!(agent_lifecycle::set_enabled(kind, true).is_err());
+        assert!(agent_stop::set_enabled(kind, true).is_err());
+        assert!(agent_stop::set_enabled(kind, false).is_err());
+        assert!(agent_stop::reconcile_current_mode_unlocked(kind).is_err());
+
+        // Preferences and healthy extra profile must remain untouched.
+        assert_eq!(agent_lifecycle::preference(kind), Some(true));
+        assert!(!agent_stop::enabled(kind));
+        assert!(extra_plugin.join("rules/AGENTS.md").is_file());
+        assert!(extra_plugin.join("hooks.json").is_file());
+        assert_eq!(
+            std::fs::read_to_string(&extra_mcp).unwrap(),
+            extra_mcp_before
+        );
+        let after = statuses_for_agent(target, Mode::Mcp);
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].state, "synced");
+        assert_eq!(after[0].mode, "mcp");
     }
 }

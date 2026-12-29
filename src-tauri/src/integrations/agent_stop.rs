@@ -76,6 +76,8 @@ pub fn set_enabled(kind: AgentKind, value: bool) -> Result<()> {
         return Err(anyhow!("Stop confirmation is unsupported for this agent"));
     }
     let _lock = super::mutation_lock::IntegrationMutationLock::acquire()?;
+    let target = target_for_kind(kind);
+    let primary_mode = super::agent_mode::current_strict(target)?;
     let original = load_preferences();
     let mut preferences = original.clone();
     match kind {
@@ -88,13 +90,11 @@ pub fn set_enabled(kind: AgentKind, value: bool) -> Result<()> {
         AgentKind::Dsh => preferences.dsh = Some(value),
     }
     save_preferences(&preferences)?;
-    if let Err(error) = reconcile_current_mode_unlocked(kind) {
+    if let Err(error) = reconcile_unlocked(kind, primary_mode) {
         let _ = save_preferences(&original);
         return Err(error);
     }
     // P4: Primary succeeded; keep preference and sync enabled extra profiles independently.
-    let target = target_for_kind(kind);
-    let primary_mode = super::agent_mode::current(target);
     super::agent_profiles::reconcile_enabled_unlocked(
         target,
         primary_mode,
@@ -301,7 +301,8 @@ pub(crate) fn reconcile_unlocked(kind: AgentKind, mode: super::agent_mode::Mode)
 /// Reconcile after either preference or lifecycle tracking changes. Caller holds the integration
 /// mutation lock, and the current mode is resolved from the other on-disk integration artifacts.
 pub(crate) fn reconcile_current_mode_unlocked(kind: AgentKind) -> Result<()> {
-    reconcile_unlocked(kind, super::agent_mode::current(target_for_kind(kind)))
+    let mode = super::agent_mode::current_strict(target_for_kind(kind))?;
+    reconcile_unlocked(kind, mode)
 }
 
 pub fn migrate_outdated() -> Vec<AgentKind> {

@@ -814,7 +814,7 @@ pub fn antigravity_mcp_config_json() -> PathBuf {
 
 /// Global MCP configuration below an explicit Gemini root (`~/.gemini` or an extra `GEMINI_HOME`).
 pub fn antigravity_mcp_config_json_in_root(gemini_root: &Path) -> PathBuf {
-    gemini_root.join("config/mcp_config.json")
+    gemini_root.join("config").join("mcp_config.json")
 }
 
 /// Antigravity's per-user configuration directory below an explicit home directory. The App and

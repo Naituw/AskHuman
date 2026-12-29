@@ -34,7 +34,7 @@ use super::agent_rules::Variant;
 use crate::agents::antigravity_hook::HookEvent;
 use crate::agents::AgentKind;
 
-/// The plugin's name; Antigravity derives the MCP server's name from it (`<plugin>_<server>`).
+/// The plugin's name (`askhuman`, matching the global MCP server key `askhuman_mcp`).
 pub const PLUGIN_NAME: &str = "askhuman";
 
 const SCHEMA: u32 = 1;
@@ -186,7 +186,7 @@ pub struct Snapshot {
     pub lifecycle: bool,
     /// The Stop hook asks the human before a turn ends.
     pub stop: bool,
-    /// Legacy `plugins/askhuman/mcp_config.json` from an earlier release is still tracked/present.
+    /// Legacy `plugins/askhuman/mcp_config.json` from an earlier release is still present on disk.
     pub has_legacy_mcp_file: bool,
     /// Why the state is a conflict.
     pub reason: Option<String>,
@@ -1037,8 +1037,7 @@ fn snapshot_at(
                     _ => State::OwnedOutdated,
                 }
             };
-            let has_legacy_mcp_file =
-                owned.present.contains_key(MCP) || owned.ledger.files.contains_key(MCP);
+            let has_legacy_mcp_file = owned.present.contains_key(MCP);
             Snapshot {
                 state,
                 variant: Some(manifest.variant.into()),
@@ -1529,9 +1528,31 @@ mod tests {
 
         // Restore the ledger-owned bytes; upgrading cleanly retires `plugins/askhuman/mcp_config.json`.
         std::fs::write(fixture.path(MCP), &legacy_mcp).unwrap();
+
+        // Simulate a mid-flight update failure after `plugins/askhuman/mcp_config.json` has been
+        // deleted from disk while `ledger.pending` is in flight and `ledger.files` still records
+        // the old file: `snapshot_at` must report `has_legacy_mcp_file == false` (so global MCP is
+        // preserved) while keeping `State::OwnedOutdated` so the next retry finishes the update.
+        let desired = render(manifest(Variant::Mcp, true), EXE, &rules(Variant::Mcp)).unwrap();
+        let mut pending_ledger = fixture.ledger();
+        pending_ledger.pending = Some(Pending {
+            manifest: manifest(Variant::Mcp, true),
+            files: digests(&desired),
+        });
+        write_ledger(&fixture.layout.ledger, &pending_ledger).unwrap();
+        std::fs::remove_file(fixture.path(MCP)).unwrap();
+        let mid_flight = snapshot_at(&fixture.layout, Some(EXE), &rules).unwrap();
+        assert_eq!(mid_flight.state, State::OwnedOutdated);
+        assert!(
+            !mid_flight.has_legacy_mcp_file,
+            "removed legacy file must not trigger global MCP rollback"
+        );
+
+        // Retrying finishes the interrupted migration cleanly.
         fixture.install(manifest(Variant::Mcp, true)).unwrap();
         assert!(!fixture.path(MCP).exists());
         assert!(!fixture.ledger().files.contains_key(MCP));
+        assert!(fixture.ledger().pending.is_none());
         let upgraded = snapshot_at(&fixture.layout, Some(EXE), &rules).unwrap();
         assert_eq!(upgraded.state, State::OwnedCurrent);
         assert!(!upgraded.has_legacy_mcp_file);

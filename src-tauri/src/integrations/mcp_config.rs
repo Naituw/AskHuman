@@ -1692,6 +1692,32 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_prepared_apply_and_restore_reject_external_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mcp_config.json");
+        std::fs::write(&path, r#"{"mcpServers":{"other":{"command":"x"}}}"#).unwrap();
+
+        let plan = PreparedAntigravityConfig::prepare(path.clone(), true, EXE).unwrap();
+        std::fs::write(&path, r#"{"external":1}"#).unwrap();
+        let err = plan.apply().unwrap_err().to_string();
+        assert!(
+            err.contains("MCP config changed outside this operation"),
+            "{err}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"external":1}"#);
+
+        let plan = PreparedAntigravityConfig::prepare(path.clone(), true, EXE).unwrap();
+        plan.apply().unwrap();
+        std::fs::write(&path, r#"{"external":2}"#).unwrap();
+        let err = plan.restore().unwrap_err().to_string();
+        assert!(
+            err.contains("MCP config changed outside this operation"),
+            "{err}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"external":2}"#);
+    }
+
+    #[test]
     fn antigravity_windows_reparse_point_detection_matches_win32_flag() {
         assert!(!is_windows_reparse_point_attrs(0));
         assert!(!is_windows_reparse_point_attrs(0x80)); // FILE_ATTRIBUTE_NORMAL
@@ -1704,12 +1730,28 @@ mod tests {
     fn antigravity_windows_publication_and_restore_work_atomically() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("mcp_config.json");
+
+        // Fresh creation (`before: None`) and restore back to absence.
         let plan = PreparedAntigravityConfig::prepare(path.clone(), true, EXE).unwrap();
         plan.apply().unwrap();
         let v = to_value(&std::fs::read_to_string(&path).unwrap());
         assert!(antigravity_json_entry_matches(&v, EXE));
         plan.restore().unwrap();
         assert!(!path.exists());
+
+        // Overwrite an existing file (`before: Some(...)`) and restore exact original bytes.
+        let original =
+            "{\n  // keep comment\n  \"mcpServers\": { \"other\": { \"command\": \"x\" } }\n}\n";
+        std::fs::write(&path, original).unwrap();
+        let plan = PreparedAntigravityConfig::prepare(path.clone(), true, EXE).unwrap();
+        plan.apply().unwrap();
+        let updated = std::fs::read_to_string(&path).unwrap();
+        assert!(updated.contains("// keep comment"));
+        let v = to_value(&updated);
+        assert!(antigravity_json_entry_matches(&v, EXE));
+        assert_eq!(v["mcpServers"]["other"]["command"], "x");
+        plan.restore().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
     }
 
     fn to_value(text: &str) -> Value {
