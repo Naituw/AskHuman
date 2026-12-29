@@ -18,6 +18,26 @@ struct ProcEntry {
     ppid: u32,
     comm: String,
     command: String,
+    /// Exact OS argument vector when available (macOS `KERN_PROCARGS2`, Linux `/proc/<pid>/cmdline`,
+    /// Windows `CommandLineToArgvW` split). `None` when only a flattened command line is available.
+    argv: Option<Vec<String>>,
+}
+
+impl ProcEntry {
+    /// Return lowercased tokens plus whether they came from exact OS `argv` boundaries.
+    fn command_tokens_lower(&self) -> (Vec<String>, bool) {
+        if let Some(argv) = &self.argv {
+            (argv.iter().map(|s| s.to_ascii_lowercase()).collect(), true)
+        } else {
+            let lower = self.command.to_ascii_lowercase();
+            let tokens = if lower.contains('"') {
+                split_windows_command_line(&lower)
+            } else {
+                lower.split_whitespace().map(str::to_string).collect()
+            };
+            (tokens, false)
+        }
+    }
 }
 
 /// Native process facts used by lifecycle binding. Fields that the OS refuses to disclose stay
@@ -237,42 +257,247 @@ fn matches_agent(entry: &ProcEntry, kind: AgentKind) -> bool {
 /// 只认「codex 后的子命令位」而非「参数里任意出现 app-server」，以免把提示词里恰好含
 /// "app-server" 的 TUI（如 `codex exec "用 app-server 提问"`）误判。嵌入 / 旧模式 TUI 命令为纯
 /// `codex`（子命令是 `exec`/`resume`/无）→ 返回 false，pid 照常可用。
-/// Extract the subcommand for `target` from a process command line without scanning prompt text
-/// after `--` or arbitrary non-wrapper arguments.
+/// Unwrap supported launcher wrappers (`env`, `node`, `bun`, `deno`, `npx`, etc.) and return the
+/// invoked executable/script token alongside its remaining arguments, without scanning arguments
+/// of an unrelated script.
+fn invoked_executable<'a, 'b>(tokens: &'b [&'a str]) -> Option<(&'a str, &'b [&'a str])> {
+    let mut slice = tokens;
+    for _ in 0..3 {
+        let first = *slice.first()?;
+        let base = basename(first).to_ascii_lowercase();
+        if base == "env" {
+            let mut i = 1;
+            while i < slice.len() {
+                let tok = slice[i];
+                if tok == "--" {
+                    i += 1;
+                    break;
+                }
+                if tok.starts_with('-') {
+                    if !tok.contains('=')
+                        && matches!(
+                            tok.to_ascii_lowercase().as_str(),
+                            "-u" | "--unset" | "-c" | "--chdir" | "-s" | "--split-string"
+                        )
+                    {
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                    continue;
+                }
+                if tok.contains('=')
+                    && !tok.starts_with('/')
+                    && !tok.starts_with('\\')
+                    && !tok.starts_with('.')
+                {
+                    i += 1;
+                    continue;
+                }
+                break;
+            }
+            slice = slice.get(i..)?;
+            continue;
+        }
+        if matches!(
+            base.as_str(),
+            "node" | "nodejs" | "bun" | "deno" | "npx" | "tsx" | "ts-node" | "volta-shim"
+        ) {
+            let mut i = 1;
+            let mut skipped_runner_sub = false;
+            while i < slice.len() {
+                let tok = slice[i];
+                if tok == "--" {
+                    i += 1;
+                    break;
+                }
+                if !tok.starts_with('-') {
+                    if !skipped_runner_sub
+                        && matches!(base.as_str(), "bun" | "deno")
+                        && matches!(tok.to_ascii_lowercase().as_str(), "run" | "x")
+                    {
+                        skipped_runner_sub = true;
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                }
+                let opt = tok.to_ascii_lowercase();
+                let opt_name = opt.split_once('=').map_or(opt.as_str(), |(k, _)| k);
+                if matches!(base.as_str(), "node" | "nodejs" | "bun" | "deno")
+                    && matches!(opt_name, "-e" | "--eval" | "-p" | "--print")
+                {
+                    return None;
+                }
+                if base == "npx" && matches!(opt_name, "-c" | "--call") {
+                    return None;
+                }
+                if !opt.contains('=')
+                    && ((base == "npx" && matches!(opt_name, "-p" | "--package"))
+                        || matches!(
+                            opt_name,
+                            "-r" | "--require"
+                                | "--import"
+                                | "--loader"
+                                | "--experimental-loader"
+                                | "-c"
+                                | "--conditions"
+                                | "--env-file"
+                                | "--env-file-if-exists"
+                                | "--title"
+                                | "--redirect-warnings"
+                                | "--diagnostic-dir"
+                                | "--heap-prof-dir"
+                                | "--cpu-prof-dir"
+                        ))
+                {
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+            }
+            let script = *slice.get(i)?;
+            return Some((script, &slice[i + 1..]));
+        }
+        return Some((first, &slice[1..]));
+    }
+    None
+}
+
+/// Return the argument slice following `target` (either invoked directly or in the script position
+/// of a supported wrapper such as `node` or `env`), without scanning arguments of another script.
+fn executable_args<'a, 'b>(tokens: &'b [&'a str], target: &str) -> Option<&'b [&'a str]> {
+    let (exec, rest) = invoked_executable(tokens)?;
+    basename(exec).eq_ignore_ascii_case(target).then_some(rest)
+}
+
 fn executable_subcommand<'a>(
     tokens: &[&'a str],
     target: &str,
     parse: fn(&[&'a str]) -> Option<&'a str>,
 ) -> Option<&'a str> {
-    let first = *tokens.first()?;
-    if basename(first) == target {
-        return parse(&tokens[1..]);
-    }
-    if matches!(
-        basename(first).as_str(),
-        "node" | "nodejs" | "bun" | "deno" | "env" | "npx" | "tsx" | "ts-node" | "volta-shim"
-    ) {
-        let idx = tokens[1..]
-            .iter()
-            .take_while(|t| **t != "--")
-            .position(|tok| basename(tok) == target)?;
-        return parse(&tokens[idx + 2..]);
-    }
-    None
+    parse(executable_args(tokens, target)?)
 }
 
+/// Classification of a `codex app-server` ancestor process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CodexAppServerKind {
+    /// Multi-session or ambiguous `codex app-server` host (fail-closed): managed daemon,
+    /// socket/WebSocket listener, ChatGPT/Codex Desktop/IDE host, or bare `codex app-server`.
+    Shared,
+    /// Dedicated single-session `codex app-server --stdio` subprocess with no shared-host flags.
+    PrivateStdio,
+}
+
+/// Value-taking options accepted after `codex app-server` (from `codex app-server --help`).
+const CODEX_APP_SERVER_VALUE_OPTS: &[&str] = &[
+    "-c",
+    "--config",
+    "--enable",
+    "--disable",
+    "--startup-client-info",
+    "--cloud-skills-snapshot",
+    "--code-mode-host",
+    "--listen",
+    "--ws-auth",
+    "--ws-token-file",
+    "--ws-token-sha256",
+    "--ws-shared-secret-file",
+    "--ws-issuer",
+    "--ws-audience",
+    "--ws-max-clock-skew-seconds",
+];
+
+fn is_shared_app_server_opt(opt: &str) -> bool {
+    let name = opt.split_once('=').map_or(opt, |(k, _)| k);
+    matches!(
+        name,
+        "--managed-daemon" | "--analytics-default-enabled" | "--listen"
+    ) || name.starts_with("--ws-")
+}
+
+/// Classify a `codex app-server` process. Only an exact standalone `--stdio` argument (verified
+/// from exact OS `argv`) without shared-host flags or nested `app-server` subcommands (`daemon`,
+/// `proxy`, etc.) resolves as a dedicated single-session child; bare `codex app-server`,
+/// `--listen stdio://`, and flattened commands without exact `argv` remain `Shared` because Codex
+/// Desktop, ChatGPT, and IDE extensions multiplex sessions over stdio too.
+fn codex_app_server_kind(entry: &ProcEntry) -> Option<CodexAppServerKind> {
+    let (owned_tokens, exact_argv) = entry.command_tokens_lower();
+    let tokens: Vec<&str> = owned_tokens.iter().map(String::as_str).collect();
+    let codex_args = executable_args(&tokens, "codex")?;
+    let (pre_args, sub, post_args) = codex_subcommand_split(codex_args)?;
+    if sub != "app-server" {
+        return None;
+    }
+    // Without exact OS `argv` boundaries, a flattened command line could split a quoted config
+    // value containing `--stdio`; fail closed to `Shared`.
+    if !exact_argv {
+        return Some(CodexAppServerKind::Shared);
+    }
+
+    let mut i = 0;
+    while i < pre_args.len() {
+        let t = pre_args[i];
+        if is_shared_app_server_opt(t) {
+            return Some(CodexAppServerKind::Shared);
+        }
+        if !t.contains('=') && CODEX_VALUE_OPTS.contains(&t) {
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+
+    let mut has_stdio = false;
+    let mut j = 0;
+    while j < post_args.len() {
+        let t = post_args[j];
+        if t == "--" {
+            break;
+        }
+        if is_shared_app_server_opt(t) {
+            return Some(CodexAppServerKind::Shared);
+        }
+        if t == "--stdio" {
+            has_stdio = true;
+            j += 1;
+            continue;
+        }
+        if !t.starts_with('-') {
+            if matches!(
+                t,
+                "daemon" | "proxy" | "generate-ts" | "generate-json-schema" | "help"
+            ) {
+                return Some(CodexAppServerKind::Shared);
+            }
+            j += 1;
+            continue;
+        }
+        if !t.contains('=') && CODEX_APP_SERVER_VALUE_OPTS.contains(&t) {
+            j += 2;
+            continue;
+        }
+        j += 1;
+    }
+
+    Some(if has_stdio {
+        CodexAppServerKind::PrivateStdio
+    } else {
+        CodexAppServerKind::Shared
+    })
+}
+
+#[cfg(test)]
 fn is_shared_app_server(entry: &ProcEntry) -> bool {
-    let command = entry.command.to_ascii_lowercase();
-    let tokens: Vec<&str> = command.split_whitespace().collect();
-    executable_subcommand(&tokens, "codex", codex_subcommand) == Some("app-server")
+    codex_app_server_kind(entry) == Some(CodexAppServerKind::Shared)
 }
 
 /// Identifies a shared `agy acp` process (such as an external host's Antigravity provider) that can host
 /// multiple `session/new` conversations under a single PID. Returning `None` from `walk_agent_pid`
 /// avoids same-PID eviction across concurrent ACP sessions.
 fn is_shared_agy_acp(entry: &ProcEntry) -> bool {
-    let command = entry.command.to_ascii_lowercase();
-    let tokens: Vec<&str> = command.split_whitespace().collect();
+    let (owned_tokens, _) = entry.command_tokens_lower();
+    let tokens: Vec<&str> = owned_tokens.iter().map(String::as_str).collect();
     executable_subcommand(&tokens, "agy", agy_subcommand) == Some("acp")
 }
 
@@ -281,23 +506,33 @@ fn is_shared_agy_acp(entry: &ProcEntry) -> bool {
 /// run under one detached daemon PID, callers must skip it rather than binding any session PID
 /// or attributing it to a single `AgentKind`.
 fn is_shared_agent_host_daemon(entry: &ProcEntry) -> bool {
-    let comm = basename(&entry.comm).to_ascii_lowercase();
-    let argv0_base = entry
-        .command
-        .split_whitespace()
-        .next()
-        .map(basename)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let command = entry.command.to_ascii_lowercase();
-    matches!(
-        comm.as_str(),
-        "grok-agents" | "cursor-agents" | "molten-glass" | "agent-host-daemon"
-    ) || matches!(
-        argv0_base.as_str(),
-        "grok-agents" | "cursor-agents" | "molten-glass" | "agent-host-daemon"
-    ) || command.contains("/agent-host-daemon/")
-        || command.contains("\\agent-host-daemon\\")
+    let is_daemon_name = |name: &str| {
+        matches!(
+            name,
+            "grok-agents" | "cursor-agents" | "molten-glass" | "agent-host-daemon"
+        )
+    };
+    let has_daemon_dir = |path: &str| {
+        let lower = path.to_ascii_lowercase();
+        lower.contains("/agent-host-daemon/") || lower.contains("\\agent-host-daemon\\")
+    };
+    let comm_base = basename(&entry.comm).to_ascii_lowercase();
+    if is_daemon_name(&comm_base) || has_daemon_dir(&entry.comm) {
+        return true;
+    }
+    let (owned_tokens, _) = entry.command_tokens_lower();
+    let tokens: Vec<&str> = owned_tokens.iter().map(String::as_str).collect();
+    if let Some(argv0) = tokens.first() {
+        if is_daemon_name(&basename(argv0)) || has_daemon_dir(argv0) {
+            return true;
+        }
+    }
+    if let Some((script, _)) = invoked_executable(&tokens) {
+        if is_daemon_name(&basename(script)) || has_daemon_dir(script) {
+            return true;
+        }
+    }
+    false
 }
 
 const AGY_VALUE_OPTS: &[&str] = &[
@@ -356,6 +591,7 @@ const CODEX_VALUE_OPTS: &[&str] = &[
     "--add-dir",
     "--enable",
     "--disable",
+    "--env",
     "--remote",
     "--remote-auth-token-env",
     "--local-provider",
@@ -368,6 +604,12 @@ const CODEX_VALUE_OPTS: &[&str] = &[
 /// `codex -c features.code_mode_host=true app-server …` 的子命令仍是 `app-server`，而
 /// `codex exec … app-server …` 的子命令仍是 `exec`。
 fn codex_subcommand<'a>(args: &[&'a str]) -> Option<&'a str> {
+    codex_subcommand_split(args).map(|(_, sub, _)| sub)
+}
+
+fn codex_subcommand_split<'a, 'b>(
+    args: &'b [&'a str],
+) -> Option<(&'b [&'a str], &'a str, &'b [&'a str])> {
     let mut i = 0;
     while i < args.len() {
         let t = args[i];
@@ -375,7 +617,7 @@ fn codex_subcommand<'a>(args: &[&'a str]) -> Option<&'a str> {
             return None;
         }
         if !t.starts_with('-') {
-            return Some(t);
+            return Some((&args[..i], t, &args[i + 1..]));
         }
         if t.contains('=') {
             i += 1;
@@ -464,10 +706,16 @@ fn resolve_agent_pid_in_chain(kind: AgentKind, chain: &[ProcEntry]) -> PidResolu
             }
             continue;
         }
-        // Check shared multi-session daemons before `matches_agent` so wrapper commands such as
-        // `node /opt/homebrew/bin/codex app-server --listen unix://` classify as SharedHost too.
-        if kind == AgentKind::Codex && is_shared_app_server(entry) {
-            return PidResolution::SharedHost;
+        // Check Codex app-server before `matches_agent` so wrapper commands such as
+        // `node /opt/homebrew/bin/codex app-server ...` classify consistently too.
+        if kind == AgentKind::Codex {
+            match codex_app_server_kind(entry) {
+                Some(CodexAppServerKind::Shared) => return PidResolution::SharedHost,
+                Some(CodexAppServerKind::PrivateStdio) => {
+                    return PidResolution::Session(entry.pid);
+                }
+                None => {}
+            }
         }
         if kind == AgentKind::Antigravity && is_shared_agy_acp(entry) {
             return PidResolution::SharedHost;
@@ -514,21 +762,24 @@ fn walk_any_agent_in_chain(chain: &[ProcEntry]) -> Option<(AgentKind, u32)> {
         AgentKind::Cursor,
         AgentKind::Antigravity,
     ];
-    chain
-        .iter()
-        .filter(|e| !is_self(e) && !is_shared_agent_host_daemon(e))
-        .find_map(|e| {
-            let kind = KINDS.iter().copied().find(|&k| matches_agent(e, k))?;
-            // spec D25/D27：跳过 Codex 共享 app-server（返回 None 让 find_map 继续上溯；其上通常即
-            // PID 1，最终返回 None → 不按共享 pid 做 by-pid 刷新，规避跨 session 串味）。
-            if kind == AgentKind::Codex && is_shared_app_server(e) {
-                return None;
-            }
-            if kind == AgentKind::Antigravity && is_shared_agy_acp(e) {
-                return None;
-            }
-            Some((kind, e.pid))
-        })
+    for entry in chain.iter().filter(|e| !is_self(e)) {
+        // Stop at any shared multi-session host rather than crossing upward into an outer Agent.
+        if is_shared_agent_host_daemon(entry) {
+            return None;
+        }
+        match codex_app_server_kind(entry) {
+            Some(CodexAppServerKind::Shared) => return None,
+            Some(CodexAppServerKind::PrivateStdio) => return Some((AgentKind::Codex, entry.pid)),
+            None => {}
+        }
+        if is_shared_agy_acp(entry) {
+            return None;
+        }
+        if let Some(kind) = KINDS.iter().copied().find(|&k| matches_agent(entry, k)) {
+            return Some((kind, entry.pid));
+        }
+    }
+    None
 }
 
 /// 从当前进程向上 walk 定位最近的任意家族 Agent 祖先（kind + pid）。
@@ -548,7 +799,7 @@ fn has_any_agent_ancestor_in_chain(chain: &[ProcEntry]) -> bool {
     ];
     chain.iter().filter(|e| !is_self(e)).any(|e| {
         is_shared_agent_host_daemon(e)
-            || is_shared_app_server(e)
+            || codex_app_server_kind(e).is_some()
             || is_shared_agy_acp(e)
             || KINDS.iter().any(|&k| matches_agent(e, k))
     })
@@ -571,8 +822,14 @@ fn collab_ancestry_in(chain: &[ProcEntry]) -> Option<CollabAncestry> {
         if is_shared_agent_host_daemon(entry) {
             return Some(CollabAncestry::Shared(None));
         }
-        if is_shared_app_server(entry) {
-            return Some(CollabAncestry::Shared(Some(AgentKind::Codex)));
+        match codex_app_server_kind(entry) {
+            Some(CodexAppServerKind::Shared) => {
+                return Some(CollabAncestry::Shared(Some(AgentKind::Codex)));
+            }
+            Some(CodexAppServerKind::PrivateStdio) => {
+                return Some(CollabAncestry::Session(AgentKind::Codex, entry.pid));
+            }
+            None => {}
         }
         if is_shared_agy_acp(entry) {
             return Some(CollabAncestry::Shared(Some(AgentKind::Antigravity)));
@@ -647,6 +904,9 @@ fn nearest_in_chain(
         .iter()
         .filter(|entry| !is_self(entry) && !is_shared_agent_host_daemon(entry))
         .find_map(|entry| {
+            if codex_app_server_kind(entry).is_some() {
+                return Some((entry, AgentKind::Codex));
+            }
             AGENT_KINDS
                 .iter()
                 .copied()
@@ -663,10 +923,14 @@ fn nearest_in_chain(
     })
 }
 
-/// Subcommand slot of a Codex argument vector whose element 0 is the executable.
+/// Subcommand slot of a Codex argument vector whose element 0 is the executable (or a wrapper).
 fn codex_subcommand_from_argv(argv: &[String]) -> Option<String> {
-    let rest: Vec<&str> = argv.iter().skip(1).map(String::as_str).collect();
-    codex_subcommand(&rest).map(str::to_string)
+    let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+    if let Some(args) = executable_args(&refs, "codex") {
+        return codex_subcommand(args).map(str::to_string);
+    }
+    let rest = refs.get(1..)?;
+    codex_subcommand(rest).map(str::to_string)
 }
 
 /// Inspect only the CLI process identified by the daemon's caller check. Shared hosts
@@ -758,16 +1022,18 @@ fn yolo_from_argv(kind: AgentKind, argv: &[String]) -> bool {
 #[cfg(windows)]
 fn exact_argv(entry: &ProcEntry) -> Option<Vec<String>> {
     // The Windows command line keeps the original quoting, so it can be split faithfully.
-    Some(split_windows_command_line(&entry.command))
+    entry
+        .argv
+        .clone()
+        .or_else(|| Some(split_windows_command_line(&entry.command)))
 }
 
 #[cfg(not(windows))]
 fn exact_argv(entry: &ProcEntry) -> Option<Vec<String>> {
-    process_argv(entry.pid)
+    entry.argv.clone().or_else(|| process_argv(entry.pid))
 }
 
 /// Split a Windows command line following the `CommandLineToArgvW` quoting rules.
-#[cfg_attr(not(windows), allow(dead_code))]
 fn split_windows_command_line(line: &str) -> Vec<String> {
     let chars: Vec<char> = line.chars().collect();
     let mut args = Vec::new();
@@ -1066,55 +1332,201 @@ pub fn inspect_process(pid: u32) -> Option<ProcessIdentity> {
 /// 展示按钮。tmux 在外层终端之前命中（pane 与外层 Tab 不是同一个，单纯聚焦外层 Tab 不准），故视为
 /// 暂不支持。
 pub fn terminal_kind(pid: u32) -> Option<&'static str> {
-    process_chain(pid).iter().find_map(terminal_of_entry)
+    terminal_kind_in_chain(&process_chain(pid))
 }
 
-/// 单个进程节点是否属于某已知终端（按 comm + 完整命令行的小写子串匹配）。
+fn terminal_kind_in_chain(chain: &[ProcEntry]) -> Option<&'static str> {
+    chain.iter().find_map(terminal_of_entry)
+}
+
+/// Identify whether a single process node belongs to a known terminal using executable path
+/// components and basename boundaries rather than matching arbitrary command arguments.
 fn terminal_of_entry(e: &ProcEntry) -> Option<&'static str> {
-    let s = format!("{} {}", e.comm, e.command).to_ascii_lowercase();
-    // 优先匹配具体 `.app/` 路径，再退宽松名；各分支互斥，命中即返回。
-    if s.contains("terminal.app/") {
+    if is_rex_server_command(e) {
+        return Some("rex");
+    }
+    if let Some(kind) = terminal_of_path(&e.comm) {
+        return Some(kind);
+    }
+    // When `comm` already holds an executable path (macOS `proc_pidpath` or Windows full image
+    // path), do not scan `command` arguments. Otherwise prefer exact OS `argv[0]` when available,
+    // falling back to `command`'s executable prefix only when exact `argv` is absent.
+    if !e.comm.contains(['/', '\\']) {
+        if let Some(argv0) = e.argv.as_ref().and_then(|v| v.first()) {
+            return terminal_of_path(argv0);
+        }
+        if let Some(exec) = command_executable(&e.command, &e.comm) {
+            return terminal_of_path(&exec);
+        }
+    }
+    None
+}
+
+fn terminal_of_path(raw: &str) -> Option<&'static str> {
+    let lower = raw.trim().trim_matches('"').to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    let components: Vec<&str> = lower
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty())
+        .collect();
+    let has_component = |target: &str| components.contains(&target);
+    let base_raw = components.last().copied().unwrap_or(lower.as_str());
+    let base = base_raw.strip_suffix(".exe").unwrap_or(base_raw);
+
+    if has_component("terminal.app") {
         return Some("apple-terminal");
     }
-    if s.contains("iterm.app/") || s.contains("iterm2") {
+    if has_component("iterm.app")
+        || has_component("iterm2.app")
+        || has_component("iterm2")
+        || base == "iterm2"
+        || base.starts_with("itermserver")
+    {
         return Some("iterm2");
     }
-    if s.contains("rex server.app/")
-        || s.contains("com.superlogical.rex/")
-        || s.contains("rex.app/")
-        || is_rex_server_command(&e.command)
+    if has_component("rex server.app")
+        || has_component("com.superlogical.rex")
+        || has_component("rex.app")
     {
         return Some("rex");
     }
-    if s.contains("windowsterminal.exe") || s.contains("windows terminal") {
+    if base == "windowsterminal" || base == "windows terminal" {
         return Some("windows-terminal");
     }
-    if s.contains("ghostty") {
+    if has_component("ghostty.app") || base == "ghostty" {
         return Some("ghostty");
     }
-    if s.contains("wezterm") {
+    if has_component("wezterm.app") || base == "wezterm" || base.starts_with("wezterm-") {
         return Some("wezterm");
     }
-    if s.contains("alacritty") {
+    if has_component("alacritty.app") || base == "alacritty" {
         return Some("alacritty");
     }
-    if s.contains("kitty") {
+    if has_component("kitty.app") || base == "kitty" {
         return Some("kitty");
     }
-    if s.contains("tmux") {
+    if base == "tmux" || base.starts_with("tmux:") {
         return Some("tmux");
     }
-    if s.contains("cursor.app/") || s.contains("cursor helper") {
+    if has_component("cursor.app")
+        || has_bundle_with_prefix(&components, "cursor helper")
+        || has_word_prefix(base, "cursor helper")
+    {
         return Some("cursor");
     }
-    if s.contains("visual studio code") || s.contains("code.app/") || s.contains("code helper") {
+    if has_component("code.app")
+        || has_component("code - insiders.app")
+        || has_component("code - oss.app")
+        || has_bundle_with_prefix(&components, "visual studio code")
+        || has_bundle_with_prefix(&components, "code helper")
+        || has_bundle_with_prefix(&components, "code - insiders helper")
+        || has_component("visual studio code")
+        || has_component("microsoft vs code")
+        || has_component("microsoft vs code insiders")
+        || has_word_prefix(base, "visual studio code")
+        || has_word_prefix(base, "code helper")
+        || has_word_prefix(base, "code - insiders helper")
+        || matches!(base_raw, "code.exe" | "code - insiders.exe")
+    {
         return Some("vscode");
     }
     None
 }
 
-fn is_rex_server_command(command: &str) -> bool {
-    let mut parts = command.split_whitespace();
+fn has_word_prefix(value: &str, prefix: &str) -> bool {
+    value
+        .strip_prefix(prefix)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+}
+
+fn has_bundle_with_prefix(components: &[&str], prefix: &str) -> bool {
+    components.iter().any(|component| {
+        component
+            .strip_suffix(".app")
+            .is_some_and(|stem| has_word_prefix(stem, prefix))
+    })
+}
+
+fn command_executable(command: &str, comm: &str) -> Option<String> {
+    let trimmed = command.trim_start();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with('"') {
+        return split_windows_command_line(trimmed).into_iter().next();
+    }
+    let first = trimmed.split_whitespace().next()?;
+    // If `comm` already matches the first whitespace-delimited token (e.g. Linux `comm="codex"`,
+    // `command="/usr/bin/codex exec ./dist/Code.app/..."`), `first` is the complete executable
+    // path and later tokens are arguments that must not be scanned.
+    let comm_trimmed = comm.trim();
+    if !comm_trimmed.is_empty() && basename(first).eq_ignore_ascii_case(comm_trimmed) {
+        return Some(first.to_string());
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+    {
+        let head = split_before_arg(trimmed);
+        let lower = head.to_ascii_lowercase();
+        if let Some(pos) = lower.find(".exe") {
+            let end = pos + 4;
+            if head.as_bytes().get(end).is_none_or(u8::is_ascii_whitespace) {
+                return Some(head[..end].to_string());
+            }
+        }
+    }
+    if trimmed.starts_with('/') {
+        let head = split_before_arg(trimmed);
+        if head.to_ascii_lowercase().contains(".app/") {
+            return Some(head.to_string());
+        }
+    }
+    Some(first.to_string())
+}
+
+/// Trim flattened command text before the first CLI flag (` -x` / ` --...`) or subsequent path
+/// argument (` /`, ` \`, ` ./`, ` ../`), without cutting inside spaced names such as
+/// `Visual Studio Code - Insiders.app`.
+fn split_before_arg(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    for i in 0..bytes.len() {
+        if !bytes[i].is_ascii_whitespace() {
+            continue;
+        }
+        let rest = &s[i + 1..];
+        if rest.starts_with('/')
+            || rest.starts_with('\\')
+            || rest.starts_with("./")
+            || rest.starts_with("../")
+            || rest.starts_with(".\\")
+            || rest.starts_with("..\\")
+        {
+            return &s[..i];
+        }
+        if bytes.get(i + 1) == Some(&b'-')
+            && bytes.get(i + 2).is_some_and(|b| !b.is_ascii_whitespace())
+        {
+            return &s[..i];
+        }
+    }
+    s
+}
+
+fn is_rex_server_command(entry: &ProcEntry) -> bool {
+    if let Some(argv) = &entry.argv {
+        return argv
+            .first()
+            .is_some_and(|argv0| basename(argv0).eq_ignore_ascii_case("rex"))
+            && argv
+                .get(1)
+                .is_some_and(|sub| sub.eq_ignore_ascii_case("server"));
+    }
+    let mut parts = entry.command.split_whitespace();
     let Some(argv0) = parts.next() else {
         return false;
     };
@@ -1184,12 +1596,17 @@ fn process_chain(start_pid: u32) -> Vec<ProcEntry> {
         let Some((ppid, comm)) = ps_ppid_comm(pid) else {
             break;
         };
+        #[cfg(target_os = "linux")]
+        let argv = process_argv(pid);
+        #[cfg(not(target_os = "linux"))]
+        let argv = None;
         let command = ps_command(pid).unwrap_or_default();
         chain.push(ProcEntry {
             pid,
             ppid,
             comm,
             command,
+            argv,
         });
         if ppid == 0 {
             break;
@@ -1216,12 +1633,22 @@ fn process_chain_bounded(start_pid: u32, max_hops: usize) -> Vec<ProcEntry> {
         let Some((ppid, command)) = ps_ppid_command(pid) else {
             break;
         };
-        let argv0 = command.split_whitespace().next().unwrap_or_default();
+        #[cfg(target_os = "linux")]
+        let argv = process_argv(pid);
+        #[cfg(not(target_os = "linux"))]
+        let argv = None;
+        let argv0 = argv
+            .as_ref()
+            .and_then(|v| v.first())
+            .map(String::as_str)
+            .or_else(|| command.split_whitespace().next())
+            .unwrap_or_default();
         chain.push(ProcEntry {
             pid,
             ppid,
             comm: basename(argv0),
             command,
+            argv,
         });
         if ppid == 0 {
             break;
@@ -1266,6 +1693,7 @@ fn process_chain_macos(start_pid: u32, max_hops: usize, basename_comm: bool) -> 
             ppid,
             comm,
             command,
+            argv: args,
         });
         if ppid == 0 {
             break;
@@ -1504,14 +1932,18 @@ fn process_chain_windows(start_pid: u32, max_hops: usize) -> Vec<ProcEntry> {
             .as_ref()
             .and_then(|process| process.executable.clone())
             .unwrap_or_else(|| name.clone());
-        let command = native
-            .and_then(|process| process.command_line)
-            .unwrap_or(name);
+        let command_line = native.and_then(|process| process.command_line);
+        let argv = command_line
+            .as_deref()
+            .map(split_windows_command_line)
+            .filter(|v| !v.is_empty());
+        let command = command_line.unwrap_or(name);
         chain.push(ProcEntry {
             pid,
             ppid,
             comm,
             command,
+            argv,
         });
         pid = ppid;
     }
@@ -1806,6 +2238,7 @@ mod tests {
             ppid: 0,
             comm: "/Users/u/.local/bin/agent".to_string(),
             command: "agent --use-system-ca /x/index.js --yolo".to_string(),
+            argv: None,
         };
         assert!(matches_agent(&e, AgentKind::Cursor));
         assert!(!matches_agent(&e, AgentKind::Claude));
@@ -1819,6 +2252,7 @@ mod tests {
             comm: r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal\WindowsTerminal.exe"
                 .to_string(),
             command: "Windows Terminal".to_string(),
+            argv: None,
         };
         assert_eq!(terminal_of_entry(&entry), Some("windows-terminal"));
     }
@@ -1830,6 +2264,7 @@ mod tests {
             ppid: 0,
             comm: "AskHuman".to_string(),
             command: "AskHuman __agent-hook cursor turn-start".to_string(),
+            argv: None,
         };
         assert!(is_self(&e));
         // 完整安装路径作为 comm（detect.rs 的 `ps -o comm=` 取完整路径）同样应识别为自身。
@@ -1838,6 +2273,7 @@ mod tests {
             ppid: 0,
             comm: "/Users/u/.local/bin/AskHuman".to_string(),
             command: "/Users/u/.local/bin/AskHuman mcp".to_string(),
+            argv: None,
         };
         assert!(is_self(&e2));
     }
@@ -1850,6 +2286,7 @@ mod tests {
             ppid: 1,
             comm: "codex".to_string(),
             command: "/opt/homebrew/lib/.../bin/codex app-server --listen unix://".to_string(),
+            argv: None,
         };
         assert!(is_shared_app_server(&unix));
         let stdio = ProcEntry {
@@ -1857,6 +2294,7 @@ mod tests {
             ppid: 39755,
             comm: "codex".to_string(),
             command: "/Applications/Codex.app/.../codex app-server --listen stdio://".to_string(),
+            argv: None,
         };
         assert!(is_shared_app_server(&stdio));
         // node 包装器：`node <path>/codex app-server …`——codex 后子命令 app-server 也算。
@@ -1865,6 +2303,7 @@ mod tests {
             ppid: 1,
             comm: "node".to_string(),
             command: "node /opt/homebrew/bin/codex app-server --listen unix://".to_string(),
+            argv: None,
         };
         assert!(is_shared_app_server(&wrapper));
         // ChatGPT / Codex Desktop：`codex -c features.…=true app-server …`——全局 -c 插在子命令前。
@@ -1873,6 +2312,7 @@ mod tests {
             ppid: 98175,
             comm: "codex".to_string(),
             command: "/Applications/ChatGPT.app/Contents/Resources/codex -c features.code_mode_host=true app-server --analytics-default-enabled".to_string(),
+            argv: None,
         };
         assert!(is_shared_app_server(&desktop));
         // `--config=value` 合并写法、以及布尔 flag 夹在中间。
@@ -1883,6 +2323,7 @@ mod tests {
             command:
                 "codex --config=features.code_mode_host=true --analytics-default-enabled app-server"
                     .to_string(),
+            argv: None,
         };
         assert!(is_shared_app_server(&config_eq));
     }
@@ -1911,6 +2352,7 @@ mod tests {
                 ppid: 2,
                 comm: "codex".to_string(),
                 command: cmd.to_string(),
+                argv: None,
             };
             assert!(!is_shared_app_server(&e), "should not flag: {cmd}");
         }
@@ -1942,6 +2384,7 @@ mod tests {
             ppid: 2,
             comm: "node".to_string(),
             command: "node my-app-server app-server".to_string(),
+            argv: None,
         };
         assert!(!is_shared_app_server(&e));
     }
@@ -1953,6 +2396,7 @@ mod tests {
             ppid: 1,
             comm: "agy".to_string(),
             command: "/Users/u/.local/bin/agy acp --gemini-dir /Users/u/host-data/providers/antigravity/abc --app-data-dir antigravity-acp".to_string(),
+            argv: None,
         };
         assert!(is_shared_agy_acp(&acp));
 
@@ -1961,6 +2405,7 @@ mod tests {
             ppid: 1,
             comm: "agy".to_string(),
             command: "agy --gemini-dir /tmp/g acp".to_string(),
+            argv: None,
         };
         assert!(is_shared_agy_acp(&with_opts));
 
@@ -1977,6 +2422,7 @@ mod tests {
                 ppid: 1,
                 comm: "agy".to_string(),
                 command: cmd.to_string(),
+                argv: None,
             };
             assert!(!is_shared_agy_acp(&e), "should not flag: {cmd}");
         }
@@ -1989,6 +2435,7 @@ mod tests {
             ppid,
             comm: basename(argv0),
             command: command.to_string(),
+            argv: None,
         }
     }
 
@@ -2103,6 +2550,7 @@ mod tests {
             &["--add-dir", "/tmp", "exec", "task"][..],
             &["--enable", "hooks", "exec", "task"][..],
             &["--disable", "hooks", "exec", "task"][..],
+            &["--cloud", "--env", "staging", "exec", "task"][..],
             &["-c", "a=b", "-m", "gpt", "-p", "work", "exec", "task"][..],
         ] {
             assert_eq!(codex_subcommand(args), Some("exec"), "{args:?}");
@@ -2340,6 +2788,7 @@ mod tests {
             ppid: 0,
             comm: "/opt/homebrew/lib/node_modules/@openai/codex/.../bin/codex".to_string(),
             command: "/opt/homebrew/lib/.../bin/codex exec 用 askhuman 工具向我提问".to_string(),
+            argv: None,
         };
         assert!(!is_self(&e));
         assert!(matches_agent(&e, AgentKind::Codex));
@@ -2386,6 +2835,7 @@ mod tests {
             ppid: 1,
             comm: "/Users/me/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex".into(),
             command: "/Users/me/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex server run".into(),
+            argv: None,
         };
         assert_eq!(terminal_of_entry(&rex_bundle), Some("rex"));
 
@@ -2394,6 +2844,7 @@ mod tests {
             ppid: 1,
             comm: "rex".into(),
             command: "/opt/homebrew/bin/rex server run".into(),
+            argv: None,
         };
         assert_eq!(terminal_of_entry(&standalone), Some("rex"));
 
@@ -2402,8 +2853,711 @@ mod tests {
             ppid: 1,
             comm: "firefox".into(),
             command: "/Applications/Firefox.app/Contents/MacOS/firefox --regex foo".into(),
+            argv: None,
         };
         assert_eq!(terminal_of_entry(&unrelated), None);
+    }
+
+    #[test]
+    fn terminal_kind_in_chain_does_not_misclassify_xcode_python_as_vscode() {
+        let xcode_python = ProcEntry {
+            pid: 8293,
+            ppid: 84138,
+            comm: "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python".into(),
+            command: "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python /Users/me/scripts/codex_worker.py start".into(),
+            argv: None,
+        };
+        assert_eq!(terminal_of_entry(&xcode_python), None);
+
+        let bare_comm_xcode_python = ProcEntry {
+            pid: 8294,
+            ppid: 84138,
+            comm: "Python".into(),
+            command: xcode_python.command.clone(),
+            argv: None,
+        };
+        assert_eq!(terminal_of_entry(&bare_comm_xcode_python), None);
+
+        let chain = vec![
+            ProcEntry {
+                pid: 8301,
+                ppid: 8293,
+                comm: "/Users/me/.local/bin/codex".into(),
+                command: "/Users/me/.local/bin/codex app-server --stdio".into(),
+                argv: argv(&["/Users/me/.local/bin/codex", "app-server", "--stdio"]),
+            },
+            xcode_python,
+            ProcEntry {
+                pid: 84138,
+                ppid: 16871,
+                comm: "/Users/me/.local/bin/agy".into(),
+                command: "/Users/me/.local/bin/agy --dangerously-skip-permissions".into(),
+                argv: None,
+            },
+            ProcEntry {
+                pid: 16871,
+                ppid: 1,
+                comm: "/Users/me/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex".into(),
+                command: "/Users/me/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex server run".into(),
+                argv: None,
+            },
+        ];
+        assert_eq!(terminal_kind_in_chain(&chain), Some("rex"));
+    }
+
+    #[test]
+    fn terminal_of_entry_matches_known_terminals_only_on_boundaries() {
+        for (comm, command, expected) in [
+            (
+                "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal",
+                "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal",
+                Some("apple-terminal"),
+            ),
+            (
+                "/Applications/iTerm.app/Contents/MacOS/iTerm2",
+                "/Applications/iTerm.app/Contents/MacOS/iTerm2",
+                Some("iterm2"),
+            ),
+            (
+                "/Users/me/Library/Application Support/iTerm2/iTermServer-3.5.0",
+                "/Users/me/Library/Application Support/iTerm2/iTermServer-3.5.0",
+                Some("iterm2"),
+            ),
+            (
+                "/Applications/Ghostty.app/Contents/MacOS/ghostty",
+                "/Applications/Ghostty.app/Contents/MacOS/ghostty",
+                Some("ghostty"),
+            ),
+            (
+                "/Applications/WezTerm.app/Contents/MacOS/wezterm-gui",
+                "/Applications/WezTerm.app/Contents/MacOS/wezterm-gui",
+                Some("wezterm"),
+            ),
+            (
+                "wezterm-mux-ser",
+                "/usr/bin/wezterm-mux-server --daemonize",
+                Some("wezterm"),
+            ),
+            (
+                "/Applications/Alacritty.app/Contents/MacOS/alacritty",
+                "/Applications/Alacritty.app/Contents/MacOS/alacritty",
+                Some("alacritty"),
+            ),
+            (
+                "/Applications/kitty.app/Contents/MacOS/kitty",
+                "/Applications/kitty.app/Contents/MacOS/kitty",
+                Some("kitty"),
+            ),
+            ("tmux: server", "tmux: server", Some("tmux")),
+            (
+                "/Applications/Cursor.app/Contents/MacOS/Cursor",
+                "/Applications/Cursor.app/Contents/MacOS/Cursor",
+                Some("cursor"),
+            ),
+            (
+                "Cursor Helper (Pl",
+                "/Applications/Cursor.app/Contents/Frameworks/Cursor Helper (Plugin).app/Contents/MacOS/Cursor Helper (Plugin)",
+                Some("cursor"),
+            ),
+            (
+                "/Applications/Visual Studio Code.app/Contents/MacOS/Electron",
+                "/Applications/Visual Studio Code.app/Contents/MacOS/Electron",
+                Some("vscode"),
+            ),
+            (
+                "/Applications/Visual Studio Code - Insiders.app/Contents/MacOS/Electron",
+                "/Applications/Visual Studio Code - Insiders.app/Contents/MacOS/Electron",
+                Some("vscode"),
+            ),
+            (
+                "/Applications/Code.app/Contents/MacOS/Electron",
+                "/Applications/Code.app/Contents/MacOS/Electron",
+                Some("vscode"),
+            ),
+            (
+                "/Applications/Code - Insiders.app/Contents/MacOS/Electron",
+                "/Applications/Code - Insiders.app/Contents/MacOS/Electron",
+                Some("vscode"),
+            ),
+            (
+                "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin)",
+                "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin) --type=utility",
+                Some("vscode"),
+            ),
+            (
+                "Code Helper (Pl",
+                "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin) --type=utility",
+                Some("vscode"),
+            ),
+            (
+                "Electron",
+                "/Applications/Code.app/Contents/MacOS/Electron --type=ptyHost",
+                Some("vscode"),
+            ),
+            (
+                "Electron",
+                "/Applications/Code - Insiders.app/Contents/MacOS/Electron --type=ptyHost",
+                Some("vscode"),
+            ),
+            (
+                "Code",
+                r"C:\Program Files\Microsoft VS Code Insiders\Code - Insiders.exe --type=ptyHost",
+                Some("vscode"),
+            ),
+            (
+                r"C:\Users\me\AppData\Local\Programs\Microsoft VS Code\Code.exe",
+                r#""C:\Users\me\AppData\Local\Programs\Microsoft VS Code\Code.exe" --type=ptyHost"#,
+                Some("vscode"),
+            ),
+            ("Code.exe", "Code.exe --type=extensionHost", Some("vscode")),
+            // Negative boundary and argument-collision cases must not match any terminal.
+            (
+                "/Applications/Xcode.app/Contents/MacOS/Xcode",
+                "/Applications/Xcode.app/Contents/MacOS/Xcode",
+                None,
+            ),
+            (
+                "/Applications/Xcode.app/Contents/Frameworks/Xcode Helper.app/Contents/MacOS/Xcode Helper",
+                "/Applications/Xcode.app/Contents/Frameworks/Xcode Helper.app/Contents/MacOS/Xcode Helper",
+                None,
+            ),
+            (
+                "/Applications/OpenCode.app/Contents/MacOS/OpenCode",
+                "/Applications/OpenCode.app/Contents/MacOS/OpenCode",
+                None,
+            ),
+            (
+                "/Applications/MyTerminal.app/Contents/MacOS/MyTerminal",
+                "/Applications/MyTerminal.app/Contents/MacOS/MyTerminal",
+                None,
+            ),
+            (
+                "/Applications/Durex.app/Contents/MacOS/Durex",
+                "/Applications/Durex.app/Contents/MacOS/Durex",
+                None,
+            ),
+            (
+                "/Applications/MyCursor.app/Contents/MacOS/MyCursor",
+                "/Applications/MyCursor.app/Contents/MacOS/MyCursor",
+                None,
+            ),
+            (
+                "/Applications/HelloKitty.app/Contents/MacOS/HelloKitty",
+                "/Applications/HelloKitty.app/Contents/MacOS/HelloKitty",
+                None,
+            ),
+            (
+                "/Users/me/.local/bin/cursor-agent",
+                "/Users/me/.local/bin/cursor-agent chat",
+                None,
+            ),
+            (
+                "/Users/me/.local/bin/agy",
+                "/Users/me/.local/bin/agy -i fix tmux kitty wezterm ghostty alacritty iterm2 visual studio code code.app/ terminal.app/ cursor.app/ windows terminal",
+                None,
+            ),
+            (
+                "python3",
+                "/usr/bin/python3 /Applications/Code.app/Contents/MacOS/Electron",
+                None,
+            ),
+            (
+                "codex",
+                "/usr/bin/codex exec Inspect ./dist/Code.app/Contents/MacOS/Electron",
+                None,
+            ),
+            (
+                "python3",
+                "/usr/bin/python3.11 script.py ./dist/Code.app/Contents/MacOS/Electron",
+                None,
+            ),
+        ] {
+            let entry = ProcEntry {
+                pid: 300,
+                ppid: 1,
+                comm: comm.into(),
+                command: command.into(),
+                argv: None,
+            };
+            assert_eq!(
+                terminal_of_entry(&entry),
+                expected,
+                "comm={comm:?} command={command:?}"
+            );
+        }
+
+        // Exact argv0 avoids scanning prompt arguments even when comm is a bare name.
+        let exact_linux_codex = ProcEntry {
+            pid: 301,
+            ppid: 1,
+            comm: "codex".into(),
+            command: "/usr/bin/codex exec Inspect ./dist/Code.app/Contents/MacOS/Electron".into(),
+            argv: argv(&[
+                "/usr/bin/codex",
+                "exec",
+                "Inspect ./dist/Code.app/Contents/MacOS/Electron",
+            ]),
+        };
+        assert_eq!(terminal_of_entry(&exact_linux_codex), None);
+    }
+
+    #[test]
+    fn codex_app_server_distinguishes_private_stdio_from_shared_hosts() {
+        let child = ProcEntry {
+            pid: 900,
+            ppid: 800,
+            comm: "/Users/me/.local/bin/AskHuman".into(),
+            command: "/Users/me/.local/bin/AskHuman __agent-hook codex session-start".into(),
+            argv: argv(&[
+                "/Users/me/.local/bin/AskHuman",
+                "__agent-hook",
+                "codex",
+                "session-start",
+            ]),
+        };
+
+        for (comm, args) in [
+            (
+                "/Users/me/.local/bin/codex",
+                &["/Users/me/.local/bin/codex", "app-server", "--stdio"][..],
+            ),
+            (
+                "/Users/me/.local/bin/codex",
+                &[
+                    "/Users/me/.local/bin/codex",
+                    "app-server",
+                    "--stdio",
+                    "-c",
+                    r#"mcp_servers.askhuman={command="false",enabled=false}"#,
+                ],
+            ),
+            (
+                "/Users/me/.local/bin/codex",
+                &[
+                    "/Users/me/.local/bin/codex",
+                    "app-server",
+                    "--stdio",
+                    "--disable",
+                    "hooks",
+                    "-c",
+                    r#"mcp_servers.askhuman={command="false",enabled=false}"#,
+                ],
+            ),
+            (
+                "/Users/me/.local/bin/codex",
+                &[
+                    "/Users/me/.local/bin/codex",
+                    "-c",
+                    "model=gpt-5",
+                    "app-server",
+                    "-c",
+                    r#"developer_instructions="hello world""#,
+                    "--stdio",
+                ],
+            ),
+            (
+                "node",
+                &["node", "/opt/homebrew/bin/codex", "app-server", "--stdio"],
+            ),
+            (
+                "env",
+                &[
+                    "env",
+                    "CODEX_HOME=/tmp/codex",
+                    "node",
+                    "/opt/homebrew/bin/codex",
+                    "app-server",
+                    "--stdio",
+                ],
+            ),
+            (
+                r"C:\Program Files\codex\codex.exe",
+                &[r"C:\Program Files\codex\codex.exe", "app-server", "--stdio"],
+            ),
+        ] {
+            let command = args.join(" ");
+            let server = ProcEntry {
+                pid: 800,
+                ppid: 1,
+                comm: comm.into(),
+                command: command.clone(),
+                argv: argv(args),
+            };
+            let chain = vec![child.clone(), server.clone()];
+            assert!(!is_shared_app_server(&server), "private stdio: {command}");
+            assert_eq!(
+                resolve_agent_pid_in_chain(AgentKind::Codex, &chain),
+                PidResolution::Session(800),
+                "resolve_agent_pid: {command}"
+            );
+            assert_eq!(
+                walk_any_agent_in_chain(&chain),
+                Some((AgentKind::Codex, 800)),
+                "walk_any_agent: {command}"
+            );
+            assert!(
+                has_any_agent_ancestor_in_chain(&chain),
+                "away-off guard: {command}"
+            );
+            assert_eq!(
+                collab_ancestry_in(&chain),
+                Some(CollabAncestry::Session(AgentKind::Codex, 800)),
+                "collab_ancestry: {command}"
+            );
+        }
+
+        // Shared hosts with exact OS argv boundaries (including spaced `-c` values containing
+        // `--stdio` or preceding `app-server --listen unix://`) must remain SharedHost.
+        for (comm, args) in [
+            (
+                "/Users/me/.codex/packages/app-server-daemon/releases/0.180.0/bin/codex",
+                &[
+                    "/Users/me/.codex/packages/app-server-daemon/releases/0.180.0/bin/codex",
+                    "app-server",
+                    "--listen",
+                    "unix://",
+                    "--analytics-default-enabled",
+                    "--managed-daemon",
+                ][..],
+            ),
+            (
+                "/opt/homebrew/bin/codex",
+                &[
+                    "/opt/homebrew/bin/codex",
+                    "app-server",
+                    "--listen",
+                    "unix://",
+                ],
+            ),
+            (
+                "/opt/homebrew/bin/codex",
+                &[
+                    "/opt/homebrew/bin/codex",
+                    "app-server",
+                    "--listen",
+                    "ws://127.0.0.1:4500",
+                ],
+            ),
+            (
+                "/Applications/Codex.app/Contents/Resources/codex",
+                &[
+                    "/Applications/Codex.app/Contents/Resources/codex",
+                    "app-server",
+                    "--listen",
+                    "stdio://",
+                ],
+            ),
+            (
+                "/Applications/ChatGPT.app/Contents/Resources/codex",
+                &[
+                    "/Applications/ChatGPT.app/Contents/Resources/codex",
+                    "-c",
+                    "features.code_mode_host=true",
+                    "app-server",
+                    "--analytics-default-enabled",
+                ],
+            ),
+            (
+                "/Users/me/.local/bin/codex",
+                &[
+                    "/Users/me/.local/bin/codex",
+                    "-s",
+                    "read-only",
+                    "-a",
+                    "never",
+                    "app-server",
+                ],
+            ),
+            (
+                "/Users/me/.local/bin/codex",
+                &["/Users/me/.local/bin/codex", "app-server"],
+            ),
+            (
+                "/Users/me/.local/bin/codex",
+                &[
+                    "/Users/me/.local/bin/codex",
+                    "app-server",
+                    "--stdio",
+                    "--managed-daemon",
+                ],
+            ),
+            (
+                "/Users/me/.local/bin/codex",
+                &[
+                    "/Users/me/.local/bin/codex",
+                    "app-server",
+                    "--stdio",
+                    "--listen",
+                    "unix://",
+                ],
+            ),
+            (
+                "/Users/me/.local/bin/codex",
+                &[
+                    "/Users/me/.local/bin/codex",
+                    "app-server",
+                    "--stdio",
+                    "--listen=stdio://",
+                ],
+            ),
+            (
+                "/Users/me/.local/bin/codex",
+                &[
+                    "/Users/me/.local/bin/codex",
+                    "app-server",
+                    "--stdio",
+                    "--analytics-default-enabled",
+                ],
+            ),
+            (
+                "/Users/me/.local/bin/codex",
+                &[
+                    "/Users/me/.local/bin/codex",
+                    "--analytics-default-enabled",
+                    "app-server",
+                    "--stdio",
+                ],
+            ),
+            (
+                "/Users/me/.local/bin/codex",
+                &[
+                    "/Users/me/.local/bin/codex",
+                    "app-server",
+                    "daemon",
+                    "--stdio",
+                ],
+            ),
+            (
+                "/Users/me/.local/bin/codex",
+                &[
+                    "/Users/me/.local/bin/codex",
+                    "app-server",
+                    "proxy",
+                    "--stdio",
+                ],
+            ),
+            (
+                "/Users/me/.local/bin/codex",
+                &[
+                    "/Users/me/.local/bin/codex",
+                    "app-server",
+                    "-c",
+                    "foo=--stdio",
+                ],
+            ),
+            (
+                "/Users/me/.local/bin/codex",
+                &["/Users/me/.local/bin/codex", "app-server", "-c", "--stdio"],
+            ),
+            (
+                "/Users/me/.local/bin/codex",
+                &[
+                    "/Users/me/.local/bin/codex",
+                    "app-server",
+                    "-c",
+                    r#"developer_instructions="use --stdio for workers""#,
+                ],
+            ),
+            (
+                "/Users/me/.local/bin/codex",
+                &[
+                    "/Users/me/.local/bin/codex",
+                    "-c",
+                    r#"developer_instructions="hello world""#,
+                    "app-server",
+                    "--listen",
+                    "unix://",
+                ],
+            ),
+            (
+                "/Users/me/.local/bin/codex",
+                &[
+                    "/Users/me/.local/bin/codex",
+                    "--cloud",
+                    "--env",
+                    "staging",
+                    "app-server",
+                    "--listen",
+                    "unix://",
+                ],
+            ),
+            (
+                "/Users/me/.local/bin/codex",
+                &[
+                    "/Users/me/.local/bin/codex",
+                    "app-server",
+                    "--listen",
+                    "stdio://",
+                    "-c",
+                    r#"developer_instructions="Review /work/agent-host-daemon/main.js""#,
+                ],
+            ),
+            (
+                "/Users/me/.local/bin/codex",
+                &["/Users/me/.local/bin/codex", "app-server", "--", "--stdio"],
+            ),
+            (
+                r"C:\Program Files\codex\codex.exe",
+                &[
+                    r"C:\Program Files\codex\codex.exe",
+                    "app-server",
+                    "--managed-daemon",
+                ],
+            ),
+        ] {
+            let command = args.join(" ");
+            let server = ProcEntry {
+                pid: 801,
+                ppid: 1,
+                comm: comm.into(),
+                command: command.clone(),
+                argv: argv(args),
+            };
+            let chain = vec![child.clone(), server.clone()];
+            assert!(is_shared_app_server(&server), "shared host: {command}");
+            assert_eq!(
+                resolve_agent_pid_in_chain(AgentKind::Codex, &chain),
+                PidResolution::SharedHost,
+                "resolve_agent_pid: {command}"
+            );
+            assert_eq!(
+                walk_any_agent_in_chain(&chain),
+                None,
+                "walk_any_agent: {command}"
+            );
+            assert!(
+                has_any_agent_ancestor_in_chain(&chain),
+                "away-off guard: {command}"
+            );
+            assert_eq!(
+                collab_ancestry_in(&chain),
+                Some(CollabAncestry::Shared(Some(AgentKind::Codex))),
+                "collab_ancestry: {command}"
+            );
+        }
+
+        // Without exact OS argv boundaries, flattened command lines fail closed to SharedHost.
+        let flattened_stdio = ProcEntry {
+            pid: 802,
+            ppid: 1,
+            comm: "/Users/me/.local/bin/codex".into(),
+            command: "/Users/me/.local/bin/codex app-server --stdio".into(),
+            argv: None,
+        };
+        assert_eq!(
+            resolve_agent_pid_in_chain(AgentKind::Codex, &[child.clone(), flattened_stdio]),
+            PidResolution::SharedHost
+        );
+
+        // Wrapper matching inspects only the invoked script position: a Pi CLI prompt mentioning
+        // `codex app-server --stdio` must stay Pi, not Codex.
+        for exact in [true, false] {
+            let pi_args = [
+                "node",
+                "/pkg/pi-coding-agent/dist/cli.js",
+                "-p",
+                "Explain codex app-server --stdio transport",
+            ];
+            let pi_proc = ProcEntry {
+                pid: 803,
+                ppid: 1,
+                comm: "node".into(),
+                command: pi_args.join(" "),
+                argv: exact.then(|| argv(&pi_args).unwrap()),
+            };
+            assert!(!is_shared_app_server(&pi_proc));
+            assert_eq!(
+                resolve_agent_pid_in_chain(AgentKind::Codex, &[child.clone(), pi_proc.clone()]),
+                PidResolution::None
+            );
+            assert_eq!(
+                walk_any_agent_in_chain(&[child.clone(), pi_proc]),
+                Some((AgentKind::Pi, 803))
+            );
+        }
+
+        // Inline `node -e` code mentioning `codex app-server --stdio` must not match Codex.
+        let node_eval = ProcEntry {
+            pid: 804,
+            ppid: 1,
+            comm: "node".into(),
+            command: "node -e codex app-server --stdio".into(),
+            argv: argv(&["node", "-e", "codex app-server --stdio"]),
+        };
+        assert_eq!(
+            resolve_agent_pid_in_chain(AgentKind::Codex, &[child.clone(), node_eval]),
+            PidResolution::None
+        );
+
+        // Shared multi-session hosts stop `walk_any_agent_in_chain` instead of crossing into an
+        // outer Agent ancestor.
+        let outer_claude = ProcEntry {
+            pid: 700,
+            ppid: 1,
+            comm: "claude".into(),
+            command: "/Users/me/.local/bin/claude".into(),
+            argv: argv(&["/Users/me/.local/bin/claude"]),
+        };
+        for shared in [
+            ProcEntry {
+                pid: 805,
+                ppid: 700,
+                comm: "codex".into(),
+                command:
+                    "/Applications/Codex.app/Contents/Resources/codex app-server --listen stdio://"
+                        .into(),
+                argv: argv(&[
+                    "/Applications/Codex.app/Contents/Resources/codex",
+                    "app-server",
+                    "--listen",
+                    "stdio://",
+                ]),
+            },
+            ProcEntry {
+                pid: 806,
+                ppid: 700,
+                comm: "grok-agents".into(),
+                command: "/opt/cursor/grok-agents --stdio".into(),
+                argv: argv(&["/opt/cursor/grok-agents", "--stdio"]),
+            },
+            ProcEntry {
+                pid: 807,
+                ppid: 700,
+                comm: "agy".into(),
+                command: "/opt/bin/agy acp".into(),
+                argv: argv(&["/opt/bin/agy", "acp"]),
+            },
+        ] {
+            assert_eq!(
+                walk_any_agent_in_chain(&[child.clone(), shared, outer_claude.clone()]),
+                None
+            );
+        }
+
+        // `nearest_in_chain` recognizes a Node-wrapped `codex app-server --stdio` instead of
+        // skipping it and hitting an outer `codex exec`.
+        let node_wrapped_codex = ProcEntry {
+            pid: 808,
+            ppid: 701,
+            comm: "node".into(),
+            command: "node /opt/homebrew/bin/codex app-server --stdio".into(),
+            argv: argv(&["node", "/opt/homebrew/bin/codex", "app-server", "--stdio"]),
+        };
+        let outer_codex_exec = ProcEntry {
+            pid: 701,
+            ppid: 1,
+            comm: "codex".into(),
+            command: "/opt/homebrew/bin/codex exec task".into(),
+            argv: argv(&["/opt/homebrew/bin/codex", "exec", "task"]),
+        };
+        let nearest = nearest_in_chain(&[child, node_wrapped_codex, outer_codex_exec], &|entry| {
+            entry.argv.clone()
+        })
+        .expect("node-wrapped codex matches");
+        assert_eq!(nearest.kind, AgentKind::Codex);
+        assert_eq!(nearest.pid, 808);
+        assert_eq!(nearest.codex_subcommand.as_deref(), Some("app-server"));
+        assert!(!nearest.is_delegated_codex_command());
     }
 
     /// Every interactive shell is a child of `login`, which is owned by root. Reading the parent of
@@ -2522,6 +3676,7 @@ mod antigravity_detection_tests {
             ppid: 1,
             comm: "agy".into(),
             command: "/nix/store/example/bin/agy --headless".into(),
+            argv: None,
         };
         assert!(matches_agent(&process, AgentKind::Antigravity));
         process.comm = "Code.exe".into();
@@ -2657,6 +3812,7 @@ mod antigravity_detection_tests {
             ppid: 1,
             comm: "/work/codex/bin/node".into(),
             command: "node /tmp/script.js".into(),
+            argv: None,
         };
         assert!(!matches_agent(&e, AgentKind::Codex));
         assert!(!matches_agent(&e, AgentKind::Claude));
@@ -2669,6 +3825,7 @@ mod antigravity_detection_tests {
             ppid: 40,
             comm: "sh".into(),
             command: "sh".into(),
+            argv: None,
         }];
         assert_eq!(collab_ancestry_in(&chain), None);
         chain.push(ProcEntry {
@@ -2676,6 +3833,7 @@ mod antigravity_detection_tests {
             ppid: 1,
             comm: "agent-host-daemon".into(),
             command: "agent-host-daemon".into(),
+            argv: None,
         });
         assert_eq!(
             collab_ancestry_in(&chain),
@@ -2704,12 +3862,14 @@ mod antigravity_detection_tests {
             ppid: 400,
             comm: "/Users/u/.local/bin/AskHuman".into(),
             command: "/Users/u/.local/bin/AskHuman mcp".into(),
+            argv: None,
         };
         let cursor_grok_agents = ProcEntry {
             pid: 400,
             ppid: 1,
             comm: "grok-agents".into(),
             command: "/Applications/Cursor.app/Contents/Resources/app/extensions/cursor-agent-host/dist/agent-host-daemon/out/grok-agents --disable-sigusr1".into(),
+            argv: None,
         };
         assert!(is_shared_agent_host_daemon(&cursor_grok_agents));
         let chain = vec![child.clone(), cursor_grok_agents];
@@ -2735,6 +3895,7 @@ mod antigravity_detection_tests {
                 ppid: 1,
                 comm: comm.into(),
                 command: command.into(),
+                argv: None,
             };
             assert!(is_shared_agent_host_daemon(&daemon), "{command}");
             let chain = vec![child.clone(), daemon];
@@ -2753,6 +3914,7 @@ mod antigravity_detection_tests {
             ppid: 1,
             comm: "codex".into(),
             command: "/opt/bin/codex app-server".into(),
+            argv: None,
         };
         let app_server_chain = vec![child.clone(), codex_app_server];
         assert_eq!(walk_any_agent_in_chain(&app_server_chain), None);
@@ -2763,6 +3925,7 @@ mod antigravity_detection_tests {
             ppid: 1,
             comm: "agy".into(),
             command: "/opt/bin/agy acp".into(),
+            argv: None,
         };
         let agy_acp_chain = vec![child.clone(), agy_acp];
         assert_eq!(walk_any_agent_in_chain(&agy_acp_chain), None);
@@ -2781,6 +3944,7 @@ mod antigravity_detection_tests {
                         ppid: 1,
                         comm: "node".into(),
                         command: "node /opt/homebrew/bin/codex app-server --listen unix://".into(),
+                        argv: None,
                     }
                 ]
             ),
@@ -2800,6 +3964,7 @@ mod antigravity_detection_tests {
                         ppid: 1,
                         comm: "grok-agents".into(),
                         command: "/opt/cursor/grok-agents --stdio".into(),
+                        argv: None,
                     }
                 ]
             ),
@@ -2817,6 +3982,7 @@ mod antigravity_detection_tests {
                         command:
                             "/opt/bin/codex --dangerously-bypass-approvals-and-sandbox -- task"
                                 .into(),
+                        argv: None,
                     }
                 ]
             ),
@@ -2832,6 +3998,7 @@ mod antigravity_detection_tests {
                         ppid: 1,
                         comm: "zsh".into(),
                         command: "-zsh".into(),
+                        argv: None,
                     }
                 ]
             ),
@@ -2843,6 +4010,7 @@ mod antigravity_detection_tests {
             ppid: 1,
             comm: "zsh".into(),
             command: "-zsh".into(),
+            argv: None,
         };
         assert!(!has_any_agent_ancestor_in_chain(&[
             child.clone(),
@@ -2856,6 +4024,7 @@ mod antigravity_detection_tests {
             ppid: 1,
             comm: "grok".into(),
             command: "/Users/u/.local/bin/grok".into(),
+            argv: None,
         };
         assert!(!is_shared_agent_host_daemon(&grok_direct));
         let direct_chain = vec![child.clone(), grok_direct];
@@ -2877,6 +4046,7 @@ mod antigravity_detection_tests {
             ppid: 1,
             comm: "agent-host-2.0.15-macos-aarch64".into(),
             command: "/Users/u/.local/bin/grok --resume s1".into(),
+            argv: None,
         };
         assert!(!is_shared_agent_host_daemon(&grok_agent_host));
         let host_chain = vec![child, grok_agent_host];
@@ -2901,6 +4071,7 @@ mod antigravity_detection_tests {
             ppid: 411,
             comm: "/Users/u/.local/bin/AskHuman".into(),
             command: "/Users/u/.local/bin/AskHuman __agent-hook grok session-start".into(),
+            argv: None,
         };
         let file = "/Users/u/.grok/downloads/agent-host-2.0.15-macos-aarch64";
         for argv0 in [
@@ -2914,6 +4085,7 @@ mod antigravity_detection_tests {
                 ppid: 1,
                 comm: file.into(),
                 command: format!("{argv0} --resume s1"),
+                argv: None,
             };
             let chain = vec![hook.clone(), tui];
             assert_eq!(
@@ -2934,6 +4106,7 @@ mod antigravity_detection_tests {
             ppid: 1,
             comm: "/Users/u/.local/share/cursor-agent/versions/2026.01.01/node".into(),
             command: "/Users/u/.local/bin/cursor-agent chat".into(),
+            argv: None,
         };
         let chain = vec![hook, node_cli];
         assert_eq!(walk_agent_pid_in_chain(AgentKind::Grok, &chain), None);
