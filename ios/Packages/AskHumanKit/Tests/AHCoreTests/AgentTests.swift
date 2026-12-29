@@ -236,6 +236,82 @@ final class AgentTests: XCTestCase {
         XCTAssertNotNil(kept, "the last frame stays on screen")
     }
 
+    func testRevivedEndedSessionReopensWatchAndAcceptsFreshFramesWhileLimitStaysClosed() async throws {
+        let h = Harness()
+        h.mac.agents = [
+            "claude:s1": sampleAgent("claude:s1", state: "working"),
+            "codex:s2": sampleAgent("codex:s2", state: "working"),
+        ]
+        await h.pair()
+        await eventually("both agents listed") { await h.state().agents.count == 2 }
+        let id1 = agentId(h, "claude:s1")
+        let id2 = agentId(h, "codex:s2")
+
+        await h.engine.watch(macId: h.mac.macId, agentKey: "claude:s1", open: true)
+        await h.engine.watch(macId: h.mac.macId, agentKey: "codex:s2", open: true)
+        await eventually("initial frames") {
+            let watches = await h.state().watches
+            return watches[id1]?.frame?.text == "First frame" && watches[id2]?.frame?.text == "First frame"
+        }
+        await h.mac.sendWatchFrame(agentKey: "claude:s1", seq: 3, text: "Before ending")
+        await eventually("seq 3") { await h.state().watches[id1]?.frame?.text == "Before ending" }
+
+        // Session 1 ends and Mac closes its watch with `"ended"`; Session 2 hits `"limit"`.
+        await h.mac.changeAgents(upsert: [sampleAgent("claude:s1", state: "ended", interject: false)])
+        await h.mac.sendWatchClosed(agentKey: "claude:s1", reason: "ended")
+        await h.mac.sendWatchClosed(agentKey: "codex:s2", reason: "limit")
+        await eventually("both closed") {
+            let watches = await h.state().watches
+            return watches[id1]?.closed == "ended" && watches[id2]?.closed == "limit"
+        }
+        let opensBeforeRevive = h.mac.watchOpens.filter { $0 == "claude:s1" }.count
+        let limitOpensBefore = h.mac.watchOpens.filter { $0 == "codex:s2" }.count
+
+        // Reviving Session 1 via `agents.delta` must reopen its watch and accept a fresh `seq: 1` frame.
+        // Updating Session 2 (closed for `"limit"`) must NOT reopen it.
+        await h.mac.changeAgents(upsert: [
+            sampleAgent("claude:s1", title: "Revived", state: "working"),
+            sampleAgent("codex:s2", title: "Still limited", state: "working"),
+        ])
+        await eventually("revived watch reopened") {
+            h.mac.watchOpens.filter { $0 == "claude:s1" }.count == opensBeforeRevive + 1
+        }
+        await eventually("fresh seq 1 frame accepted after reopen") {
+            let watch = await h.state().watches[id1]
+            return watch?.closed == nil && watch?.seq == 1 && watch?.frame?.text == "First frame"
+        }
+        try await Task.sleep(nanoseconds: 60_000_000)
+        XCTAssertEqual(h.mac.watchOpens.filter { $0 == "codex:s2" }.count, limitOpensBefore, "limit-closed watch must not reopen")
+        let limitedClosed = await h.state().watches[id2]?.closed
+        XCTAssertEqual(limitedClosed, "limit")
+
+        // Same check across an `agents.snapshot` resync: `"ended"` revives, `"limit"` stays closed.
+        await h.mac.sendWatchClosed(agentKey: "claude:s1", reason: "ended")
+        await eventually("closed again") { await h.state().watches[id1]?.closed == "ended" }
+        await h.mac.sendAgentsSnapshot(to: h.phoneId)
+        await eventually("revived watch reopened on snapshot") {
+            h.mac.watchOpens.filter { $0 == "claude:s1" }.count == opensBeforeRevive + 2
+        }
+        await eventually("snapshot reopen clears closed and accepts seq 1") {
+            let watch = await h.state().watches[id1]
+            return watch?.closed == nil && watch?.seq == 1 && watch?.frame?.text == "First frame"
+        }
+        XCTAssertEqual(h.mac.watchOpens.filter { $0 == "codex:s2" }.count, limitOpensBefore, "snapshot must not reopen limit-closed watch")
+    }
+
+    func testEndedSessionIdleUnsupportedRefusalMapsToEnded() {
+        func makeItem(state: String, reason: String?) -> AgentItem {
+            var view = sampleAgent("claude:s1", state: state, interject: false)
+            view.canInterject = CanInterject(ok: false, reason: reason)
+            return AgentItem(macId: "mac-1", macName: "Mac", view: view)
+        }
+        XCTAssertEqual(makeItem(state: "ended", reason: "idleUnsupported").unavailableInterjectReason, "ended")
+        XCTAssertEqual(makeItem(state: "idle", reason: "idleUnsupported").unavailableInterjectReason, "idleUnsupported")
+        XCTAssertEqual(makeItem(state: "ended", reason: nil).unavailableInterjectReason, "ended")
+        XCTAssertEqual(makeItem(state: "idle", reason: nil).unavailableInterjectReason, "notWorking")
+        XCTAssertEqual(makeItem(state: "ended", reason: "nativeUnavailable").unavailableInterjectReason, "nativeUnavailable")
+    }
+
     // MARK: lean frames
 
     func testTheHelloSaysThatThePhoneMergesLeanWatchFrames() async throws {

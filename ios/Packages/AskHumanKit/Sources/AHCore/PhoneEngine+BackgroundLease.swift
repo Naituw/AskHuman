@@ -196,9 +196,11 @@ extension PhoneEngine {
         let sent = await publishPayload(
             topic: Wire.topicPresence(user: active.username, deviceId: vault.phoneId()), payload: payload, retain: true
         )
-        publishingBackgroundPresence = false
-        if sent, connectAttempt == attempt, !foreground, subscribed {
-            backgroundPresencePublished = true
+        if connectAttempt == attempt {
+            publishingBackgroundPresence = false
+            if sent, !foreground, subscribed {
+                backgroundPresencePublished = true
+            }
         }
         // Foreground may have returned while the publication was in flight.
         if foreground {
