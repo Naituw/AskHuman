@@ -1036,8 +1036,7 @@ pub(super) async fn handle_ios_op(
         }
         ipc::IosOp::MacRevoke { host_id } => {
             gateway.mac_revoke(&host_id).await?;
-            Bridge::remove_host(state, &host_id);
-            super::ios_multiplex::RemoteBridge::publish_hosts(state);
+            Bridge::unpaired(state, &host_id);
             Ok(ipc::IosResult::Done { found: true })
         }
         ipc::IosOp::State => unreachable!("handled above"),

@@ -126,10 +126,16 @@ pub trait Host: Send + Sync + 'static {
     fn on_mac_pairing_request(&self, _request: &MacPairingRequest) {}
     fn on_mac_pairing_ended(&self, _ticket: &str, _claim: &str) {}
 
+    /// Origin request IDs the host still tracks for terminal outcome reconciliation (active popups,
+    /// locally dismissed mirrors, retained refs, and in-flight submissions), independent of whether
+    /// `on_remote_upsert` admits the request into the local popup inbox.
     fn remote_held_ids(&self, _origin: &str) -> Vec<String> {
         Vec::new()
     }
     fn on_remote_snapshot(&self, _origin: &str, _snapshot: &wire::InboxSnapshot) {}
+    /// Returns `true` when this host admits the request into its local popup inbox and wants
+    /// `REQUEST_ACK` / body fetches for it; returning `false` leaves outcome reconciliation intact
+    /// for any ID still reported by [`Self::remote_held_ids`].
     fn on_remote_upsert(
         &self,
         _origin: &str,

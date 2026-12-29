@@ -758,3 +758,654 @@ async fn origin_records_mac_outcome_after_surface_drop_without_leaking_phone_onl
     })
     .await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn dismissed_tracked_request_survives_second_disconnect_and_cleans_up_without_blocking_admission(
+) {
+    let net = TestMultiplex::new(&["origin", "peer"]).await;
+    let o = &net.nodes["origin"];
+    let p = &net.nodes["peer"];
+    let origin_id = o.mac_id.clone();
+    o.host.set_alert_after(120);
+    p.host.touch_input();
+    net.ready_pair("origin", "peer").await;
+
+    deliver(o, "dismissed", "Dismissed locally");
+    deliver(o, "active", "Still open");
+    net.settle_until(|| p.host.remote_values("body").len() == 2)
+        .await;
+
+    // Simulate local PopupClosed on a shown request: host refuses future popup admission but keeps
+    // tracking the request ID until terminal resolution arrives.
+    p.host
+        .remote_tracked
+        .lock()
+        .unwrap()
+        .entry(origin_id.clone())
+        .or_default()
+        .insert("dismissed".into());
+    p.host
+        .remote_dismissed
+        .lock()
+        .unwrap()
+        .entry(origin_id.clone())
+        .or_default()
+        .insert("dismissed".into());
+    p.gateway.remote_withdraw_request(&origin_id, "dismissed");
+    net.settle().await;
+
+    // Disconnect #1 -> Reconnect #1 while both requests remain pending on Origin.
+    let hello_before_r1 = net.messages("origin", "peer", false, t::HELLO).len();
+    let acks_before_r1 = net.messages("origin", "peer", false, t::REQUEST_ACK).len();
+    let gets_before_r1 = net.messages("origin", "peer", false, t::REQUEST_GET).len();
+    net.offline("peer");
+    net.settle().await;
+    net.online("peer").await;
+    net.settle_until(|| {
+        net.messages("origin", "peer", false, t::HELLO).len() > hello_before_r1
+            && net.messages("origin", "peer", false, t::REQUEST_ACK).len() > acks_before_r1
+    })
+    .await;
+    advance(1).await;
+
+    let hello_r1 = net
+        .messages("origin", "peer", false, t::HELLO)
+        .pop()
+        .unwrap();
+    assert!(
+        hello_r1["heldRequestIds"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("dismissed")),
+        "Reconnect #1 HELLO must retain dismissed tracked ID: {hello_r1}"
+    );
+    let r1_acks = &net.messages("origin", "peer", false, t::REQUEST_ACK)[acks_before_r1..];
+    let r1_gets = &net.messages("origin", "peer", false, t::REQUEST_GET)[gets_before_r1..];
+    assert!(
+        r1_acks.iter().all(|m| m["requestId"] != "dismissed"),
+        "dismissed request must not send REQUEST_ACK on reconnect: {r1_acks:?}"
+    );
+    assert!(
+        r1_gets.iter().all(|m| m["requestId"] != "dismissed"),
+        "dismissed request must not fetch body on reconnect: {r1_gets:?}"
+    );
+    assert!(o.gateway.has_admitted_mac_peer("active").await);
+    assert!(!o.gateway.has_admitted_mac_peer("dismissed").await);
+
+    // Verify peer_client does not keep the dismissed ID in popup-admission `held` or probe it
+    // while still pending on Origin.
+    let (done, wait) = oneshot::channel();
+    let origin_for_check = origin_id.clone();
+    p.gateway
+        .cmd
+        .send(Cmd::Run(Box::new(move |actor| {
+            let s = &actor.host_sessions[&origin_for_check];
+            let _ = done.send((
+                s.is_held("dismissed"),
+                s.is_held("active"),
+                s.is_unresolved("dismissed"),
+            ));
+        })))
+        .unwrap();
+    let (dismissed_in_held, active_in_held, dismissed_unresolved) = wait.await.unwrap();
+    assert!(
+        !dismissed_in_held,
+        "dismissed request must not occupy popup admission slot"
+    );
+    assert!(active_in_held, "active request must stay admitted");
+    assert!(
+        !dismissed_unresolved,
+        "pending dismissed request must not be probed as unresolved"
+    );
+
+    // Disconnect #2 -> Origin settles the dismissed request elsewhere -> Reconnect #2.
+    let hello_before_r2 = net.messages("origin", "peer", false, t::HELLO).len();
+    net.offline("peer");
+    net.settle().await;
+    o.gateway
+        .resolve_and_wait(
+            "dismissed",
+            Resolution::AnsweredElsewhere("iPhone 15".into()),
+        )
+        .await;
+    net.online("peer").await;
+    net.settle_until(|| {
+        p.host
+            .remote_values("outcome")
+            .iter()
+            .any(|v| v["id"] == "dismissed")
+    })
+    .await;
+
+    let hello_r2 = net
+        .messages("origin", "peer", false, t::HELLO)
+        .into_iter()
+        .skip(hello_before_r2)
+        .last()
+        .unwrap();
+    assert!(
+        hello_r2["heldRequestIds"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("dismissed")),
+        "Reconnect #2 HELLO must still carry dismissed tracked ID: {hello_r2}"
+    );
+    let outcome = p
+        .host
+        .remote_values("outcome")
+        .into_iter()
+        .find(|v| v["id"] == "dismissed")
+        .unwrap();
+    assert_eq!(outcome["how"], "answeredElsewhere");
+    assert_eq!(outcome["by"], "iPhone 15");
+
+    // Disconnect #3 -> Reconnect #3: resolved ID must be gone from HELLO (no unbounded leak).
+    let hello_before_r3 = net.messages("origin", "peer", false, t::HELLO).len();
+    net.offline("peer");
+    net.settle().await;
+    net.online("peer").await;
+    net.settle_until(|| net.messages("origin", "peer", false, t::HELLO).len() > hello_before_r3)
+        .await;
+    let hello_r3 = net
+        .messages("origin", "peer", false, t::HELLO)
+        .pop()
+        .unwrap();
+    assert!(
+        !hello_r3["heldRequestIds"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("dismissed")),
+        "resolved dismissed ID must be cleaned up before subsequent HELLO: {hello_r3}"
+    );
+
+    // Vanished dismissed tracked request (unknown to Origin) must converge via bounded
+    // RequestOutcomeGet probes and clean up instead of leaking forever.
+    p.host
+        .remote_tracked
+        .lock()
+        .unwrap()
+        .entry(origin_id.clone())
+        .or_default()
+        .insert("vanished-dismissed".into());
+    p.host
+        .remote_dismissed
+        .lock()
+        .unwrap()
+        .entry(origin_id.clone())
+        .or_default()
+        .insert("vanished-dismissed".into());
+    let hello_before_vanish = net.messages("origin", "peer", false, t::HELLO).len();
+    net.offline("peer");
+    net.settle().await;
+    net.online("peer").await;
+    net.settle_until(|| {
+        net.messages("origin", "peer", false, t::HELLO).len() > hello_before_vanish
+    })
+    .await;
+    advance(16).await;
+    net.settle_until(|| {
+        p.host
+            .remote_values("outcome")
+            .iter()
+            .any(|v| v["id"] == "vanished-dismissed" && v["cancelReason"] == "origin_unresolved")
+    })
+    .await;
+    assert!(p.host.remote_held_ids(&origin_id).is_empty());
+
+    // Toggling receive_paused after local dismissal must still deliver online REQUEST_RESOLVED.
+    deliver(o, "paused-dismissed", "Dismissed before pause");
+    net.settle_until(|| {
+        p.host
+            .remote_values("body")
+            .iter()
+            .any(|b| b["id"] == "paused-dismissed")
+    })
+    .await;
+    p.host
+        .remote_tracked
+        .lock()
+        .unwrap()
+        .entry(origin_id.clone())
+        .or_default()
+        .insert("paused-dismissed".into());
+    p.host
+        .remote_dismissed
+        .lock()
+        .unwrap()
+        .entry(origin_id.clone())
+        .or_default()
+        .insert("paused-dismissed".into());
+    p.gateway
+        .remote_withdraw_request(&origin_id, "paused-dismissed");
+    net.settle().await;
+    p.gateway
+        .mac_set_receive_paused(&origin_id, true)
+        .await
+        .unwrap();
+    net.settle_until(|| {
+        net.messages("origin", "peer", false, t::HELLO)
+            .last()
+            .is_some_and(|h| h["receivePaused"] == true)
+    })
+    .await;
+    o.gateway
+        .resolve_and_wait(
+            "paused-dismissed",
+            Resolution::AnsweredElsewhere("Studio Mac".into()),
+        )
+        .await;
+    net.settle_until(|| {
+        p.host
+            .remote_values("outcome")
+            .iter()
+            .any(|v| v["id"] == "paused-dismissed" && v["how"] == "answeredElsewhere")
+    })
+    .await;
+    assert!(p.host.remote_held_ids(&origin_id).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn truncated_snapshot_does_not_falsely_expire_or_reopen_dismissed_request_beyond_cap() {
+    let net = TestMultiplex::new(&["origin", "peer"]).await;
+    let o = &net.nodes["origin"];
+    let p = &net.nodes["peer"];
+    let origin_id = o.mac_id.clone();
+    o.host.set_alert_after(120);
+    p.host.touch_input();
+    net.ready_pair("origin", "peer").await;
+
+    // Deliver R1..R31 (Origin reserves R1..R30 and leaves R31 pending).
+    for n in 1..=31 {
+        deliver(o, &format!("r-{n}"), &format!("Pending {n}"));
+    }
+    net.settle_until(|| p.host.remote_values("body").len() == 30)
+        .await;
+
+    // Resolve R1 so R32 takes the freed reservation, then locally dismiss R32 while keeping it
+    // tracked for terminal outcome reconciliation.
+    o.gateway
+        .resolve_and_wait("r-1", Resolution::AnsweredElsewhere("iPhone 15".into()))
+        .await;
+    net.settle_until(|| {
+        p.host
+            .remote_values("outcome")
+            .iter()
+            .any(|v| v["id"] == "r-1")
+    })
+    .await;
+    deliver(o, "r-32", "Dismissed beyond snapshot cap");
+    net.settle_until(|| {
+        p.host
+            .remote_values("body")
+            .iter()
+            .any(|b| b["id"] == "r-32")
+    })
+    .await;
+    p.host
+        .remote_tracked
+        .lock()
+        .unwrap()
+        .entry(origin_id.clone())
+        .or_default()
+        .insert("r-32".into());
+    p.host
+        .remote_dismissed
+        .lock()
+        .unwrap()
+        .entry(origin_id.clone())
+        .or_default()
+        .insert("r-32".into());
+    p.gateway.remote_withdraw_request(&origin_id, "r-32");
+    net.settle().await;
+
+    // Reconnect while R2..R32 (31 requests) stay pending: snapshot contains R2..R31 only.
+    let queries_before = net
+        .messages("origin", "peer", false, mx::RequestOutcomeGet::TYPE)
+        .len();
+    net.offline("peer");
+    net.settle().await;
+    net.online("peer").await;
+    advance(25).await;
+
+    assert!(
+        p.host
+            .remote_values("outcome")
+            .iter()
+            .all(|v| v["id"] != "r-32"),
+        "truncated snapshot must not synthetically expire still-pending r-32"
+    );
+    assert_eq!(p.host.remote_held_ids(&origin_id), ["r-32"]);
+    let queries_after = net
+        .messages("origin", "peer", false, mx::RequestOutcomeGet::TYPE)
+        .len();
+    assert_eq!(
+        queries_after - queries_before,
+        1,
+        "truncated snapshot must pause probing after one empty reply instead of polling every 5s"
+    );
+
+    // Enabling receive_paused and reconnecting Origin (`s.reset()`) while R32 stays pending must
+    // NOT defeat the truncation safeguard or falsely expire R32.
+    p.gateway
+        .mac_set_receive_paused(&origin_id, true)
+        .await
+        .unwrap();
+    net.settle_until(|| {
+        net.messages("origin", "peer", false, t::HELLO)
+            .last()
+            .is_some_and(|h| h["receivePaused"] == true)
+    })
+    .await;
+    net.offline("origin");
+    net.settle().await;
+    net.online("origin").await;
+    advance(25).await;
+    assert!(
+        p.host
+            .remote_values("outcome")
+            .iter()
+            .all(|v| v["id"] != "r-32"),
+        "paused Origin reconnect must not falsely expire still-pending r-32"
+    );
+    assert_eq!(p.host.remote_held_ids(&origin_id), ["r-32"]);
+    p.gateway
+        .mac_set_receive_paused(&origin_id, false)
+        .await
+        .unwrap();
+    net.settle_until(|| {
+        net.messages("origin", "peer", false, t::HELLO)
+            .last()
+            .is_some_and(|h| h["receivePaused"] != true)
+    })
+    .await;
+
+    // Resolve R2 and reconnect: R32 now fits into the 30-item snapshot (R3..R32), stays dismissed
+    // (no ACK / GET), and leaves unresolved_held.
+    o.gateway
+        .resolve_and_wait("r-2", Resolution::AnsweredElsewhere("iPhone 15".into()))
+        .await;
+    net.settle_until(|| {
+        p.host
+            .remote_values("outcome")
+            .iter()
+            .any(|v| v["id"] == "r-2")
+    })
+    .await;
+    let acks_before = net.messages("origin", "peer", false, t::REQUEST_ACK).len();
+    let gets_before = net.messages("origin", "peer", false, t::REQUEST_GET).len();
+    net.offline("peer");
+    net.settle().await;
+    net.online("peer").await;
+    net.settle_until(|| net.messages("origin", "peer", false, t::REQUEST_ACK).len() > acks_before)
+        .await;
+    advance(1).await;
+
+    let r2_acks = &net.messages("origin", "peer", false, t::REQUEST_ACK)[acks_before..];
+    let r2_gets = &net.messages("origin", "peer", false, t::REQUEST_GET)[gets_before..];
+    assert!(r2_acks.iter().all(|m| m["requestId"] != "r-32"));
+    assert!(r2_gets.iter().all(|m| m["requestId"] != "r-32"));
+
+    // Settling R32 now delivers the authentic terminal outcome and cleans up tracking.
+    o.gateway
+        .resolve_and_wait("r-32", Resolution::AnsweredElsewhere("Studio Mac".into()))
+        .await;
+    net.settle_until(|| {
+        p.host
+            .remote_values("outcome")
+            .iter()
+            .any(|v| v["id"] == "r-32")
+    })
+    .await;
+    let outcome = p
+        .host
+        .remote_values("outcome")
+        .into_iter()
+        .find(|v| v["id"] == "r-32")
+        .unwrap();
+    assert_eq!(outcome["how"], "answeredElsewhere");
+    assert_eq!(outcome["by"], "Studio Mac");
+    assert!(p.host.remote_held_ids(&origin_id).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn same_session_resync_preserves_outcome_delivery_for_displaced_request_beyond_cap() {
+    let net = TestMultiplex::new(&["origin", "peer"]).await;
+    let o = &net.nodes["origin"];
+    let p = &net.nodes["peer"];
+    let origin_id = o.mac_id.clone();
+    net.ready_pair("origin", "peer").await;
+
+    // After HELLO completes, deliver R1..R33 (Origin reserves R1..R30; leaves R31..R33 pending).
+    for n in 1..=33 {
+        deliver(o, &format!("s-{n}"), &format!("Pending {n}"));
+    }
+    net.settle_until(|| p.host.remote_values("body").len() == 30)
+        .await;
+
+    // Resolve R1 so R34 takes the freed reservation, then locally dismiss R34.
+    o.gateway
+        .resolve_and_wait("s-1", Resolution::AnsweredElsewhere("iPhone 15".into()))
+        .await;
+    net.settle_until(|| {
+        p.host
+            .remote_values("outcome")
+            .iter()
+            .any(|v| v["id"] == "s-1")
+    })
+    .await;
+    deliver(o, "s-34", "Delivered after HELLO");
+    net.settle_until(|| {
+        p.host
+            .remote_values("body")
+            .iter()
+            .any(|b| b["id"] == "s-34")
+    })
+    .await;
+    p.host
+        .remote_tracked
+        .lock()
+        .unwrap()
+        .entry(origin_id.clone())
+        .or_default()
+        .insert("s-34".into());
+    p.host
+        .remote_dismissed
+        .lock()
+        .unwrap()
+        .entry(origin_id.clone())
+        .or_default()
+        .insert("s-34".into());
+    p.gateway.remote_withdraw_request(&origin_id, "s-34");
+    net.settle().await;
+
+    // Drop s-2's resolution and deliver s-3's resolution to trigger a same-session RESYNC whose
+    // snapshot (s-4..s-33) displaces s-34 from Origin's `m.reserved`.
+    net.fault_down("origin", "peer", t::REQUEST_RESOLVED, DeliveryAction::Drop);
+    o.gateway
+        .resolve_and_wait("s-2", Resolution::AnsweredElsewhere("iPhone 15".into()))
+        .await;
+    o.gateway
+        .resolve_and_wait("s-3", Resolution::AnsweredElsewhere("iPhone 15".into()))
+        .await;
+    net.settle_until(|| {
+        !net.messages("origin", "peer", false, t::RESYNC).is_empty()
+            && p.host
+                .remote_values("outcome")
+                .iter()
+                .any(|v| v["id"] == "s-3")
+    })
+    .await;
+    advance(15).await;
+    assert!(
+        p.host
+            .remote_values("outcome")
+            .iter()
+            .all(|v| v["id"] != "s-34"),
+        "still-pending displaced s-34 must not falsely expire"
+    );
+
+    // Resolving s-34 on Origin must still push REQUEST_RESOLVED without another HELLO.
+    o.gateway
+        .resolve_and_wait("s-34", Resolution::AnsweredElsewhere("Studio Mac".into()))
+        .await;
+    net.settle_until(|| {
+        p.host
+            .remote_values("outcome")
+            .iter()
+            .any(|v| v["id"] == "s-34" && v["how"] == "answeredElsewhere")
+    })
+    .await;
+    assert!(p.host.remote_held_ids(&origin_id).is_empty());
+
+    // Evicting a previously displaced ID from Origin's outcome store and triggering another
+    // snapshot must prune it from Origin's `m.held` rather than leaking across a long session.
+    let (done, wait) = oneshot::channel();
+    let peer_key = peer_host::recipient(&p.mac_id);
+    o.gateway
+        .cmd
+        .send(Cmd::Run(Box::new(move |actor| {
+            let mut next = actor.store.mesh.clone();
+            next.outcomes.remove("s-34");
+            actor.store.save_mesh(next).unwrap();
+            actor.send_mac_snapshot(&peer_key);
+            let still_held = actor
+                .mac_receiver(&peer_key)
+                .is_some_and(|m| m.held.contains(&"s-34".to_string()));
+            let _ = done.send(still_held);
+        })))
+        .unwrap();
+    assert!(
+        !wait.await.unwrap(),
+        "snapshot must prune evicted non-pending IDs from Origin m.held"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn vanished_dismissed_request_resumes_and_converges_when_full_snapshot_drains() {
+    let net = TestMultiplex::new(&["origin", "peer"]).await;
+    let o = &net.nodes["origin"];
+    let p = &net.nodes["peer"];
+    let origin_id = o.mac_id.clone();
+    net.ready_pair("origin", "peer").await;
+
+    // Fill Origin with exactly MAX_PENDING_PER_PEER (30) pending requests.
+    for n in 1..=30 {
+        deliver(o, &format!("cap-{n}"), &format!("Full {n}"));
+    }
+    net.settle_until(|| p.host.remote_values("body").len() == 30)
+        .await;
+
+    // Reconnect with one genuinely vanished dismissed ID alongside the 30 pending requests.
+    p.host
+        .remote_tracked
+        .lock()
+        .unwrap()
+        .entry(origin_id.clone())
+        .or_default()
+        .insert("vanished-under-cap".into());
+    p.host
+        .remote_dismissed
+        .lock()
+        .unwrap()
+        .entry(origin_id.clone())
+        .or_default()
+        .insert("vanished-under-cap".into());
+    net.offline("peer");
+    net.settle().await;
+    net.online("peer").await;
+    advance(16).await;
+    assert!(
+        p.host
+            .remote_values("outcome")
+            .iter()
+            .all(|v| v["id"] != "vanished-under-cap"),
+        "while snapshot is full, vanished-under-cap stays safely paused"
+    );
+
+    // Resolving one visible request drops pending below 30 -> event-driven RESYNC delivers a
+    // non-truncated 29-item snapshot, resuming probing and converging without a disconnect.
+    let resync_before = net.messages("origin", "peer", false, t::RESYNC).len();
+    o.gateway
+        .resolve_and_wait("cap-1", Resolution::AnsweredElsewhere("iPhone 15".into()))
+        .await;
+    net.settle_until(|| net.messages("origin", "peer", false, t::RESYNC).len() > resync_before)
+        .await;
+    advance(16).await;
+    net.settle_until(|| {
+        p.host
+            .remote_values("outcome")
+            .iter()
+            .any(|v| v["id"] == "vanished-under-cap" && v["cancelReason"] == "origin_unresolved")
+    })
+    .await;
+    assert!(p.host.remote_held_ids(&origin_id).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn paused_resync_recovers_dropped_resolution_for_dismissed_requests() {
+    let net = TestMultiplex::new(&["origin", "peer"]).await;
+    let o = &net.nodes["origin"];
+    let p = &net.nodes["peer"];
+    let origin_id = o.mac_id.clone();
+    net.ready_pair("origin", "peer").await;
+
+    deliver(o, "paused-a", "First dismissed");
+    deliver(o, "paused-b", "Second dismissed");
+    net.settle_until(|| p.host.remote_values("body").len() == 2)
+        .await;
+
+    for id in ["paused-a", "paused-b"] {
+        p.host
+            .remote_tracked
+            .lock()
+            .unwrap()
+            .entry(origin_id.clone())
+            .or_default()
+            .insert(id.into());
+        p.host
+            .remote_dismissed
+            .lock()
+            .unwrap()
+            .entry(origin_id.clone())
+            .or_default()
+            .insert(id.into());
+        p.gateway.remote_withdraw_request(&origin_id, id);
+    }
+    net.settle().await;
+
+    // Enable receive pause and complete its HELLO + paused snapshot.
+    p.gateway
+        .mac_set_receive_paused(&origin_id, true)
+        .await
+        .unwrap();
+    net.settle_until(|| {
+        net.messages("origin", "peer", false, t::HELLO)
+            .last()
+            .is_some_and(|h| h["receivePaused"] == true)
+    })
+    .await;
+    advance(1).await;
+
+    // Drop A's REQUEST_RESOLVED (rev n+1), then let B's (rev n+2) force a paused RESYNC.
+    net.fault_down("origin", "peer", t::REQUEST_RESOLVED, DeliveryAction::Drop);
+    o.gateway
+        .resolve_and_wait(
+            "paused-a",
+            Resolution::AnsweredElsewhere("iPhone 15".into()),
+        )
+        .await;
+    o.gateway
+        .resolve_and_wait(
+            "paused-b",
+            Resolution::AnsweredElsewhere("Studio Mac".into()),
+        )
+        .await;
+
+    net.settle_until(|| {
+        let outcomes = p.host.remote_values("outcome");
+        outcomes.iter().any(|v| v["id"] == "paused-a")
+            && outcomes.iter().any(|v| v["id"] == "paused-b")
+    })
+    .await;
+    assert!(p.host.remote_held_ids(&origin_id).is_empty());
+}

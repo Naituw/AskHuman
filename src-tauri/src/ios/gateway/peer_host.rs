@@ -121,12 +121,11 @@ impl Actor {
                 let m = rt.mac_receiver.as_mut()?;
                 let admitted = m.reserved.remove(&result.id);
                 m.confirmed.remove(&result.id);
-                let held = m
-                    .held
-                    .iter()
-                    .position(|id| *id == result.id)
-                    .map(|index| m.held.swap_remove(index));
-                (!approval_phone_only && (admitted || held.is_some())).then(|| {
+                // Keep `m.held` intact for the current HELLO session so a later same-session
+                // RESYNC snapshot (including while receive_paused) still returns outcomes whose
+                // REQUEST_RESOLVED was lost in flight. The next HELLO replaces `m.held`.
+                let held = m.held.contains(&result.id);
+                (!approval_phone_only && (admitted || held)).then(|| {
                     m.inbox_rev += 1;
                     (key.clone(), m.inbox_rev)
                 })
@@ -225,10 +224,38 @@ impl Actor {
             inline_views: Vec::new(),
         };
         if self.send(key, &snapshot) {
-            let m = self.receiver_mut(key).unwrap();
-            m.reserved = snapshot.items.into_iter().map(|s| s.id).collect();
-            m.confirmed.retain(|id| m.reserved.contains(id));
-            m.synced = true;
+            let now = self.now();
+            let new_reserved: std::collections::HashSet<String> =
+                snapshot.items.into_iter().map(|s| s.id).collect();
+            let (old_held, old_reserved) = {
+                let m = self.receiver_mut(key).unwrap();
+                let old_reserved = std::mem::replace(&mut m.reserved, new_reserved);
+                m.confirmed.retain(|id| m.reserved.contains(id));
+                m.synced = true;
+                (std::mem::take(&mut m.held), old_reserved)
+            };
+            // Retain only IDs that are still pending or still have a fresh replayable outcome so
+            // long-lived sessions never accumulate evicted IDs in `m.held`.
+            let mut next_held: Vec<String> = old_held
+                .into_iter()
+                .filter(|id| {
+                    self.requests.find(id).is_some()
+                        || self.store.mesh.outcomes.get(id).is_some_and(|saved| {
+                            !saved.approval_phone_only
+                                && mesh::MultiplexState::outcome_fresh(saved, now)
+                        })
+                })
+                .collect();
+            let displaced_pending: Vec<String> = old_reserved
+                .into_iter()
+                .filter(|id| {
+                    !self.mac_receiver(key).unwrap().reserved.contains(id)
+                        && self.requests.find(id).is_some()
+                        && !next_held.contains(id)
+                })
+                .collect();
+            next_held.extend(displaced_pending);
+            self.receiver_mut(key).unwrap().held = next_held;
         }
     }
 

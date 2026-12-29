@@ -1,7 +1,7 @@
 //! Test helpers for the gateway: a virtual-clock host, a recording push client and `TestPhone`,
 //! a phone-side implementation of the protocol built on the same crypto as the Mac.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -136,6 +136,10 @@ pub struct TestHost {
     pub session_edit_refusal: Mutex<Option<String>>,
     /// Virtual time `session_edit` takes (a title waits for the Agent's terminal).
     pub session_edit_delay_ms: AtomicU64,
+    /// Request IDs this test host still tracks for terminal outcome reconciliation per origin.
+    pub remote_tracked: Mutex<HashMap<String, BTreeSet<String>>>,
+    /// Request IDs locally dismissed on this test host (refused popup admission on upsert).
+    pub remote_dismissed: Mutex<HashMap<String, BTreeSet<String>>>,
     /// What makes the previews (`Host::preview_maker`): counts, can be held back and scripted.
     pub previews: Arc<FakePreviews>,
 }
@@ -294,6 +298,8 @@ impl TestHost {
             session_edits: Mutex::new(Vec::new()),
             session_edit_refusal: Mutex::new(None),
             session_edit_delay_ms: AtomicU64::new(0),
+            remote_tracked: Mutex::new(HashMap::new()),
+            remote_dismissed: Mutex::new(HashMap::new()),
             previews: FakePreviews::new(),
         })
     }
@@ -381,6 +387,27 @@ impl TestHost {
 
 #[async_trait]
 impl Host for TestHost {
+    fn remote_held_ids(&self, origin: &str) -> Vec<String> {
+        self.remote_tracked
+            .lock()
+            .unwrap()
+            .get(origin)
+            .map(|ids| ids.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+    fn on_remote_upsert(
+        &self,
+        origin: &str,
+        summary: &wire::RequestSummary,
+        _from_snapshot: bool,
+    ) -> bool {
+        !self
+            .remote_dismissed
+            .lock()
+            .unwrap()
+            .get(origin)
+            .is_some_and(|ids| ids.contains(&summary.id))
+    }
     fn on_mac_pairing_request(&self, request: &super::MacPairingRequest) {
         self.mac_requests.lock().unwrap().push(request.clone());
     }
@@ -391,6 +418,12 @@ impl Host for TestHost {
         self.remote_event(id, "body", serde_json::json!(v));
     }
     fn on_remote_resolved(&self, id: &str, v: &wire::ResolvedOutcome) {
+        if let Some(tracked) = self.remote_tracked.lock().unwrap().get_mut(id) {
+            tracked.remove(&v.id);
+        }
+        if let Some(dismissed) = self.remote_dismissed.lock().unwrap().get_mut(id) {
+            dismissed.remove(&v.id);
+        }
         self.remote_event(id, "outcome", serde_json::json!(v));
     }
     fn on_remote_connection(&self, id: &str, online: bool) {

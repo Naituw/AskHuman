@@ -2093,12 +2093,16 @@ async fn live_update_handoff_reconciles_shown_note_and_ask_settled_during_suspen
 }
 
 #[cfg(unix)]
-fn start_clocked_daemon_gateway(
+fn start_clocked_daemon_gateway_with_transport(
     dir: &std::path::Path,
     broker: &crate::ios::transport::LoopbackBroker,
     daemon_state: &Arc<ServerState>,
     clock_start: tokio::time::Instant,
-) -> Arc<crate::ios::gateway::IosGateway> {
+) -> (
+    Arc<crate::ios::gateway::IosGateway>,
+    Arc<crate::ios::transport::LoopbackTransport>,
+    String,
+) {
     let store = crate::ios::store::Store::open_with(dir.to_path_buf(), false);
     let mac_id = store.state.mac_id.clone();
     let will = crate::ios::transport::Will {
@@ -2117,7 +2121,7 @@ fn start_clocked_daemon_gateway(
     let id = format!("mac-{mac_id}");
     let prefix = format!("ah/{}/", testkit::USER);
     let (transport, events) = broker.connect(&id, Some(will), Some(&prefix));
-    Arc::new(crate::ios::gateway::IosGateway::start(
+    let gateway = Arc::new(crate::ios::gateway::IosGateway::start(
         crate::ios::gateway::GatewayDeps {
             host: Arc::new(ClockedDaemonHost {
                 inner: host(daemon_state),
@@ -2125,11 +2129,73 @@ fn start_clocked_daemon_gateway(
             }),
             cfg: testkit::test_config(),
             store,
-            transport,
+            transport: transport.clone(),
             events,
             pusher: Arc::new(testkit::FakePusher::default()),
         },
-    ))
+    ));
+    (gateway, transport, mac_id)
+}
+
+#[cfg(unix)]
+fn start_clocked_daemon_gateway(
+    dir: &std::path::Path,
+    broker: &crate::ios::transport::LoopbackBroker,
+    daemon_state: &Arc<ServerState>,
+    clock_start: tokio::time::Instant,
+) -> Arc<crate::ios::gateway::IosGateway> {
+    start_clocked_daemon_gateway_with_transport(dir, broker, daemon_state, clock_start).0
+}
+
+#[cfg(unix)]
+fn uplink_hellos(
+    broker: &crate::ios::transport::LoopbackBroker,
+    origin_dir: &std::path::Path,
+    desktop_mac_id: &str,
+    origin_id: &str,
+) -> Vec<serde_json::Value> {
+    let keys = crate::ios::store::Store::open_with(origin_dir.to_path_buf(), false)
+        .mesh_peer_keys(desktop_mac_id)
+        .unwrap()
+        .clone();
+    let topic = wire::topic_up(testkit::USER, origin_id);
+    broker
+        .trace()
+        .into_iter()
+        .filter(|(t, _)| t == &topic)
+        .filter_map(|(_, bytes)| {
+            let frame = crate::ios::envelope::parse_frame(&bytes).ok()?;
+            let opened = crate::ios::envelope::open_message(
+                &keys.p2m,
+                crate::ios::envelope::Scope::Topic(&topic),
+                &frame,
+            )
+            .ok()?;
+            let plain = match opened {
+                crate::ios::envelope::Opened::Message(p)
+                | crate::ios::envelope::Opened::Blob { head: p, .. } => p,
+            };
+            (plain.t == wire::t::HELLO).then_some(plain.b)
+        })
+        .collect()
+}
+
+#[cfg(unix)]
+async fn wait_peer_offline(gateway: &crate::ios::gateway::IosGateway, origin_id: &str) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if gateway.state().await.is_some_and(|s| {
+                s.mac_peers
+                    .iter()
+                    .any(|p| p.peer.host_id == origin_id && !p.hello_ready)
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("peer gateway observed offline state before virtual deadline");
 }
 
 #[cfg(unix)]
@@ -2776,4 +2842,749 @@ async fn connected_adopted_v6_host_does_not_acknowledge_remote_requests() {
         !host(&state).on_remote_upsert("origin", &summary, false),
         "a connected legacy v6 host must never acknowledge remote request admission"
     );
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn dismissed_shown_ask_and_note_reconcile_after_second_disconnect_in_same_process() {
+    use crate::ios::gateway::requests::{DeliverRequest, Resolution, Sink};
+    use crate::onboarding::testutil;
+    if !testutil::in_child() {
+        run_in_child_with_display(
+            module_path!(),
+            "dismissed_shown_ask_and_note_reconcile_after_second_disconnect_in_same_process",
+        );
+        return;
+    }
+    testutil::throwaway_home();
+
+    let clock_start = tokio::time::Instant::now();
+    let mut net = TestMultiplex::new(&["origin", "desktop"]).await;
+    net.nodes["origin"].host.set_alert_after(120);
+    net.pair("origin", "desktop").await;
+    let origin_id = net.nodes["origin"].mac_id.clone();
+    let origin_dir = net.nodes["origin"].dir.path().to_path_buf();
+
+    let desktop_fixture = net.nodes.remove("desktop").unwrap();
+    desktop_fixture.gateway.suspend().await.unwrap();
+    let desktop_dir = desktop_fixture.dir;
+    let broker = desktop_fixture.broker;
+
+    let state = super::super::test_state(desktop_dir.path());
+    state.draining.store(false, Ordering::SeqCst);
+    {
+        let mut cfg = state.config.lock().unwrap();
+        cfg.general.history_limit = 50;
+        cfg.general.new_window_design = true;
+        cfg.channels.popup.enabled = true;
+        cfg.channels.ios = testkit::test_config();
+    }
+    let (popup_tx, mut popup_rx) = tokio::sync::mpsc::unbounded_channel();
+    {
+        let mut inbox = state.popup_inbox.lock().unwrap();
+        let lease = inbox.start().unwrap();
+        inbox
+            .connect_protocol(&lease.token, popup_tx, crate::ipc::PROTOCOL_VERSION)
+            .unwrap();
+        inbox.set_effective_persistent(true);
+    }
+    assert!(matches!(
+        popup_rx.recv().await,
+        Some(ServerMsg::PopupHostAccepted { .. })
+    ));
+
+    let (gw, desktop_transport, desktop_mac_id) = start_clocked_daemon_gateway_with_transport(
+        desktop_dir.path(),
+        &broker,
+        &state,
+        clock_start,
+    );
+    reconcile_ios_gateway(&state, |_, _| gw.clone())
+        .await
+        .unwrap();
+    wait_peer_ready(&gw, &origin_id).await;
+
+    let make_note = |id: &str, text: &str| {
+        let (ask, mut view) = testkit::sample_ask(id);
+        let mut note = (*ask).clone();
+        note.r#async = true;
+        note.message.text = text.into();
+        view.popup_kind = Some("note".into());
+        let ask_view = view.ask.as_mut().unwrap();
+        ask_view.r#async = true;
+        ask_view.message.text = text.into();
+        (Arc::new(note), view)
+    };
+    let (ask_req, ask_view) = testkit::sample_ask("ask-live-dismissed");
+    let (note_req, note_view) = make_note("note-live-dismissed", "Same-process dismissed note");
+    let (unseen_req, unseen_view) = testkit::sample_ask("ask-live-unseen");
+    for (ask, view) in [
+        (ask_req, ask_view),
+        (note_req, note_view),
+        (unseen_req, unseen_view),
+    ] {
+        net.nodes["origin"].gateway.deliver(DeliverRequest {
+            view,
+            ask: Some(ask),
+            sink: Sink::Ask(testkit::FakeAsk::new()),
+            assets: vec![],
+            deadline_ms: None,
+        });
+    }
+    net.settle_until(|| {
+        [
+            "ask-live-dismissed",
+            "note-live-dismissed",
+            "ask-live-unseen",
+        ]
+        .iter()
+        .all(|id| {
+            state
+                .registry
+                .remote_by_origin(&origin_id, id)
+                .is_some_and(|e| e.mirror.lock().unwrap().view.is_some())
+        })
+    })
+    .await;
+
+    let ask_entry = state
+        .registry
+        .remote_by_origin(&origin_id, "ask-live-dismissed")
+        .unwrap();
+    let note_entry = state
+        .registry
+        .remote_by_origin(&origin_id, "note-live-dismissed")
+        .unwrap();
+    let unseen_entry = state
+        .registry
+        .remote_by_origin(&origin_id, "ask-live-unseen")
+        .unwrap();
+
+    for entry in [&ask_entry, &note_entry] {
+        super::super::ios_multiplex::popup_op(
+            &state,
+            &DesktopOp::PopupSeen {
+                request: entry.request.clone(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(entry.shown.load(Ordering::SeqCst));
+    }
+    assert!(!unseen_entry.shown.load(Ordering::SeqCst));
+
+    for entry in [&ask_entry, &note_entry, &unseen_entry] {
+        super::super::ios_multiplex::popup_op(
+            &state,
+            &DesktopOp::PopupClosed {
+                request: entry.request.clone(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!entry.held.load(Ordering::SeqCst));
+    }
+    assert!(
+        super::super::replacement_drain_ready(&state),
+        "dismissed shown mirrors must not block drain readiness"
+    );
+    assert!(!state.remote.busy(&state.registry));
+    while popup_rx.try_recv().is_ok() {}
+
+    // Disconnect #1 (peer drops broker link) -> Reconnect #1 while all three stay pending on Origin.
+    broker.drop_connection(&format!("mac-{desktop_mac_id}"));
+    wait_peer_offline(&gw, &origin_id).await;
+    desktop_transport.reconnect();
+    wait_peer_ready(&gw, &origin_id).await;
+
+    while let Ok(msg) = popup_rx.try_recv() {
+        assert!(
+            !matches!(msg, ServerMsg::Show(_)),
+            "Reconnect #1 must not reopen a phantom popup for locally dismissed requests"
+        );
+    }
+    for (id, entry) in [
+        ("ask-live-dismissed", &ask_entry),
+        ("note-live-dismissed", &note_entry),
+        ("ask-live-unseen", &unseen_entry),
+    ] {
+        assert!(!entry.held.load(Ordering::SeqCst), "{id} must stay hidden");
+        assert!(
+            state
+                .popup_inbox
+                .lock()
+                .unwrap()
+                .get(&entry.request.ui_key)
+                .is_none(),
+            "{id} must not be enqueued into popup_inbox"
+        );
+        assert!(
+            !net.nodes["origin"].gateway.has_admitted_mac_peer(id).await,
+            "{id} must not be acknowledged as an admitted popup"
+        );
+    }
+    assert!(super::super::replacement_drain_ready(&state));
+
+    // Disconnect #2 (origin goes offline) -> Origin settles all three -> Reconnect #2.
+    net.offline("origin");
+    wait_peer_offline(&gw, &origin_id).await;
+    net.nodes["origin"]
+        .gateway
+        .resolve_and_wait(
+            "ask-live-dismissed",
+            Resolution::AnsweredElsewhere("iPhone 15".into()),
+        )
+        .await;
+    net.nodes["origin"]
+        .gateway
+        .resolve_and_wait(
+            "note-live-dismissed",
+            Resolution::AnsweredElsewhere("Studio Mac".into()),
+        )
+        .await;
+    net.nodes["origin"]
+        .gateway
+        .resolve_and_wait("ask-live-unseen", Resolution::Expired)
+        .await;
+    net.nodes["origin"].transport.reconnect();
+    wait_peer_ready(&gw, &origin_id).await;
+
+    net.settle_until(|| {
+        [
+            "ask-live-dismissed",
+            "note-live-dismissed",
+            "ask-live-unseen",
+        ]
+        .iter()
+        .all(|id| state.registry.remote_by_origin(&origin_id, id).is_none())
+    })
+    .await;
+
+    while let Ok(msg) = popup_rx.try_recv() {
+        assert!(
+            !matches!(msg, ServerMsg::Show(_)),
+            "Reconnect #2 must not reopen any phantom popup"
+        );
+    }
+    assert_eq!(crate::history::count(), 2);
+
+    let kept_ask = crate::history::entry_by_id(&format!("mac:{origin_id}:ask-live-dismissed"))
+        .expect("dismissed shown ask must record outcome after second disconnect");
+    assert!(!kept_ask.r#async);
+    assert_eq!(
+        kept_ask.remote.as_ref().unwrap().outcome,
+        crate::history::RemoteOutcome::AnsweredElsewhere
+    );
+    assert_eq!(
+        kept_ask.remote.as_ref().unwrap().by.as_deref(),
+        Some("iPhone 15")
+    );
+
+    let kept_note = crate::history::entry_by_id(&format!("mac:{origin_id}:note-live-dismissed"))
+        .expect("dismissed shown --no-reply note must record outcome after second disconnect");
+    assert!(kept_note.r#async);
+    assert_eq!(kept_note.message.text, "Same-process dismissed note");
+    assert_eq!(
+        kept_note.remote.as_ref().unwrap().outcome,
+        crate::history::RemoteOutcome::AnsweredElsewhere
+    );
+    assert_eq!(
+        kept_note.remote.as_ref().unwrap().by.as_deref(),
+        Some("Studio Mac")
+    );
+    assert!(
+        crate::history::entry_by_id(&format!("mac:{origin_id}:ask-live-unseen")).is_none(),
+        "unseen dismissed ask must still be omitted from history"
+    );
+
+    // Clean cleanup: no tracked IDs remain and Disconnect #3 -> Reconnect #3 sends empty HELLO.
+    assert!(state
+        .remote
+        .held_ids(&state.registry, &origin_id)
+        .is_empty());
+    let hellos_before_r3 = uplink_hellos(&broker, &origin_dir, &desktop_mac_id, &origin_id).len();
+    broker.drop_connection(&format!("mac-{desktop_mac_id}"));
+    wait_peer_offline(&gw, &origin_id).await;
+    desktop_transport.reconnect();
+    wait_peer_ready(&gw, &origin_id).await;
+    let hellos_after_r3 = uplink_hellos(&broker, &origin_dir, &desktop_mac_id, &origin_id);
+    assert!(hellos_after_r3.len() > hellos_before_r3);
+    let last_hello = hellos_after_r3.last().unwrap();
+    assert!(
+        last_hello
+            .get("heldRequestIds")
+            .and_then(|v| v.as_array())
+            .is_none_or(|ids| ids.is_empty()),
+        "subsequent HELLO must not leak already-resolved request IDs: {last_hello}"
+    );
+
+    gw.suspend().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn restored_dismissed_shown_ask_and_note_reconcile_after_second_disconnect() {
+    use crate::ios::gateway::requests::{DeliverRequest, Resolution, Sink};
+    use crate::onboarding::testutil;
+    if !testutil::in_child() {
+        run_in_child_with_display(
+            module_path!(),
+            "restored_dismissed_shown_ask_and_note_reconcile_after_second_disconnect",
+        );
+        return;
+    }
+    testutil::throwaway_home();
+
+    let clock_start = tokio::time::Instant::now();
+    let mut net = TestMultiplex::new(&["origin", "desktop"]).await;
+    net.nodes["origin"].host.set_alert_after(120);
+    net.pair("origin", "desktop").await;
+    let origin_id = net.nodes["origin"].mac_id.clone();
+    let origin_dir = net.nodes["origin"].dir.path().to_path_buf();
+
+    let desktop_fixture = net.nodes.remove("desktop").unwrap();
+    desktop_fixture.gateway.suspend().await.unwrap();
+    let desktop_dir = desktop_fixture.dir;
+    let broker = desktop_fixture.broker;
+
+    let attach_persistent_popup_host = |daemon_state: &Arc<ServerState>| {
+        let (popup_tx, popup_rx) = tokio::sync::mpsc::unbounded_channel();
+        {
+            let mut inbox = daemon_state.popup_inbox.lock().unwrap();
+            let lease = inbox.start().unwrap();
+            inbox
+                .connect_protocol(&lease.token, popup_tx, crate::ipc::PROTOCOL_VERSION)
+                .unwrap();
+            inbox.set_effective_persistent(true);
+        }
+        popup_rx
+    };
+
+    let state = super::super::test_state(desktop_dir.path());
+    state.draining.store(false, Ordering::SeqCst);
+    {
+        let mut cfg = state.config.lock().unwrap();
+        cfg.general.history_limit = 50;
+        cfg.general.new_window_design = true;
+        cfg.channels.popup.enabled = true;
+        cfg.channels.ios = testkit::test_config();
+    }
+    let _popup_rx1 = attach_persistent_popup_host(&state);
+    let gw1 = reconcile_ios_gateway(&state, |st, _| {
+        start_clocked_daemon_gateway(desktop_dir.path(), &broker, st, clock_start)
+    })
+    .await
+    .unwrap();
+    wait_peer_ready(&gw1, &origin_id).await;
+
+    let make_note = |id: &str, text: &str| {
+        let (ask, mut view) = testkit::sample_ask(id);
+        let mut note = (*ask).clone();
+        note.r#async = true;
+        note.message.text = text.into();
+        view.popup_kind = Some("note".into());
+        let ask_view = view.ask.as_mut().unwrap();
+        ask_view.r#async = true;
+        ask_view.message.text = text.into();
+        (Arc::new(note), view)
+    };
+    let (ask_req, ask_view) = testkit::sample_ask("ask-restored-dismissed");
+    let (note_req, note_view) = make_note("note-restored-dismissed", "Restored dismissed note");
+    let (cancel_note_req, cancel_note_view) =
+        make_note("note-restored-cancelled", "Restored cancelled note");
+    for (ask, view) in [
+        (ask_req, ask_view),
+        (note_req, note_view),
+        (cancel_note_req, cancel_note_view),
+    ] {
+        net.nodes["origin"].gateway.deliver(DeliverRequest {
+            view,
+            ask: Some(ask),
+            sink: Sink::Ask(testkit::FakeAsk::new()),
+            assets: vec![],
+            deadline_ms: None,
+        });
+    }
+    net.settle_until(|| {
+        [
+            "ask-restored-dismissed",
+            "note-restored-dismissed",
+            "note-restored-cancelled",
+        ]
+        .iter()
+        .all(|id| {
+            state
+                .registry
+                .remote_by_origin(&origin_id, id)
+                .is_some_and(|e| e.mirror.lock().unwrap().view.is_some())
+        })
+    })
+    .await;
+
+    for id in [
+        "ask-restored-dismissed",
+        "note-restored-dismissed",
+        "note-restored-cancelled",
+    ] {
+        let entry = state.registry.remote_by_origin(&origin_id, id).unwrap();
+        super::super::ios_multiplex::popup_op(
+            &state,
+            &DesktopOp::PopupSeen {
+                request: entry.request.clone(),
+            },
+        )
+        .await
+        .unwrap();
+        super::super::ios_multiplex::popup_op(
+            &state,
+            &DesktopOp::PopupClosed {
+                request: entry.request.clone(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!entry.held.load(Ordering::SeqCst));
+        assert!(entry.shown.load(Ordering::SeqCst));
+    }
+    assert!(super::super::replacement_drain_ready(&state));
+
+    // Live-update handoff while all three dismissed shown mirrors are still pending on Origin.
+    gw1.suspend().await.unwrap();
+    let recovery_path = desktop_dir.path().join("recovery.sqlite3");
+    let store = crate::daemon::recovery::Store::open(&recovery_path).unwrap();
+    store
+        .set_metadata("multiplex_checkpoint", &state.remote.checkpoint(&state))
+        .unwrap();
+    drop(store);
+    drop(state);
+
+    let mut successor = super::super::test_state(desktop_dir.path());
+    successor.draining.store(false, Ordering::SeqCst);
+    {
+        let mut cfg = successor.config.lock().unwrap();
+        cfg.general.history_limit = 50;
+        cfg.general.new_window_design = true;
+        cfg.channels.popup.enabled = true;
+        cfg.channels.ios = testkit::test_config();
+    }
+    let mut popup_rx = attach_persistent_popup_host(&successor);
+    assert!(matches!(
+        popup_rx.recv().await,
+        Some(ServerMsg::PopupHostAccepted { .. })
+    ));
+    let runtime =
+        super::super::live_update::Runtime::open_at(&recovery_path, &successor.registry).unwrap();
+    runtime.restore_handoff_state(&successor).unwrap();
+    Arc::get_mut(&mut successor).unwrap().recovery = Some(runtime.clone());
+    runtime.restore(&successor).await.unwrap();
+    assert!(super::super::replacement_drain_ready(&successor));
+
+    // Reconnect #1 on the restored daemon while all three requests remain pending on Origin.
+    let (gw2, desktop_transport, desktop_mac_id) = start_clocked_daemon_gateway_with_transport(
+        desktop_dir.path(),
+        &broker,
+        &successor,
+        clock_start,
+    );
+    reconcile_ios_gateway(&successor, |_, _| gw2.clone())
+        .await
+        .unwrap();
+    wait_peer_ready(&gw2, &origin_id).await;
+
+    while let Ok(msg) = popup_rx.try_recv() {
+        assert!(
+            !matches!(msg, ServerMsg::Show(_)),
+            "restored dismissed mirrors must not open phantom popups on Reconnect #1"
+        );
+    }
+    for id in [
+        "ask-restored-dismissed",
+        "note-restored-dismissed",
+        "note-restored-cancelled",
+    ] {
+        let entry = successor
+            .registry
+            .remote_by_origin(&origin_id, id)
+            .expect("restored dismissed mirror remains tracked while pending");
+        assert!(!entry.held.load(Ordering::SeqCst));
+        assert!(entry.shown.load(Ordering::SeqCst));
+        assert!(successor
+            .popup_inbox
+            .lock()
+            .unwrap()
+            .get(&entry.request.ui_key)
+            .is_none());
+        assert!(!net.nodes["origin"].gateway.has_admitted_mac_peer(id).await);
+    }
+    assert!(super::super::replacement_drain_ready(&successor));
+
+    // Disconnect #2 -> Origin settles all three -> Reconnect #2.
+    broker.drop_connection(&format!("mac-{desktop_mac_id}"));
+    wait_peer_offline(&gw2, &origin_id).await;
+    net.nodes["origin"]
+        .gateway
+        .resolve_and_wait(
+            "ask-restored-dismissed",
+            Resolution::AnsweredElsewhere("iPhone 15".into()),
+        )
+        .await;
+    net.nodes["origin"]
+        .gateway
+        .resolve_and_wait(
+            "note-restored-dismissed",
+            Resolution::AnsweredElsewhere("Studio Mac".into()),
+        )
+        .await;
+    net.nodes["origin"]
+        .gateway
+        .resolve_and_wait(
+            "note-restored-cancelled",
+            Resolution::Cancelled("Popup".into()),
+        )
+        .await;
+    desktop_transport.reconnect();
+    wait_peer_ready(&gw2, &origin_id).await;
+
+    net.settle_until(|| {
+        [
+            "ask-restored-dismissed",
+            "note-restored-dismissed",
+            "note-restored-cancelled",
+        ]
+        .iter()
+        .all(|id| {
+            successor
+                .registry
+                .remote_by_origin(&origin_id, id)
+                .is_none()
+        })
+    })
+    .await;
+
+    while let Ok(msg) = popup_rx.try_recv() {
+        assert!(
+            !matches!(msg, ServerMsg::Show(_)),
+            "Reconnect #2 must not open any phantom popup"
+        );
+    }
+    assert_eq!(crate::history::count(), 2);
+
+    let kept_ask = crate::history::entry_by_id(&format!("mac:{origin_id}:ask-restored-dismissed"))
+        .expect("restored dismissed shown ask must record outcome after second disconnect");
+    assert!(!kept_ask.r#async);
+    assert_eq!(
+        kept_ask.remote.as_ref().unwrap().outcome,
+        crate::history::RemoteOutcome::AnsweredElsewhere
+    );
+    assert_eq!(
+        kept_ask.remote.as_ref().unwrap().by.as_deref(),
+        Some("iPhone 15")
+    );
+
+    let kept_note =
+        crate::history::entry_by_id(&format!("mac:{origin_id}:note-restored-dismissed"))
+            .expect("restored dismissed shown note must record outcome after second disconnect");
+    assert!(kept_note.r#async);
+    assert_eq!(kept_note.message.text, "Restored dismissed note");
+    assert_eq!(
+        kept_note.remote.as_ref().unwrap().outcome,
+        crate::history::RemoteOutcome::AnsweredElsewhere
+    );
+    assert_eq!(
+        kept_note.remote.as_ref().unwrap().by.as_deref(),
+        Some("Studio Mac")
+    );
+    assert!(
+        crate::history::entry_by_id(&format!("mac:{origin_id}:note-restored-cancelled")).is_none(),
+        "cancelled note must be omitted from history while still cleaning up"
+    );
+
+    // Disconnect #3 -> Reconnect #3 confirms zero leaked IDs in HELLO.
+    assert!(successor
+        .remote
+        .held_ids(&successor.registry, &origin_id)
+        .is_empty());
+    let hellos_before_r3 = uplink_hellos(&broker, &origin_dir, &desktop_mac_id, &origin_id).len();
+    broker.drop_connection(&format!("mac-{desktop_mac_id}"));
+    wait_peer_offline(&gw2, &origin_id).await;
+    desktop_transport.reconnect();
+    wait_peer_ready(&gw2, &origin_id).await;
+    let hellos_after_r3 = uplink_hellos(&broker, &origin_dir, &desktop_mac_id, &origin_id);
+    assert!(hellos_after_r3.len() > hellos_before_r3);
+    let last_hello = hellos_after_r3.last().unwrap();
+    assert!(
+        last_hello
+            .get("heldRequestIds")
+            .and_then(|v| v.as_array())
+            .is_none_or(|ids| ids.is_empty()),
+        "subsequent HELLO must not leak already-resolved restored request IDs: {last_hello}"
+    );
+
+    gw2.suspend().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn mac_revoke_without_active_gateway_session_cleans_up_dismissed_mirrors() {
+    use crate::onboarding::testutil;
+    if !testutil::in_child() {
+        run_in_child_with_display(
+            module_path!(),
+            "mac_revoke_without_active_gateway_session_cleans_up_dismissed_mirrors",
+        );
+        return;
+    }
+    testutil::throwaway_home();
+
+    let net = TestMultiplex::new(&["origin", "desktop"]).await;
+    net.pair("origin", "desktop").await;
+    let origin_id = net.nodes["origin"].mac_id.clone();
+    let desktop_dir = net.nodes["desktop"].dir.path().to_path_buf();
+    let desktop_broker = net.nodes["desktop"].broker.clone();
+    net.nodes["desktop"].gateway.suspend().await.unwrap();
+
+    // Start a replacement gateway configured for a different broker so `active_pair(&origin_id)`
+    // is false and `host_sessions` has no session for `origin_id` (simulating a broker switch).
+    let state = super::super::test_state(&desktop_dir);
+    state.draining.store(false, Ordering::SeqCst);
+    let mut switched_cfg = testkit::test_config();
+    switched_cfg.host = "other-broker.example.invalid".into();
+    {
+        let mut cfg = state.config.lock().unwrap();
+        cfg.general.history_limit = 50;
+        cfg.channels.ios = switched_cfg.clone();
+    }
+    let store = crate::ios::store::Store::open_with(desktop_dir.clone(), false);
+    let mac_id = store.state.mac_id.clone();
+    let (transport, events) = desktop_broker.connect(&format!("mac-{mac_id}"), None, None);
+    let gw = Arc::new(crate::ios::gateway::IosGateway::start(
+        crate::ios::gateway::GatewayDeps {
+            host: Arc::new(host(&state)),
+            cfg: switched_cfg,
+            store,
+            transport,
+            events,
+            pusher: Arc::new(testkit::FakePusher::default()),
+        },
+    ));
+    reconcile_ios_gateway(&state, |_, _| gw.clone())
+        .await
+        .unwrap();
+
+    // Seed a dismissed shown mirror from the old broker's peer.
+    let dismissed = shown_mirror(&state, &origin_id, "stale-broker-ask");
+    dismissed.held.store(false, Ordering::SeqCst);
+    assert_eq!(
+        state.remote.held_ids(&state.registry, &origin_id),
+        ["stale-broker-ask"]
+    );
+
+    // Revoking via the daemon IosOp must clean up the mirror even without an active HostSession.
+    let res = super::handle_ios_op(
+        &state,
+        crate::ipc::IosOp::MacRevoke {
+            host_id: origin_id.clone(),
+        },
+    )
+    .await;
+    assert!(matches!(
+        res,
+        Ok(crate::ipc::IosResult::Done { found: true })
+    ));
+    assert!(state
+        .registry
+        .remote_by_origin(&origin_id, "stale-broker-ask")
+        .is_none());
+    assert!(state
+        .remote
+        .held_ids(&state.registry, &origin_id)
+        .is_empty());
+    assert_eq!(crate::history::count(), 0);
+
+    gw.suspend().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn popup_closed_during_inflight_submission_releases_admission_without_dropping_outbox() {
+    use crate::onboarding::testutil;
+    if !testutil::in_child() {
+        testutil::run_in_child(
+            module_path!(),
+            "popup_closed_during_inflight_submission_releases_admission_without_dropping_outbox",
+        );
+        return;
+    }
+    testutil::throwaway_home();
+
+    let net = TestMultiplex::new(&["origin", "desktop"]).await;
+    net.pair("origin", "desktop").await;
+    let origin = &net.nodes["origin"];
+    let origin_id = origin.mac_id.clone();
+    let peer = &net.nodes["desktop"];
+
+    let (ask, view) = testkit::sample_ask("close-inflight");
+    let sink = testkit::FakeAsk::new();
+    origin
+        .gateway
+        .deliver(crate::ios::gateway::requests::DeliverRequest {
+            view,
+            ask: Some(ask),
+            sink: crate::ios::gateway::requests::Sink::Ask(sink.clone()),
+            assets: vec![],
+            deadline_ms: None,
+        });
+    net.settle_until(|| {
+        peer.host
+            .remote_values("body")
+            .iter()
+            .any(|b| b["id"] == "close-inflight")
+    })
+    .await;
+
+    let state = super::super::test_state(peer.dir.path());
+    state.config.lock().unwrap().channels.ios = testkit::test_config();
+    reconcile_ios_gateway(&state, |_, _| Arc::new(peer.gateway.clone()))
+        .await
+        .unwrap();
+    let form = open_mirror(&state, &origin_id, "close-inflight");
+    form.held.store(true, Ordering::SeqCst);
+
+    // Pause Origin offline so the submission stays in flight when PopupClosed runs.
+    net.offline("origin");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let op = submission(form.request.clone(), "inflight-op");
+    super::super::ios_multiplex::popup_op(&state, &op)
+        .await
+        .unwrap();
+    assert!(peer.gateway.has_pending_outbound());
+
+    super::super::ios_multiplex::popup_op(
+        &state,
+        &DesktopOp::PopupClosed {
+            request: form.request.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!form.held.load(Ordering::SeqCst));
+    assert!(
+        peer.gateway.has_pending_outbound(),
+        "closing a popup with an in-flight submission must keep the submission queued"
+    );
+
+    // Popup admission (`s.held`) must already be cleared on the gateway even before ACK/timeout.
+    assert!(
+        !peer
+            .gateway
+            .peer_holds_request(&origin_id, "close-inflight")
+            .await,
+        "PopupClosed during an in-flight submission must release gateway popup admission"
+    );
+
+    // Reconnecting Origin still commits the in-flight submission cleanly.
+    net.nodes["origin"].transport.reconnect();
+    net.settle_until(|| !sink.results.lock().unwrap().is_empty())
+        .await;
+    assert_eq!(sink.results.lock().unwrap().len(), 1);
 }

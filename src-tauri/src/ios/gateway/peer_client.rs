@@ -18,6 +18,7 @@ struct UnresolvedEntry {
     since_ms: i64,
     empty_replies: u8,
     awaiting_reply: bool,
+    paused_for_truncation: bool,
 }
 
 impl UnresolvedEntry {
@@ -26,6 +27,7 @@ impl UnresolvedEntry {
             since_ms: now,
             empty_replies: 0,
             awaiting_reply: false,
+            paused_for_truncation: false,
         }
     }
 }
@@ -55,6 +57,11 @@ pub(super) struct HostSession {
     held: BTreeSet<String>,
     // IDs missing from the pending snapshot, tracked with bounded outcome probe counts.
     unresolved_held: BTreeMap<String, UnresolvedEntry>,
+    // True when the latest unpaused inbox snapshot hit MAX_PENDING_PER_PEER, so absence from the
+    // snapshot cannot prove a request is no longer pending on Origin.
+    snapshot_truncated: bool,
+    // Guards event-driven inbox RESYNC after a full snapshot drains below MAX_PENDING_PER_PEER.
+    resync_pending: bool,
     last_outcome_query: Option<i64>,
     receive_rev: u64,
     synced_receive_rev: Option<u64>,
@@ -93,14 +100,25 @@ impl HostSession {
         self.last_submit.clear();
         self.history_ops.clear();
         self.asset_link_ops.clear();
+        self.snapshot_truncated = false;
+        self.resync_pending = false;
         self.last_outcome_query = None;
         for entry in self.unresolved_held.values_mut() {
             entry.awaiting_reply = false;
             entry.empty_replies = 0;
+            entry.paused_for_truncation = false;
         }
     }
     pub(super) fn ready(&self) -> bool {
         self.online && self.acked && self.inbox_rev.is_some()
+    }
+    #[cfg(test)]
+    pub(super) fn is_held(&self, id: &str) -> bool {
+        self.held.contains(id)
+    }
+    #[cfg(test)]
+    pub(super) fn is_unresolved(&self, id: &str) -> bool {
+        self.unresolved_held.contains_key(id)
     }
 }
 
@@ -133,8 +151,37 @@ impl IosGateway {
         })));
     }
 
-    /// Withdraw unacknowledged request submissions and local mirror tracking for one remote
-    /// request (used when the user explicitly dismisses a remote popup locally).
+    /// Release popup admission (`held` / body fetch) for one remote request without withdrawing
+    /// an in-flight durable submission or outcome reconciliation.
+    pub fn remote_release_popup(&self, origin: &str, request_id: &str) {
+        let origin = origin.to_owned();
+        let request_id = request_id.to_owned();
+        let _ = self.cmd.send(Cmd::Run(Box::new(move |a| {
+            if let Some(s) = a.host_sessions.get_mut(&origin) {
+                s.held.remove(&request_id);
+                s.bodies.remove(&request_id);
+            }
+        })));
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn peer_holds_request(&self, origin: &str, request_id: &str) -> bool {
+        let origin = origin.to_owned();
+        let request_id = request_id.to_owned();
+        let (tx, rx) = oneshot::channel();
+        let _ = self.cmd.send(Cmd::Run(Box::new(move |a| {
+            let held = a
+                .host_sessions
+                .get(&origin)
+                .is_some_and(|s| s.held.contains(&request_id));
+            let _ = tx.send(held);
+        })));
+        rx.await.unwrap_or(false)
+    }
+
+    /// Withdraw unacknowledged request submissions and popup admission (body fetch / `held`) for
+    /// one remote request while preserving outcome reconciliation for requests still tracked by
+    /// the host (used when the user explicitly dismisses a remote popup locally).
     pub fn remote_withdraw_request(&self, origin: &str, request_id: &str) {
         let origin = origin.to_owned();
         let request_id = request_id.to_owned();
@@ -339,7 +386,7 @@ impl Actor {
     pub(super) fn forget_mac_session(&mut self, id: &str) {
         self.rt.remove(&peer_host::recipient(id));
         self.drop_phone_uploads(&peer_host::recipient(id));
-        if self.host_sessions.remove(id).is_some() {
+        if self.host_sessions.remove(id).is_some() || !self.host.remote_held_ids(id).is_empty() {
             self.host.on_remote_unpaired(id);
         }
     }
@@ -355,6 +402,8 @@ impl Actor {
             s.acked = false;
             s.attempts = 0;
             s.activity = None;
+            s.resync_pending = false;
+            s.last_outcome_query = None;
         }
     }
 
@@ -369,13 +418,7 @@ impl Actor {
         if !self.active_pair(id) {
             return;
         }
-        let s = self
-            .host_sessions
-            .entry(id.into())
-            .or_insert_with(|| HostSession {
-                held: self.host.remote_held_ids(id).into_iter().collect(),
-                ..Default::default()
-            });
+        let s = self.host_sessions.entry(id.into()).or_default();
         let online = presence.o == 1;
         if !online || s.epoch != presence.e {
             if !online || s.epoch.is_some() {
@@ -424,9 +467,8 @@ impl Actor {
         }
         for id in ids {
             if !self.host_sessions.contains_key(&id) {
-                let mut s = HostSession::default();
-                s.held.extend(self.host.remote_held_ids(&id));
-                self.host_sessions.insert(id.clone(), s);
+                self.host_sessions
+                    .insert(id.clone(), HostSession::default());
                 if let Some(p) = self.presence_cache.get(&peer_host::recipient(&id)).cloned() {
                     self.mac_presence(&id, p);
                 }
@@ -487,6 +529,7 @@ impl Actor {
             }
         }
         if handshake_due && s.attempts < 3 && (s.attempts == 0 || now - s.last_hello >= RETRY_MS) {
+            let host_tracked = self.host.remote_held_ids(id);
             let hello = wire::Hello {
                 platform: None,
                 bg_mqtt_push: false,
@@ -501,6 +544,7 @@ impl Actor {
                 held_request_ids: s
                     .held
                     .iter()
+                    .chain(host_tracked.iter())
                     .chain(s.unresolved_held.keys())
                     .map(String::as_str)
                     .chain(
@@ -573,7 +617,11 @@ impl Actor {
             let eligible_lane = if is_request_op {
                 let req_id = item.body["requestId"].as_str().unwrap_or_default();
                 let is_head = request_heads.insert(req_id.to_owned());
-                is_head && !s.unresolved_held.contains_key(req_id)
+                is_head
+                    && !s
+                        .unresolved_held
+                        .get(req_id)
+                        .is_some_and(|entry| !entry.paused_for_truncation)
             } else {
                 let is_head = !control_head_taken;
                 control_head_taken = true;
@@ -753,12 +801,14 @@ impl Actor {
     }
 
     fn query_unresolved(&self, id: &str, s: &mut HostSession, now: i64) {
-        if !s.unresolved_held.is_empty()
-            && s.last_outcome_query.is_none_or(|at| now - at >= RETRY_MS)
-        {
-            let query = mx::RequestOutcomeGet {
-                ids: s.unresolved_held.keys().cloned().collect(),
-            };
+        let ids: Vec<String> = s
+            .unresolved_held
+            .iter()
+            .filter(|(_, entry)| !entry.paused_for_truncation)
+            .map(|(req_id, _)| req_id.clone())
+            .collect();
+        if !ids.is_empty() && s.last_outcome_query.is_none_or(|at| now - at >= RETRY_MS) {
+            let query = mx::RequestOutcomeGet { ids };
             if self.uplink(
                 id,
                 &s.nonce,
@@ -767,7 +817,9 @@ impl Actor {
                 None,
             ) {
                 for entry in s.unresolved_held.values_mut() {
-                    entry.awaiting_reply = true;
+                    if !entry.paused_for_truncation {
+                        entry.awaiting_reply = true;
+                    }
                 }
                 s.last_outcome_query = Some(now);
             }
@@ -786,6 +838,13 @@ impl Actor {
         if let Some(s) = self.host_sessions.get_mut(host) {
             s.last_submit.remove(&key);
         }
+    }
+
+    fn host_tracks_remote_request(&self, host: &str, request_id: &str) -> bool {
+        self.host
+            .remote_held_ids(host)
+            .iter()
+            .any(|id| id == request_id)
     }
 
     fn withdraw_peer_request(&mut self, host: &str, request_id: &str) {
@@ -810,12 +869,15 @@ impl Actor {
             self.report_mac_error(result);
             self.refresh_status();
         }
+        let host_tracks = self.host_tracks_remote_request(host, request_id);
         if let Some(s) = self.host_sessions.get_mut(host) {
             for key in &removed_keys {
                 s.last_submit.remove(key);
             }
             s.held.remove(request_id);
-            s.unresolved_held.remove(request_id);
+            if !host_tracks {
+                s.unresolved_held.remove(request_id);
+            }
             s.bodies.remove(request_id);
         }
     }
@@ -973,6 +1035,26 @@ impl Actor {
                         resolved_at_ms: p.ts,
                     },
                 );
+                if !paused
+                    && s.snapshot_truncated
+                    && !s.resync_pending
+                    && s.pending_at_origin.len() < MAX_PENDING_PER_PEER
+                    && s.unresolved_held
+                        .values()
+                        .any(|entry| entry.paused_for_truncation)
+                {
+                    s.resync_pending = true;
+                    self.uplink(
+                        id,
+                        &s.nonce,
+                        t::RESYNC,
+                        wire::Resync {
+                            stream: "inbox".into(),
+                        }
+                        .to_value(),
+                        None,
+                    );
+                }
             }
             mx::RequestOutcomeReply::TYPE => {
                 for o in body!(mx::RequestOutcomeReply).outcomes {
@@ -985,9 +1067,13 @@ impl Actor {
                 for (req_id, entry) in &mut s.unresolved_held {
                     if entry.awaiting_reply {
                         entry.awaiting_reply = false;
-                        entry.empty_replies = entry.empty_replies.saturating_add(1);
-                        if entry.empty_replies >= MAX_UNRESOLVED_EMPTY_REPLIES {
-                            vanished.push(req_id.clone());
+                        if s.snapshot_truncated || paused {
+                            entry.paused_for_truncation = true;
+                        } else {
+                            entry.empty_replies = entry.empty_replies.saturating_add(1);
+                            if entry.empty_replies >= MAX_UNRESOLVED_EMPTY_REPLIES {
+                                vanished.push(req_id.clone());
+                            }
                         }
                     }
                 }
@@ -1164,8 +1250,11 @@ impl Actor {
         if matches!(p.t.as_str(), t::ANSWER_ACK | t::CONFIRM_ACK) && b["status"] == "unresolved" {
             if let Some(request) = b["requestId"].as_str() {
                 s.pending_at_origin.remove(request);
-                if s.held.contains(request) || s.unresolved_held.contains_key(request) {
-                    // Origin is ready and confirmed this held request is neither pending nor in
+                if s.held.contains(request)
+                    || s.unresolved_held.contains_key(request)
+                    || self.host_tracks_remote_request(id, request)
+                {
+                    // Origin is ready and confirmed this tracked request is neither pending nor in
                     // its outcomes history; converge immediately instead of deadlocking the queue.
                     self.resolve_unresolved_as_expired(id, s, request);
                     s.last_submit.remove(&op);
@@ -1231,14 +1320,29 @@ impl Actor {
         }
         let was_ready = s.ready();
         s.inbox_rev = Some(snap.rev);
+        s.resync_pending = false;
         s.pending_at_origin = snap.items.iter().map(|i| i.id.clone()).collect();
         s.synced_receive_rev = Some(s.receive_rev);
         for o in &snap.resolved_outcomes {
             s.unresolved_held.remove(&o.id);
             s.held.remove(&o.id);
+            s.bodies.remove(&o.id);
             self.authoritative_resolution(id, s, o);
         }
-        if !paused {
+        if paused {
+            // A paused snapshot intentionally omits all pending items, so absence from `snap.items`
+            // cannot prove a request left Origin; pause empty-reply expiration until unpaused.
+            s.snapshot_truncated = true;
+            for entry in s.unresolved_held.values_mut() {
+                entry.awaiting_reply = false;
+                entry.paused_for_truncation = true;
+            }
+        } else {
+            s.snapshot_truncated = snap.items.len() >= MAX_PENDING_PER_PEER;
+            for entry in s.unresolved_held.values_mut() {
+                entry.awaiting_reply = false;
+                entry.paused_for_truncation = false;
+            }
             let current: BTreeSet<_> = snap
                 .items
                 .iter()
@@ -1246,7 +1350,13 @@ impl Actor {
                 .map(|r| r.id.clone())
                 .collect();
             let now = self.now();
-            for missing in s.held.difference(&current) {
+            let host_tracked = self.host.remote_held_ids(id);
+            for missing in s
+                .held
+                .iter()
+                .chain(host_tracked.iter())
+                .filter(|req| !current.contains(*req))
+            {
                 s.unresolved_held
                     .entry(missing.clone())
                     .or_insert_with(|| UnresolvedEntry::new(now));
@@ -1269,13 +1379,13 @@ impl Actor {
             }
             s.unresolved_held.retain(|key, _| !current.contains(key));
             self.query_unresolved(id, s, now);
-            s.held = current;
-            s.bodies.retain(|key, _| s.held.contains(key));
+            s.held.clear();
             for item in snap.items.iter().take(MAX_PENDING_PER_PEER) {
                 if !self.host.on_remote_upsert(id, item, true) {
-                    s.held.remove(&item.id);
+                    s.bodies.remove(&item.id);
                     continue;
                 }
+                s.held.insert(item.id.clone());
                 self.ack_request(id, s, &item.id);
                 s.bodies.entry(item.id.clone()).or_default().requested_at = self.now();
                 self.uplink(
@@ -1289,6 +1399,7 @@ impl Actor {
                     None,
                 );
             }
+            s.bodies.retain(|key, _| s.held.contains(key));
         }
         self.host.on_remote_snapshot(id, &snap);
         if !was_ready {

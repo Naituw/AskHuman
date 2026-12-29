@@ -1539,8 +1539,10 @@ pub(super) async fn popup_op(state: &Arc<ServerState>, op: &DesktopOp) -> Result
         if let Some(entry) = entry {
             entry.held.store(false, Ordering::SeqCst);
         }
-        if !has_inflight_submission {
-            if let Some(g) = ios_gateway(state) {
+        if let Some(g) = ios_gateway(state) {
+            if has_inflight_submission {
+                g.remote_release_popup(host, &r.origin_request_id);
+            } else {
                 g.remote_withdraw_request(host, &r.origin_request_id);
             }
         }
