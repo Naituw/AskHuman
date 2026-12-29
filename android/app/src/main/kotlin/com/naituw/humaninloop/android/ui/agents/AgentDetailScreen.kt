@@ -267,12 +267,21 @@ fun AgentDetailScreen(
                     !mac.online -> stringResource(R.string.mac_offline_banner)
                     !mac.caps.watch -> stringResource(R.string.agent_detail_watch_update_mac)
                     !canWatch -> stringResource(R.string.agent_detail_watch_paused)
-                    else -> watchError?.let { stringResource(it) } ?: watch?.reason
+                    else -> watchError?.let { stringResource(it) } ?: watchClosedNotice(watch?.reason)
                 })
             }
             InterjectBar(controller, state, mac, agent, agentKey)
         }
     }
+}
+
+@Composable
+private fun watchClosedNotice(reason: String?): String? = when (reason) {
+    null -> null
+    "ended" -> stringResource(R.string.agent_detail_watch_ended)
+    "limit" -> stringResource(R.string.agent_detail_watch_limit)
+    "notFound" -> stringResource(R.string.agent_detail_gone)
+    else -> reason
 }
 
 @Composable

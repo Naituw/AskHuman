@@ -199,6 +199,8 @@
     <string name="agent_detail_mode_mute">不再使用 AskHuman</string>
     <string name="agent_detail_live_watch">实时观察</string>
     <string name="agent_detail_watch_paused">观察已暂停</string>
+    <string name="agent_detail_watch_ended">会话已结束。</string>
+    <string name="agent_detail_watch_limit">同时只能实时观察少量会话。</string>
     <string name="agent_detail_watch_update_mac">请更新设备上的 AskHuman 以使用实时观察。</string>
     <string name="agent_detail_continue_title">继续会话</string>
     <string name="agent_detail_cannot_receive">此会话当前无法接收消息。</string>

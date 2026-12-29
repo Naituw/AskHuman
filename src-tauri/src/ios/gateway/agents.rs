@@ -187,7 +187,20 @@ impl Actor {
     // ------------------------------------------------------------ the list
 
     pub(super) fn refresh_agents(&mut self, now: i64) {
-        let mut agents = self.host.agents();
+        let agents = self.host.agents();
+        self.apply_refreshed_agents(now, agents);
+    }
+
+    /// Refreshes the truncated list stream and looks up `key` against the full host snapshot so
+    /// resumable ended sessions past `MAX_ENDED_AGENTS` stay addressable by remote sends.
+    pub(super) fn refresh_and_find_agent(&mut self, now: i64, key: &str) -> Option<AgentView> {
+        let agents = self.host.agents();
+        let found = agents.iter().find(|a| a.key == key).cloned();
+        self.apply_refreshed_agents(now, agents);
+        found
+    }
+
+    fn apply_refreshed_agents(&mut self, now: i64, mut agents: Vec<AgentView>) {
         // Active sessions first (latest activity first), then the most recent ended ones.
         agents.sort_by(|a, b| {
             (a.state == "ended")

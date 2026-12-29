@@ -1491,4 +1491,69 @@ class PhoneEngineTest {
             engine.shutdown()
         }
     }
+
+    @Test
+    fun revivedEndedAgentReopensWatchAndAcceptsResetSequence() = runTest {
+        with(Lab(this)) {
+            setup(id)
+            val engine = engine()
+            startForeground(engine)
+            ack()
+            val endedAgent = AgentView(
+                key = "cursor:e1",
+                kind = "cursor",
+                kindLabel = "Cursor",
+                sessionId = "e1",
+                title = "Ended chat",
+                project = ProjectRef("/Users/me/SampleApp", "SampleApp"),
+                state = "ended",
+                startedAt = NOW - 60_000,
+                lastActivityAt = NOW - 10_000,
+                activeElapsedSecs = 12uL,
+                turnSteps = 2uL,
+                canInterject = CanInterject(ok = true),
+                followed = false,
+            )
+            receive(AgentsSnapshot("epoch", 1u, listOf(endedAgent)))
+            engine.openWatch(id, "cursor:e1")
+            drain()
+            assertEquals(1, all<WatchOpen>().size)
+            val oldWords = buildJsonObject {
+                put("kind", "assistant")
+                put("revision", "r1")
+                put("text", "Old ended output")
+            }
+            receive(WatchFrame("cursor:e1", 5u, JsonObject(mapOf("latestText" to oldWords))))
+            receive(WatchClosed("cursor:e1", "ended"))
+            val closed = engine.state.value.watches.getValue(AgentKey(id, "cursor:e1"))
+            assertFalse(closed.active)
+            assertEquals("ended", closed.reason)
+
+            // Reviving the ended session reopens Live Watch and resets frame sequence tracking.
+            receive(AgentsDelta(2u, upsert = listOf(endedAgent.copy(state = "working"))))
+            assertEquals(2, all<WatchOpen>().size)
+            val reopened = engine.state.value.watches.getValue(AgentKey(id, "cursor:e1"))
+            assertTrue(reopened.active)
+            assertNull(reopened.reason)
+            assertNull(reopened.frame)
+
+            val freshWords = buildJsonObject {
+                put("kind", "assistant")
+                put("revision", "r1")
+                put("text", "Fresh revived output")
+            }
+            receive(WatchFrame("cursor:e1", 1u, JsonObject(mapOf("latestText" to freshWords))))
+            val live = engine.state.value.watches.getValue(AgentKey(id, "cursor:e1")).frame
+            assertNotNull(live)
+            assertEquals(1uL, live!!.seq)
+            assertEquals(freshWords, live.frame.jsonObject["latestText"])
+
+            // Non-ended watch closures (e.g. concurrency limit) must not auto-reopen on state deltas.
+            receive(WatchClosed("cursor:e1", "limit"))
+            receive(AgentsDelta(3u, upsert = listOf(endedAgent.copy(state = "idle"))))
+            assertEquals(2, all<WatchOpen>().size)
+            assertEquals("limit", engine.state.value.watches.getValue(AgentKey(id, "cursor:e1")).reason)
+            engine.shutdown()
+        }
+    }
 }

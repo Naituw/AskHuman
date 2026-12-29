@@ -202,6 +202,8 @@
     <string name="agent_detail_mode_mute">Stop using AskHuman</string>
     <string name="agent_detail_live_watch">Live Watch</string>
     <string name="agent_detail_watch_paused">Watch paused</string>
+    <string name="agent_detail_watch_ended">The session has ended.</string>
+    <string name="agent_detail_watch_limit">Only a few sessions can be watched live at once.</string>
     <string name="agent_detail_watch_update_mac">Update AskHuman on the device to use Live Watch.</string>
     <string name="agent_detail_continue_title">Continue session</string>
     <string name="agent_detail_cannot_receive">This session cannot receive messages right now.</string>

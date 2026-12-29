@@ -792,13 +792,12 @@ watch(selectedId, (key) => {
   }
 });
 
-watch(selHostOnline, (online, wasOnline) => {
-  if (!online || wasOnline || !isRemoteSel.value || !sel.value || !v7Client) return;
-  const current = sel.value;
-  const hostId = current.hostId!;
+function focusRemote(current: AgentRecord, clearFrame = false): void {
+  if (!v7Client || !current.hostId || current.hostId === "local") return;
+  const hostId = current.hostId;
   const agentKey = current.agentKey || `${current.kind}:${current.sessionId}`;
   const gen = ++focusGeneration;
-  frame.value = null;
+  if (clearFrame) frame.value = null;
   activeRemoteFocus = { hostId, agentKey, generation: gen };
   v7Client
     .send({
@@ -808,7 +807,23 @@ watch(selHostOnline, (online, wasOnline) => {
       generation: gen,
     })
     .catch(() => {});
+}
+
+watch(selHostOnline, (online, wasOnline) => {
+  if (!online || wasOnline || !isRemoteSel.value || !sel.value || !v7Client) return;
+  focusRemote(sel.value, true);
 });
+
+// Remote gateways close the watch stream when a session is ended; reopen it when a wake revives the session.
+watch(
+  () => (isRemoteSel.value && sel.value ? ([recordSelectionKey(sel.value), sel.value.state] as const) : null),
+  (next, prev) => {
+    if (!next || !prev || !sel.value || !selHostOnline.value) return;
+    if (next[0] === prev[0] && prev[1] === "ended" && next[1] !== "ended") {
+      focusRemote(sel.value);
+    }
+  },
+);
 
 /** 键盘 ↑↓ 导航的可见会话平铺序（分组渲染序）。 */
 const sidebar = ref<InstanceType<typeof Sidebar> | null>(null);

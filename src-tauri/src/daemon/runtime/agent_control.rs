@@ -292,6 +292,7 @@ pub(super) enum AntigravitySend {
 }
 
 /// The real bridges.
+#[derive(Clone, Copy)]
 pub(super) struct LiveChats;
 
 /// The home directory of a sandbox can still be the real account's home.
@@ -673,15 +674,6 @@ pub(super) fn native_active_turn_id(rec: &Value) -> Option<&str> {
         .flatten()
 }
 
-pub(super) async fn plan_send_dry_run(
-    messenger: &AgentMessenger,
-    sender: &Sender,
-    sid: &str,
-    expected_turn_id: Option<&str>,
-) -> Result<Transport, &'static str> {
-    plan_send_dry_run_with(messenger, sender, sid, expected_turn_id, &LiveChats).await
-}
-
 pub(super) async fn plan_send_dry_run_with(
     messenger: &AgentMessenger,
     sender: &Sender,
@@ -1054,15 +1046,18 @@ pub(super) async fn deliver_agent_message(
     expected_turn: ExpectedTurn<'_>,
     gate: tokio::sync::MutexGuard<'_, ()>,
 ) -> DeliveryOutcome {
-    deliver_checked(
-        state,
-        request,
-        &LiveChats,
-        Some(expected),
-        expected_turn,
-        gate,
-    )
-    .await
+    deliver_agent_message_with(state, request, &LiveChats, expected, expected_turn, gate).await
+}
+
+pub(super) async fn deliver_agent_message_with(
+    state: &Arc<ServerState>,
+    request: &MessageRequest,
+    chats: &impl NativeChat,
+    expected: EffectiveState,
+    expected_turn: ExpectedTurn<'_>,
+    gate: tokio::sync::MutexGuard<'_, ()>,
+) -> DeliveryOutcome {
+    deliver_checked(state, request, chats, Some(expected), expected_turn, gate).await
 }
 
 fn session_record<'a>(snapshot: &'a Value, kind: AgentKind, sid: &str) -> Option<&'a Value> {

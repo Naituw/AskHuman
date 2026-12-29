@@ -674,6 +674,7 @@ enum ApprovalAction<'a> {
     Send {
         target_title: Option<&'a str>,
         target_session_id: &'a str,
+        target_ended: bool,
         message: &'a str,
         attachments: &'a [String],
     },
@@ -1070,20 +1071,29 @@ fn build_approval_spec(lang: Lang, ctx: &ApprovalContext<'_>) -> crate::models::
         ApprovalAction::Send {
             target_title,
             target_session_id,
+            target_ended,
             message,
             attachments,
         } => {
-            let title = if zh {
-                format!("允许 {from_name} 唤醒空闲的 {to_name} 会话？")
-            } else {
-                format!("Allow {from_name} to wake an idle {to_name} session?")
+            let title = match (zh, *target_ended) {
+                (true, true) => format!("允许 {from_name} 唤醒已结束的 {to_name} 会话？"),
+                (true, false) => format!("允许 {from_name} 唤醒空闲的 {to_name} 会话？"),
+                (false, true) => format!("Allow {from_name} to wake an ended {to_name} session?"),
+                (false, false) => format!("Allow {from_name} to wake an idle {to_name} session?"),
             };
-            let summary = if zh {
-                format!("{caller_summary_ref} 需要向空闲中的 {to_name} 会话发送消息并唤醒")
-            } else {
-                format!(
-                    "{caller_summary_ref} wants to wake an idle {to_name} session with a message"
-                )
+            let summary = match (zh, *target_ended) {
+                (true, true) => {
+                    format!("{caller_summary_ref} 需要向已结束的 {to_name} 会话发送消息并唤醒")
+                }
+                (true, false) => {
+                    format!("{caller_summary_ref} 需要向空闲中的 {to_name} 会话发送消息并唤醒")
+                }
+                (false, true) => {
+                    format!("{caller_summary_ref} wants to wake an ended {to_name} session with a message")
+                }
+                (false, false) => {
+                    format!("{caller_summary_ref} wants to wake an idle {to_name} session with a message")
+                }
             };
             let tool_header = if zh {
                 format!("唤醒会话 · {to_name}")
@@ -1100,10 +1110,11 @@ fn build_approval_spec(lang: Lang, ctx: &ApprovalContext<'_>) -> crate::models::
                     "- **{}**：{}{}",
                     if zh { "目标" } else { "Target" },
                     format_agent_ref(ctx.to_kind, *target_title, Some(target_session_id)),
-                    if zh {
-                        " · 当前空闲，发送后将开始新回合"
-                    } else {
-                        " · currently idle; sending will start a new turn"
+                    match (zh, *target_ended) {
+                        (true, true) => " · 当前已结束，发送后将恢复并开始新回合",
+                        (true, false) => " · 当前空闲，发送后将开始新回合",
+                        (false, true) => " · currently ended; sending will resume it in a new turn",
+                        (false, false) => " · currently idle; sending will start a new turn",
                     }
                 ),
                 format!(
@@ -1384,14 +1395,25 @@ async fn authorize(
 
 fn check_send(q: Quiescence, no_wake: bool, idle_only: bool) -> Result<bool, &'static str> {
     match q {
-        Quiescence::Ended if no_wake => Err("notWorking"),
-        Quiescence::Ended => Err("sessionEnded"),
         Quiescence::WaitingHuman => Err("waitingHuman"),
         Quiescence::WaitingChildren | Quiescence::WaitingSupervisor => Err("targetWaiting"),
-        Quiescence::Failed | Quiescence::Idle if no_wake => Err("notWorking"),
-        Quiescence::Failed | Quiescence::Idle => Ok(true),
+        Quiescence::Failed | Quiescence::Idle | Quiescence::Ended if no_wake => Err("notWorking"),
+        Quiescence::Failed | Quiescence::Idle | Quiescence::Ended => Ok(true),
         _ if idle_only => Err("targetWorking"),
         _ => Ok(false),
+    }
+}
+
+fn map_ended_unavailable(q: Quiescence, code: &str) -> &str {
+    if q == Quiescence::Ended
+        && matches!(
+            code,
+            "idleUnsupported" | "desktopDisconnected" | "nativeUnavailable"
+        )
+    {
+        "sessionEnded"
+    } else {
+        code
     }
 }
 
@@ -1406,6 +1428,24 @@ fn send_turn_id(r: &Value, wake: bool, dry_run: bool) -> Option<&str> {
     }
 }
 
+struct AuthorizedSend {
+    kind: AgentKind,
+    target: String,
+    from_kind: Option<AgentKind>,
+    q: Quiescence,
+    messenger_state: crate::agents::messenger::EffectiveState,
+    expected_turn_id: Option<String>,
+    expected_turn_gen: Option<u64>,
+    request: MessageRequest,
+    audit: PeerAuditEntry,
+    lang: Lang,
+}
+
+enum SendStage {
+    Reply(Value),
+    Ready(Box<AuthorizedSend>),
+}
+
 async fn send(
     state: &Arc<ServerState>,
     cfg: &AppConfig,
@@ -1413,6 +1453,41 @@ async fn send(
     r: &Value,
     action: CollabAction,
 ) -> Result<Value, String> {
+    match send_plan_and_authorize(state, cfg, caller, r, action, &agent_control::LiveChats).await? {
+        SendStage::Reply(reply) => Ok(reply),
+        SendStage::Ready(ready) => {
+            // Approval remains cancellable. Once authorized, finish the receipt and audit even on EOF.
+            let state = Arc::clone(state);
+            tokio::spawn(finish_send(state, *ready, agent_control::LiveChats))
+                .await
+                .map_err(|error| error.to_string())
+        }
+    }
+}
+
+#[cfg(test)]
+async fn send_with<C: agent_control::NativeChat>(
+    state: &Arc<ServerState>,
+    cfg: &AppConfig,
+    caller: &VerifiedCaller,
+    r: &Value,
+    action: CollabAction,
+    chats: C,
+) -> Result<Value, String> {
+    match send_plan_and_authorize(state, cfg, caller, r, action, &chats).await? {
+        SendStage::Reply(reply) => Ok(reply),
+        SendStage::Ready(ready) => Ok(finish_send(Arc::clone(state), *ready, chats).await),
+    }
+}
+
+async fn send_plan_and_authorize<C: agent_control::NativeChat>(
+    state: &Arc<ServerState>,
+    cfg: &AppConfig,
+    caller: &VerifiedCaller,
+    r: &Value,
+    action: CollabAction,
+    chats: &C,
+) -> Result<SendStage, String> {
     let CollabAction::Send {
         message,
         attachments,
@@ -1425,37 +1500,39 @@ async fn send(
         unreachable!()
     };
     if message.trim().is_empty() && attachments.is_empty() {
-        return Ok(error("emptyMessage"));
+        return Ok(SendStage::Reply(error("emptyMessage")));
     }
     if caller.is_self(r) {
-        return Ok(error("selfSend"));
+        return Ok(SendStage::Reply(error("selfSend")));
     }
     let (kind, id) = key(r);
     let q = quiescence(state, r);
     let wake = match check_send(q, no_wake, idle_only) {
         Ok(w) => w,
-        Err(code) => return Ok(error(code)),
+        Err(code) => return Ok(SendStage::Reply(error(code))),
     };
     let sender = caller.sender();
     let (from_kind, from_id, label) = caller.identity();
     let policy = cfg.agent_collaboration.resolve_policy(from_kind, kind);
-    let Some(messenger) = agent_control::messenger_for(state, r, &agent_control::LiveChats) else {
-        return Ok(error("sessionNotFound"));
+    let Some(messenger) = agent_control::messenger_for(state, r, chats) else {
+        return Ok(SendStage::Reply(error("sessionNotFound")));
     };
     if messenger.state == crate::agents::messenger::EffectiveState::WaitingHuman {
-        return Ok(error("waitingHuman"));
+        return Ok(SendStage::Reply(error("waitingHuman")));
     }
     let target = format!("{}:{id}", kind.as_str());
     let expected_turn_id = send_turn_id(r, wake, dry_run);
     if dry_run {
         let plan =
-            agent_control::plan_send_dry_run(&messenger, &sender, id, expected_turn_id).await;
+            agent_control::plan_send_dry_run_with(&messenger, &sender, id, expected_turn_id, chats)
+                .await
+                .map_err(|code| map_ended_unavailable(q, code));
         let can_deliver = plan.is_ok();
-        return Ok(
+        return Ok(SendStage::Reply(
             json!({"ok":true,"dryRun":true,"target":target,"sender":sender,"quiescence":q.as_str(),
             "tier":plan.ok().map(|t|t.tier()),"transport":plan.ok().map(|t|t.name()),"reason":plan.err(),
             "policy":policy.as_str(),"wouldWake":can_deliver && wake,"requiresApproval":can_deliver && wake && from_kind.is_some() && policy==CollabPolicy::Ask}),
-        );
+        ));
     }
     let mut summary = message.chars().take(240).collect::<String>();
     if !attachments.is_empty() {
@@ -1486,10 +1563,10 @@ async fn send(
             .collab_audit
             .append(audit)
             .map_err(|e| e.to_string())?;
-        return Ok(denied_error(None));
+        return Ok(SendStage::Reply(denied_error(None)));
     }
     if let Err(code) = messenger.can_send(&request.sender) {
-        return Ok(error(code));
+        return Ok(SendStage::Reply(error(map_ended_unavailable(q, code))));
     }
     if let Err(e) =
         state
@@ -1498,7 +1575,7 @@ async fn send(
             .unwrap()
             .check(&audit.from_label, &target, Instant::now())
     {
-        return Ok(e);
+        return Ok(SendStage::Reply(e));
     }
     let lang = Lang::resolve(&cfg.general.language);
     if let Some(from) = from_kind.filter(|_| wake && policy == CollabPolicy::Ask) {
@@ -1527,6 +1604,7 @@ async fn send(
             action: ApprovalAction::Send {
                 target_title: audit.to_title.as_deref(),
                 target_session_id: id,
+                target_ended: q == Quiescence::Ended,
                 message: &message,
                 attachments: &attachment_names,
             },
@@ -1538,73 +1616,102 @@ async fn send(
                 .collab_audit
                 .append(audit)
                 .map_err(|e| e.to_string())?;
-            return Ok(denied_error(decision.reason.as_deref()));
+            return Ok(SendStage::Reply(denied_error(decision.reason.as_deref())));
         }
     }
-    // Approval remains cancellable. Once authorized, finish the receipt and audit even on EOF.
-    let expected_turn_id = expected_turn_id.map(str::to_owned);
-    let expected_turn_gen = (!wake).then(|| r["turnGen"].as_u64()).flatten();
-    let state = Arc::clone(state);
-    tokio::spawn(async move {
-        let gate = state.agent_controls.send_gate.lock().await;
-        let outcome = agent_control::deliver_agent_message(
-            &state,
-            &request,
-            messenger.state,
-            agent_control::ExpectedTurn {
-                id: expected_turn_id.as_deref(),
-                gen: expected_turn_gen,
-            },
-            gate,
-        )
-        .await;
-        let hook_queued = matches!(outcome, DeliveryOutcome::HookQueued { .. });
-        let mut result = agent_control::console_receipt(outcome, lang);
-        let accepted = result["status"] == "accepted";
-        result["ok"] = json!(accepted);
-        result["operationId"] = json!(audit.id);
-        audit.at = if hook_queued {
+    Ok(SendStage::Ready(Box::new(AuthorizedSend {
+        kind,
+        target,
+        from_kind,
+        q,
+        messenger_state: messenger.state,
+        expected_turn_id: expected_turn_id.map(str::to_owned),
+        expected_turn_gen: (!wake).then(|| r["turnGen"].as_u64()).flatten(),
+        request,
+        audit,
+        lang,
+    })))
+}
+
+async fn finish_send<C: agent_control::NativeChat>(
+    state: Arc<ServerState>,
+    ready: AuthorizedSend,
+    chats: C,
+) -> Value {
+    let AuthorizedSend {
+        kind,
+        target,
+        from_kind,
+        q,
+        messenger_state,
+        expected_turn_id,
+        expected_turn_gen,
+        request,
+        mut audit,
+        lang,
+    } = ready;
+    let gate = state.agent_controls.send_gate.lock().await;
+    let outcome = agent_control::deliver_agent_message_with(
+        &state,
+        &request,
+        &chats,
+        messenger_state,
+        agent_control::ExpectedTurn {
+            id: expected_turn_id.as_deref(),
+            gen: expected_turn_gen,
+        },
+        gate,
+    )
+    .await;
+    let hook_queued = matches!(outcome, DeliveryOutcome::HookQueued { .. });
+    let mut result = agent_control::console_receipt(outcome, lang);
+    let accepted = result["status"] == "accepted";
+    result["ok"] = json!(accepted);
+    result["operationId"] = json!(audit.id);
+    audit.at = if hook_queued {
+        state
+            .interject
+            .take_enqueued_at(&request.operation_id)
+            .unwrap_or_else(now_ms)
+    } else {
+        now_ms()
+    };
+    audit.outcome = result["status"].as_str().unwrap().into();
+    audit.transport = result["delivery"]["transport"]
+        .as_str()
+        .or_else(|| result["delivery"]["tier"].as_str())
+        .map(str::to_owned);
+    if accepted {
+        if let (Some(k), Some(sid)) = (from_kind, &audit.from_session_id) {
             state
-                .interject
-                .take_enqueued_at(&request.operation_id)
-                .unwrap_or_else(now_ms)
-        } else {
-            now_ms()
-        };
-        audit.outcome = result["status"].as_str().unwrap().into();
-        audit.transport = result["delivery"]["transport"]
+                .activity_timeline
+                .message(k, sid, "sent", target, &audit.summary, audit.at);
+        }
+        state.activity_timeline.message_received(
+            kind,
+            &request.session_id,
+            audit.from_label.clone(),
+            &audit.summary,
+            audit.at,
+            &request.operation_id,
+        );
+        state.watch.notify.notify_one();
+    } else {
+        let code = result["reason"]
             .as_str()
-            .or_else(|| result["delivery"]["tier"].as_str())
-            .map(str::to_owned);
-        if accepted {
-            if let (Some(k), Some(sid)) = (from_kind, &audit.from_session_id) {
-                state
-                    .activity_timeline
-                    .message(k, sid, "sent", target, &audit.summary, audit.at);
-            }
-            state.activity_timeline.message_received(
-                kind,
-                &request.session_id,
-                audit.from_label.clone(),
-                &audit.summary,
-                audit.at,
-                &request.operation_id,
-            );
-            state.watch.notify.notify_one();
-        } else {
-            result["code"] = result["reason"]
-                .as_str()
-                .unwrap_or("deliveryUnknown")
-                .into();
+            .unwrap_or("deliveryUnknown")
+            .to_owned();
+        let mapped = map_ended_unavailable(q, &code).to_owned();
+        if mapped != code {
+            result["reason"] = json!(mapped);
         }
-        if let Err(e) = state.collab_audit.append(audit) {
-            result["auditError"] = json!(e.to_string());
-            super::log(&format!("Cannot persist collaboration delivery: {e:#}"));
-        }
-        result
-    })
-    .await
-    .map_err(|error| error.to_string())
+        result["code"] = json!(mapped);
+    }
+    if let Err(e) = state.collab_audit.append(audit) {
+        result["auditError"] = json!(e.to_string());
+        super::log(&format!("Cannot persist collaboration delivery: {e:#}"));
+    }
+    result
 }
 
 #[derive(Default)]
@@ -6067,7 +6174,8 @@ mod tests {
     #[test]
     fn send_modes_protect_paused_and_terminal_sessions() {
         use Quiescence::*;
-        for q in [Idle, Failed] {
+        for q in [Idle, Failed, Ended] {
+            assert_eq!(check_send(q, false, false), Ok(true));
             assert_eq!(check_send(q, false, true), Ok(true));
             assert_eq!(check_send(q, true, false), Err("notWorking"));
         }
@@ -6075,7 +6183,7 @@ mod tests {
             assert_eq!(check_send(q, false, true), Err("targetWorking"));
             assert_eq!(check_send(q, true, false), Ok(false));
         }
-        for q in [Ended, WaitingHuman, WaitingChildren, WaitingSupervisor] {
+        for q in [WaitingHuman, WaitingChildren, WaitingSupervisor] {
             assert!(check_send(q, false, false).is_err());
         }
     }
@@ -6855,6 +6963,605 @@ mod tests {
                 .check("pi:sender", "dsh:receiver", Instant::now())
                 .unwrap();
         }
+    }
+
+    type SentLog = Arc<std::sync::Mutex<Vec<(&'static str, String, String)>>>;
+
+    #[derive(Clone, Default)]
+    struct FakeEndedChats {
+        state: Option<Arc<ServerState>>,
+        cursor_ready: bool,
+        cursor_reject: Option<&'static str>,
+        ag_ls_ready: bool,
+        dsh_ready: bool,
+        pi_ready: bool,
+        sent: SentLog,
+    }
+
+    impl agent_control::NativeChat for FakeEndedChats {
+        fn available(&self, kind: AgentKind, _session_id: &str) -> bool {
+            (kind == AgentKind::Cursor && self.cursor_ready)
+                || (kind == AgentKind::Dsh && self.dsh_ready)
+        }
+
+        fn pi_host_available(&self, _sid: &str) -> bool {
+            self.pi_ready
+        }
+
+        async fn send_pi_host(&self, command: crate::pi_host::Command) -> crate::pi_host::Delivery {
+            if let crate::pi_host::Command::Send {
+                session_id, text, ..
+            } = command
+            {
+                self.sent.lock().unwrap().push(("piHost", session_id, text));
+                crate::agents::messenger::NativeDelivery::Delivered
+            } else {
+                crate::agents::messenger::NativeDelivery::NotSent("nativeUnavailable")
+            }
+        }
+
+        fn antigravity_ls_available(
+            &self,
+            _surface: crate::antigravity_desktop::SurfaceHint,
+            _sid: &str,
+            _owner_pid: Option<u32>,
+        ) -> bool {
+            self.ag_ls_ready
+        }
+
+        async fn send_antigravity_ls(
+            &self,
+            request: crate::antigravity_desktop::LsSendRequest<'_>,
+        ) -> crate::agents::messenger::NativeDelivery {
+            self.sent.lock().unwrap().push((
+                "antigravityLs",
+                request.session_id.to_owned(),
+                request.text.to_owned(),
+            ));
+            crate::agents::messenger::NativeDelivery::Delivered
+        }
+
+        async fn send_cursor(
+            &self,
+            session_id: &str,
+            _id: &str,
+            text: &str,
+        ) -> crate::cursor_desktop::MessageResult {
+            self.sent.lock().unwrap().push((
+                "cursorDesktop",
+                session_id.to_owned(),
+                text.to_owned(),
+            ));
+            if let Some(code) = self.cursor_reject {
+                crate::cursor_desktop::MessageResult::Rejected(code.into())
+            } else {
+                crate::cursor_desktop::MessageResult::Started("turn-cursor-1".into())
+            }
+        }
+
+        async fn send_antigravity(
+            &self,
+            _session_id: &str,
+            _text: &str,
+            _directory: Option<&str>,
+        ) -> agent_control::AntigravitySend {
+            agent_control::AntigravitySend::NotSent
+        }
+
+        async fn send_dsh(
+            &self,
+            session_id: &str,
+            operation_id: &str,
+            text: &str,
+            _owner_pid: Option<u32>,
+        ) -> crate::dsh_host::Delivery {
+            self.sent
+                .lock()
+                .unwrap()
+                .push(("dshHost", session_id.to_owned(), text.to_owned()));
+            if let Some(state) = &self.state {
+                // DSH proves wake delivery via its own TurnStart carrying control_operation_id.
+                agent_control::apply(
+                    state,
+                    AgentKind::Dsh,
+                    session_id,
+                    LifecycleEvent::TurnStart,
+                    crate::agents::result::Observation {
+                        control_operation_id: Some(operation_id.to_owned()),
+                        ..Default::default()
+                    },
+                    None,
+                );
+            }
+            crate::agents::messenger::NativeDelivery::Delivered
+        }
+    }
+
+    fn end_session(state: &ServerState, kind: AgentKind, sid: &str, pid: Option<u32>) {
+        state.agents.upsert_working(kind, sid, pid, None);
+        state
+            .agents
+            .apply_event(kind, LifecycleEvent::SessionEnd, sid, pid, None, 100);
+    }
+
+    #[tokio::test]
+    async fn ended_send_resolves_ended_records_and_wakes_native_channels() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        end_session(&state, AgentKind::Cursor, "ended-cursor-001", None);
+        end_session(&state, AgentKind::Antigravity, "ended-ag-app-001", None);
+        end_session(&state, AgentKind::Dsh, "ended-dsh-001", None);
+        end_session(&state, AgentKind::Pi, "ended-pi-001", None);
+        for (kind, sid) in [
+            (AgentKind::Cursor, "ended-cursor-001"),
+            (AgentKind::Antigravity, "ended-ag-app-001"),
+            (AgentKind::Dsh, "ended-dsh-001"),
+            (AgentKind::Pi, "ended-pi-001"),
+        ] {
+            assert!(!state.agents.has_active_session(kind, sid));
+            assert!(state.agents.ended_session_ids().iter().any(|id| id == sid));
+        }
+
+        let snapshot = state.agents.snapshot();
+        let rows = snapshot.as_array().unwrap();
+        let by_kind_id = resolve_target(rows, "cursor:ended-cursor-001").unwrap();
+        let by_prefix = resolve_target(rows, "ended-cur").unwrap();
+        assert_eq!(by_kind_id["sessionId"], "ended-cursor-001");
+        assert_eq!(by_kind_id["state"], "ended");
+        assert_eq!(by_prefix["sessionId"], "ended-cursor-001");
+
+        let mut cfg = AppConfig::default();
+        cfg.agent_collaboration.default_policy = CollabPolicy::Allow;
+        let caller = VerifiedCaller::Agent {
+            kind: AgentKind::Claude,
+            session_id: "lead-1".into(),
+            title: Some("Lead".into()),
+        };
+        let chats = FakeEndedChats {
+            state: Some(state.clone()),
+            cursor_ready: true,
+            ag_ls_ready: true,
+            dsh_ready: true,
+            pi_ready: true,
+            ..Default::default()
+        };
+
+        // --no-wake still rejects resumable ended sessions with notWorking.
+        let no_wake = send_with(
+            &state,
+            &cfg,
+            &caller,
+            by_prefix,
+            CollabAction::Send {
+                target: "ended-cur".into(),
+                message: "do not wake".into(),
+                attachments: vec![],
+                no_wake: true,
+                idle_only: false,
+                dry_run: false,
+            },
+            chats.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(no_wake["ok"], false);
+        assert_eq!(no_wake["code"], "notWorking");
+        assert!(chats.sent.lock().unwrap().is_empty());
+
+        for (target, expected_transport, idle_only) in [
+            ("ended-cur", "cursorDesktop", true),
+            ("antigravity:ended-ag-app-001", "antigravityLs", false),
+            ("dsh:ended-dsh-001", "dshHost", false),
+            ("pi:ended-pi-001", "piControl", false),
+        ] {
+            let row = resolve_target(rows, target).unwrap();
+            let plan = send_with(
+                &state,
+                &cfg,
+                &caller,
+                row,
+                CollabAction::Send {
+                    target: target.into(),
+                    message: format!("wake {target}"),
+                    attachments: vec![],
+                    no_wake: false,
+                    idle_only,
+                    dry_run: true,
+                },
+                chats.clone(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(plan["ok"], true, "{target}");
+            assert_eq!(plan["quiescence"], "ended", "{target}");
+            assert_eq!(plan["reason"], Value::Null, "{target}");
+            assert_eq!(plan["transport"], expected_transport, "{target}");
+            assert_eq!(plan["wouldWake"], true, "{target}");
+            assert_eq!(plan["requiresApproval"], false, "{target}");
+
+            let sent = send_with(
+                &state,
+                &cfg,
+                &caller,
+                row,
+                CollabAction::Send {
+                    target: target.into(),
+                    message: format!("wake {target}"),
+                    attachments: vec![],
+                    no_wake: false,
+                    idle_only,
+                    dry_run: false,
+                },
+                chats.clone(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(sent["ok"], true, "{target}: {sent}");
+            assert_eq!(sent["status"], "accepted", "{target}: {sent}");
+            assert_eq!(
+                sent["delivery"]["transport"], expected_transport,
+                "{target}"
+            );
+        }
+        assert_eq!(chats.sent.lock().unwrap().len(), 4);
+        // Both Cursor (via Started) and DSH (via TurnStart) revived cleanly back into active sessions.
+        assert!(state
+            .agents
+            .has_active_session(AgentKind::Cursor, "ended-cursor-001"));
+        assert!(state
+            .agents
+            .has_active_session(AgentKind::Dsh, "ended-dsh-001"));
+    }
+
+    #[tokio::test]
+    async fn ended_send_rejects_unresumable_sessions_as_session_ended_without_approval_or_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        end_session(&state, AgentKind::Claude, "claude-dead", Some(1111));
+        // Antigravity CLI (owner pid present, no App transcript) is never resumable after end.
+        end_session(&state, AgentKind::Antigravity, "ag-cli-dead", Some(2222));
+        state
+            .agents
+            .upsert_working(AgentKind::Codex, "codex-desk-dead", None, None);
+        state
+            .agents
+            .set_terminal_for_test("codex-desk-dead", "codex-app");
+        state.agents.apply_event(
+            AgentKind::Codex,
+            LifecycleEvent::SessionEnd,
+            "codex-desk-dead",
+            None,
+            None,
+            100,
+        );
+        end_session(&state, AgentKind::Cursor, "cursor-dead", None);
+        end_session(&state, AgentKind::Dsh, "dsh-dead", None);
+
+        let snapshot = state.agents.snapshot();
+        let rows = snapshot.as_array().unwrap();
+        let caller = VerifiedCaller::Agent {
+            kind: AgentKind::Pi,
+            session_id: "sender-1".into(),
+            title: None,
+        };
+        let chats = FakeEndedChats {
+            cursor_ready: false,
+            ag_ls_ready: true, // Still blocked for CLI ended sessions.
+            dsh_ready: false,
+            pi_ready: false,
+            ..Default::default()
+        };
+
+        for policy in [CollabPolicy::Ask, CollabPolicy::Allow] {
+            let mut cfg = AppConfig::default();
+            cfg.agent_collaboration.default_policy = policy;
+            for (target, idle_only) in [
+                ("claude:claude-dead", false),
+                ("antigravity:ag-cli-dead", false),
+                ("codex:codex-desk-dead", true),
+                ("cursor:cursor-dead", false),
+                ("dsh:dsh-dead", false),
+            ] {
+                let row = resolve_target(rows, target).unwrap();
+                let plan = send_with(
+                    &state,
+                    &cfg,
+                    &caller,
+                    row,
+                    CollabAction::Send {
+                        target: target.into(),
+                        message: "ping".into(),
+                        attachments: vec![],
+                        no_wake: false,
+                        idle_only,
+                        dry_run: true,
+                    },
+                    chats.clone(),
+                )
+                .await
+                .unwrap();
+                assert_eq!(plan["ok"], true, "{policy:?} {target}");
+                assert_eq!(plan["quiescence"], "ended", "{policy:?} {target}");
+                assert_eq!(plan["reason"], "sessionEnded", "{policy:?} {target}");
+                assert_eq!(plan["wouldWake"], false, "{policy:?} {target}");
+                assert_eq!(plan["requiresApproval"], false, "{policy:?} {target}");
+
+                let result = send_with(
+                    &state,
+                    &cfg,
+                    &caller,
+                    row,
+                    CollabAction::Send {
+                        target: target.into(),
+                        message: "ping".into(),
+                        attachments: vec![],
+                        no_wake: false,
+                        idle_only,
+                        dry_run: false,
+                    },
+                    chats.clone(),
+                )
+                .await
+                .unwrap();
+                assert_eq!(result["ok"], false, "{policy:?} {target}");
+                assert_eq!(result["code"], "sessionEnded", "{policy:?} {target}");
+                assert_eq!(state.registry.active_count(), 0);
+            }
+        }
+        assert!(chats.sent.lock().unwrap().is_empty());
+        // None of the unavailable sends consumed rate-limit quota.
+        {
+            let mut limiter = state.collab_rate_limiter.lock().unwrap();
+            for _ in 0..6 {
+                limiter
+                    .check("pi:sender-1", "claude:claude-dead", Instant::now())
+                    .unwrap();
+            }
+        }
+
+        // If the native channel disappears between pre-flight and delivery, normalize code & reason.
+        let mut cfg = AppConfig::default();
+        cfg.agent_collaboration.default_policy = CollabPolicy::Allow;
+        let race_chats = FakeEndedChats {
+            cursor_ready: true,
+            cursor_reject: Some("desktopDisconnected"),
+            ..Default::default()
+        };
+        let cursor_row = resolve_target(rows, "cursor:cursor-dead").unwrap();
+        let race = send_with(
+            &state,
+            &cfg,
+            &caller,
+            cursor_row,
+            CollabAction::Send {
+                target: "cursor:cursor-dead".into(),
+                message: "late disconnect".into(),
+                attachments: vec![],
+                no_wake: false,
+                idle_only: false,
+                dry_run: false,
+            },
+            race_chats,
+        )
+        .await
+        .unwrap();
+        assert_eq!(race["ok"], false);
+        assert_eq!(race["code"], "sessionEnded");
+        assert_eq!(race["reason"], "sessionEnded");
+    }
+
+    #[tokio::test]
+    async fn ended_send_respects_policy_and_preserves_control_starting() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        end_session(&state, AgentKind::Cursor, "ended-policy-1", None);
+        let snapshot = state.agents.snapshot();
+        let row = resolve_target(snapshot.as_array().unwrap(), "cursor:ended-policy-1").unwrap();
+        let caller = VerifiedCaller::Agent {
+            kind: AgentKind::Claude,
+            session_id: "caller-policy".into(),
+            title: Some("Lead".into()),
+        };
+        let chats = FakeEndedChats {
+            cursor_ready: true,
+            ..Default::default()
+        };
+
+        // 1. Deny blocks wake and writes a denied audit entry without sending.
+        let mut cfg = AppConfig::default();
+        cfg.agent_collaboration.default_policy = CollabPolicy::Deny;
+        let denied = send_with(
+            &state,
+            &cfg,
+            &caller,
+            row,
+            CollabAction::Send {
+                target: "cursor:ended-policy-1".into(),
+                message: "blocked".into(),
+                attachments: vec![],
+                no_wake: false,
+                idle_only: false,
+                dry_run: false,
+            },
+            chats.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(denied["ok"], false);
+        assert_eq!(denied["code"], "policyDenied");
+        assert!(chats.sent.lock().unwrap().is_empty());
+        assert_eq!(
+            state.collab_audit.query(Some("caller-policy"), 10).unwrap()[0].outcome,
+            "denied"
+        );
+
+        // 2. Ask reports requiresApproval=true on dry-run, and runs interactive approval when a host is connected.
+        cfg.agent_collaboration.default_policy = CollabPolicy::Ask;
+        let plan = send_with(
+            &state,
+            &cfg,
+            &caller,
+            row,
+            CollabAction::Send {
+                target: "cursor:ended-policy-1".into(),
+                message: "ask first".into(),
+                attachments: vec![],
+                no_wake: false,
+                idle_only: false,
+                dry_run: true,
+            },
+            chats.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(plan["policy"], "ask");
+        assert_eq!(plan["reason"], Value::Null);
+        assert_eq!(plan["wouldWake"], true);
+        assert_eq!(plan["requiresApproval"], true);
+
+        if super::super::has_display() {
+            state.draining.store(false, Ordering::SeqCst);
+            state.config.lock().unwrap().channels.popup.enabled = true;
+            let lease = state.popup_inbox.lock().unwrap().start().unwrap();
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            state
+                .popup_inbox
+                .lock()
+                .unwrap()
+                .connect(&lease.token, tx)
+                .unwrap();
+
+            for (approve, comment) in [(false, Some("not now")), (true, None)] {
+                let send_fut = send_with(
+                    &state,
+                    &cfg,
+                    &caller,
+                    row,
+                    CollabAction::Send {
+                        target: "cursor:ended-policy-1".into(),
+                        message: "please resume".into(),
+                        attachments: vec![],
+                        no_wake: false,
+                        idle_only: false,
+                        dry_run: false,
+                    },
+                    chats.clone(),
+                );
+                let answer_fut = async {
+                    let mut found = None;
+                    for _ in 0..400 {
+                        if let Some(entry) = state
+                            .registry
+                            .in_flight_confirm_entries()
+                            .into_iter()
+                            .next()
+                        {
+                            found = Some(entry);
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    let entry = found.expect("expected in-flight collab confirm entry");
+                    assert!(
+                        entry.request.title.contains("ended")
+                            || entry.request.title.contains("已结束"),
+                        "unexpected confirm title: {}",
+                        entry.request.title
+                    );
+                    let idx = entry
+                        .request
+                        .choices
+                        .iter()
+                        .position(|c| {
+                            c.id == if approve {
+                                Approval::AllowOnce.action_id()
+                            } else {
+                                Approval::Deny.action_id()
+                            }
+                        })
+                        .unwrap();
+                    assert!(entry
+                        .coordinator
+                        .submit_wire(idx, comment.map(str::to_owned), "popup")
+                        .unwrap());
+                };
+                let (res, ()) = tokio::join!(send_fut, answer_fut);
+                let res = res.unwrap();
+                if approve {
+                    assert_eq!(res["ok"], true, "{res}");
+                    assert_eq!(res["delivery"]["transport"], "cursorDesktop");
+                } else {
+                    assert_eq!(res["ok"], false, "{res}");
+                    assert_eq!(res["code"], "policyDenied");
+                    assert_eq!(res["reason"], "not now");
+                }
+            }
+            assert_eq!(chats.sent.lock().unwrap().len(), 1);
+        }
+
+        // 3. An in-flight wake on an ended session preserves controlStarting instead of sessionEnded.
+        end_session(&state, AgentKind::Cursor, "ended-policy-busy", None);
+        let busy_snap = state.agents.snapshot();
+        let busy_row =
+            resolve_target(busy_snap.as_array().unwrap(), "cursor:ended-policy-busy").unwrap();
+        state
+            .agent_controls
+            .begin(crate::agents::control::Operation {
+                id: "00000000-0000-0000-0000-000000000001".into(),
+                kind: AgentKind::Cursor,
+                session_id: "ended-policy-busy".into(),
+                phone_id: "console".into(),
+                generation: None,
+                text: "in flight".into(),
+                files: vec![],
+                expected_result_id: None,
+                status: "queued".into(),
+                reason: None,
+                turn_id: None,
+                transport: Some(crate::agents::messenger::Transport::CursorDesktop),
+                wakes: true,
+            })
+            .unwrap();
+        cfg.agent_collaboration.default_policy = CollabPolicy::Allow;
+        let busy_plan = send_with(
+            &state,
+            &cfg,
+            &caller,
+            busy_row,
+            CollabAction::Send {
+                target: "cursor:ended-policy-busy".into(),
+                message: "second wake".into(),
+                attachments: vec![],
+                no_wake: false,
+                idle_only: false,
+                dry_run: true,
+            },
+            chats.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(busy_plan["reason"], "controlStarting");
+        assert_eq!(busy_plan["wouldWake"], false);
+
+        let busy_send = send_with(
+            &state,
+            &cfg,
+            &caller,
+            busy_row,
+            CollabAction::Send {
+                target: "cursor:ended-policy-busy".into(),
+                message: "second wake".into(),
+                attachments: vec![],
+                no_wake: false,
+                idle_only: false,
+                dry_run: false,
+            },
+            chats,
+        )
+        .await
+        .unwrap();
+        assert_eq!(busy_send["ok"], false);
+        assert_eq!(busy_send["code"], "controlStarting");
     }
 }
 
@@ -9182,7 +9889,7 @@ mod supervision_tests {
             .body_md
             .contains("routed to **Antigravity**"));
 
-        // Send renders attachments and full message body.
+        // Send renders attachments, full message body, and accurate idle vs ended copy (En & Zh).
         let files = vec!["diff.patch".to_owned()];
         let send_ctx = ApprovalContext {
             from_kind: AgentKind::Claude,
@@ -9193,17 +9900,60 @@ mod supervision_tests {
             action: ApprovalAction::Send {
                 target_title: Some("Idle helper"),
                 target_session_id: "01a29bb3-0e36-7162-b051-a5baeabdcceb",
+                target_ended: false,
                 message: "Please verify the patch.",
                 attachments: &files,
             },
         };
         let send_spec = build_approval_spec(Lang::En, &send_ctx);
         assert!(send_spec.validate().is_ok());
+        assert!(send_spec.title.contains("wake an idle Codex session"));
+        assert!(send_spec.detail.body_md.contains("currently idle"));
         assert!(send_spec.detail.body_md.contains("diff.patch"));
         assert!(send_spec
             .detail
             .body_md
             .contains("Please verify the patch."));
+        let send_zh = build_approval_spec(Lang::Zh, &send_ctx);
+        assert!(send_zh.title.contains("唤醒空闲的 Codex 会话"));
+        assert!(send_zh.detail.body_md.contains("当前空闲"));
+
+        let ended_send_ctx = ApprovalContext {
+            from_kind: AgentKind::Claude,
+            from_session_id: from_uuid,
+            from_title: None,
+            to_kind: AgentKind::Codex,
+            cwd: "/Users/me/SampleApp",
+            action: ApprovalAction::Send {
+                target_title: Some("Ended helper"),
+                target_session_id: "01a29bb3-0e36-7162-b051-a5baeabdcceb",
+                target_ended: true,
+                message: "Please resume and check.",
+                attachments: &files,
+            },
+        };
+        let ended_en = build_approval_spec(Lang::En, &ended_send_ctx);
+        assert!(ended_en.validate().is_ok());
+        assert!(ended_en.title.contains("wake an ended Codex session"));
+        assert!(ended_en
+            .detail
+            .summary
+            .contains("wake an ended Codex session with a message"));
+        assert!(ended_en
+            .detail
+            .body_md
+            .contains("currently ended; sending will resume it in a new turn"));
+        let ended_zh = build_approval_spec(Lang::Zh, &ended_send_ctx);
+        assert!(ended_zh.validate().is_ok());
+        assert!(ended_zh.title.contains("唤醒已结束的 Codex 会话"));
+        assert!(ended_zh
+            .detail
+            .summary
+            .contains("向已结束的 Codex 会话发送消息并唤醒"));
+        assert!(ended_zh
+            .detail
+            .body_md
+            .contains("当前已结束，发送后将恢复并开始新回合"));
     }
 
     #[tokio::test]

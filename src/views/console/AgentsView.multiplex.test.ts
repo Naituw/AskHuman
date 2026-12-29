@@ -941,6 +941,66 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     expect(note).toContain("Laptop Mac");
   });
 
+  it("reopens live watch for a selected remote session after it revives from ended", async () => {
+    const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
+    wrappers.push(w);
+    await flushPromises();
+    mocks.emitTauri("agents-updated", []);
+    mocks.emitV7({
+      event: "consoleState",
+      hosts: sampleHosts({ state: "ended", canInterject: { ok: true } }),
+    });
+    await flushPromises();
+
+    const studioRow = w.findAll(".sess").find((r) => r.text().includes("Studio work"))!;
+    await studioRow.trigger("click");
+    await flushPromises();
+    const focusCalls = () => mocks.v7Sent.filter(
+      (op) => op.op === "consoleFocus" && op.targetHost === "mac-a" && op.agentKey === "claude:s-same",
+    );
+    const beforeRevive = focusCalls().length;
+    expect(beforeRevive).toBeGreaterThanOrEqual(1);
+    const gen1 = focusCalls()[beforeRevive - 1].generation as number;
+
+    // Gateway closes live watch while the remote session is ended.
+    mocks.emitV7({
+      event: "consoleDetail",
+      hostId: "mac-a",
+      agentKey: "claude:s-same",
+      generation: gen1,
+      closed: true,
+      frame: {},
+    });
+    // Staying ended must not churn consoleFocus.
+    mocks.emitV7({
+      event: "consoleState",
+      hosts: sampleHosts({ state: "ended", canInterject: { ok: true } }),
+    });
+    await flushPromises();
+    expect(focusCalls()).toHaveLength(beforeRevive);
+
+    // Waking the ended session transitions it to working and must automatically reopen live watch.
+    mocks.emitV7({
+      event: "consoleState",
+      hosts: sampleHosts({ state: "working", canInterject: { ok: true } }),
+    });
+    await flushPromises();
+    expect(focusCalls()).toHaveLength(beforeRevive + 1);
+    const gen2 = focusCalls()[beforeRevive].generation as number;
+    expect(gen2).toBeGreaterThan(gen1);
+
+    mocks.emitV7({
+      event: "consoleDetail",
+      hostId: "mac-a",
+      agentKey: "claude:s-same",
+      generation: gen2,
+      closed: false,
+      frame: { sessionId: "s-same", text: "RESUMED LIVE", steps: [], stepsOmitted: 0, todos: [] },
+    });
+    await flushPromises();
+    expect(w.text()).toContain("RESUMED LIVE");
+  });
+
   describe("remote messages with attachments", () => {
     const image = { filename: "note.png", mediaType: "image/png", data: "data:image/png;base64,AA==" };
 
