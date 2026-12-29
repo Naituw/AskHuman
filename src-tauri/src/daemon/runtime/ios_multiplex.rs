@@ -190,6 +190,18 @@ struct BridgeState {
     task_seq: u64,
     todos: Map<(String, String), Vec<(PopupRef, String)>>,
     interject: Map<(String, String), VecDeque<(String, std::time::Instant)>>,
+    /// Popup generation captured in a multiplex checkpoint, applied after `popup/host` adoption.
+    restored_generation: Option<u64>,
+    /// Restored `held` mirrors awaiting inbox enqueue once the adopted v7 popup host finishes
+    /// reconnecting (cleared on enqueue, close, resolve, or when no adopted host is present).
+    restored_pending_inbox: std::collections::HashSet<PopupRef>,
+    /// True from checkpoint hydration until either `present_restored` finds no adopted host or
+    /// `reconcile` completes for the reconnecting host.
+    awaiting_adopted_reconcile: bool,
+    /// Terminal outcomes for held forms resolved while `awaiting_adopted_reconcile` is true.
+    /// `Some(event)` buffers `Cancel` until `reconcile` runs; `None` records that `Cancel` was
+    /// already sent directly to a newly connected v7 sender so `reconcile` skips `retained`.
+    adopted_resolutions: Map<(String, String), (PopupRef, Option<DesktopEvent>)>,
 }
 
 const LEGACY_INTERJECT_TTL: std::time::Duration = std::time::Duration::from_secs(15);
@@ -429,26 +441,41 @@ impl RemoteBridge {
     }
     pub(super) async fn reconcile(state: &ServerState, refs: Vec<PopupRef>) {
         let mut missing = BTreeMap::<String, Vec<String>>::new();
-        for r in refs {
-            if !r.ui_key.starts_with("remote/")
-                || state
-                    .registry
-                    .remote_by_origin(&r.target_host, &r.origin_request_id)
-                    .is_some()
-            {
-                continue;
+        let mut cancels = Vec::new();
+        {
+            let mut inner = state.remote.inner.lock().unwrap();
+            inner.awaiting_adopted_reconcile = false;
+            let mut resolutions = std::mem::take(&mut inner.adopted_resolutions);
+            for r in refs {
+                if !r.ui_key.starts_with("remote/")
+                    || state
+                        .registry
+                        .remote_by_origin(&r.target_host, &r.origin_request_id)
+                        .is_some()
+                {
+                    continue;
+                }
+                if let Some((resolved_ref, cancel)) =
+                    resolutions.remove(&(r.target_host.clone(), r.origin_request_id.clone()))
+                {
+                    if resolved_ref == r {
+                        if let Some(cancel) = cancel {
+                            cancels.push(cancel);
+                        }
+                        continue;
+                    }
+                }
+                missing
+                    .entry(r.target_host.clone())
+                    .or_default()
+                    .push(r.origin_request_id.clone());
+                inner
+                    .retained
+                    .insert((r.target_host.clone(), r.origin_request_id.clone()), r);
             }
-            missing
-                .entry(r.target_host.clone())
-                .or_default()
-                .push(r.origin_request_id.clone());
-            state
-                .remote
-                .inner
-                .lock()
-                .unwrap()
-                .retained
-                .insert((r.target_host.clone(), r.origin_request_id.clone()), r);
+        }
+        for cancel in cancels {
+            emit(state, cancel);
         }
         if let Some(g) = ios_gateway(state) {
             for (host, ids) in missing {
@@ -467,13 +494,13 @@ impl RemoteBridge {
         if existing.is_none() && !accepts_writes(state, *intent) {
             return false;
         }
-        let restored = state
-            .remote
-            .inner
-            .lock()
-            .unwrap()
-            .retained
-            .remove(&(host.into(), summary.id.clone()));
+        let restored = {
+            let mut inner = state.remote.inner.lock().unwrap();
+            inner
+                .adopted_resolutions
+                .remove(&(host.into(), summary.id.clone()));
+            inner.retained.remove(&(host.into(), summary.id.clone()))
+        };
         let (host_name, host_icon) = {
             let inner = state.remote.inner.lock().unwrap();
             let h = inner.hosts.get(host);
@@ -509,13 +536,44 @@ impl RemoteBridge {
             drop(intent);
             Self::present(state, entry.clone());
         }
-        development_popup_enabled(&state.config_snapshot(), None, has_display())
+        let is_restored_pending = existing.is_some()
             && state
-                .popup_inbox
+                .remote
+                .inner
                 .lock()
                 .unwrap()
-                .get(&entry.request.ui_key)
-                .is_some()
+                .restored_pending_inbox
+                .contains(&entry.request);
+        let (in_inbox, accepted_by_inbox) = {
+            let inbox = state.popup_inbox.lock().unwrap();
+            if inbox.get(&entry.request.ui_key).is_some() {
+                (true, true)
+            } else if inbox.sender().is_none() {
+                // No host is connected yet: preserve admission while restore or an adopted host is
+                // waiting, without admitting while a connected legacy v6 host owns the slot.
+                let waiting = state.recovery.as_ref().is_some_and(|r| r.is_restoring())
+                    || inbox.adopted_waiting().is_some();
+                (false, waiting)
+            } else if inbox.v7_sender().is_some() {
+                // Adopted v7 host authenticated (`connect_protocol`) but has not yet reached the
+                // held-mirror enqueue loop in `handle_popup_host_v7`.
+                (false, is_restored_pending)
+            } else {
+                // Connected legacy (v6) host cannot render remote requests.
+                (false, false)
+            }
+        };
+        if in_inbox && is_restored_pending {
+            state
+                .remote
+                .inner
+                .lock()
+                .unwrap()
+                .restored_pending_inbox
+                .remove(&entry.request);
+        }
+        development_popup_enabled(&state.config_snapshot(), None, has_display())
+            && accepted_by_inbox
             && entry.held.load(Ordering::SeqCst)
     }
 
@@ -563,37 +621,63 @@ impl RemoteBridge {
     }
 
     pub(super) fn resolved(state: &Arc<ServerState>, host: &str, outcome: &wire::ResolvedOutcome) {
-        let (retained, sent) = {
+        let (mirror, sent, request, cancel, direct_tx, buffered_cancel) = {
             let mut inner = state.remote.inner.lock().unwrap();
             inner
                 .asset_links
                 .retain(|_, (r, _)| r.target_host != host || r.origin_request_id != outcome.id);
             let sent = inner.take_sent(host, &outcome.id);
-            (
-                inner.retained.remove(&(host.into(), outcome.id.clone())),
-                sent,
-            )
-        };
-        let mirror = state.registry.remove_mirror(host, &outcome.id);
-        if let Some(entry) = &mirror {
-            Self::keep_history(state, entry, outcome, sent.as_ref());
-        }
-        if let Some(request) = mirror.map(|e| e.request.clone()).or(retained) {
+            let retained = inner.retained.remove(&(host.into(), outcome.id.clone()));
+            let mirror = state.registry.remove_mirror(host, &outcome.id);
+            let was_held = mirror
+                .as_ref()
+                .is_some_and(|e| e.held.load(Ordering::SeqCst))
+                || retained.is_some();
+            let request = mirror.as_ref().map(|e| e.request.clone()).or(retained);
+            if let Some(req) = &request {
+                inner.restored_pending_inbox.remove(req);
+            }
             let keep_draft = matches!(
                 outcome.cancel_reason.as_deref(),
                 Some("caller_disconnected")
             );
-            emit(
-                state,
-                DesktopEvent::Cancel {
-                    request: request.clone(),
-                    winner: outcome.by.clone(),
-                    this_desktop_won: outcome.this_desktop_won.unwrap_or(false),
-                    how: outcome.how.clone(),
-                    cancel_reason: outcome.cancel_reason.clone(),
-                    keep_draft,
-                },
-            );
+            let cancel = request.as_ref().map(|req| DesktopEvent::Cancel {
+                request: req.clone(),
+                winner: outcome.by.clone(),
+                this_desktop_won: outcome.this_desktop_won.unwrap_or(false),
+                how: outcome.how.clone(),
+                cancel_reason: outcome.cancel_reason.clone(),
+                keep_draft,
+            });
+            // Coordinate mirror removal and Cancel delivery with `reconcile` under `inner` so a
+            // late reconnect can neither miss `Cancel` nor resurrect a resolved ref in `retained`.
+            let direct_tx = if cancel.is_some() {
+                state.popup_inbox.lock().unwrap().v7_sender()
+            } else {
+                None
+            };
+            let mut buffered_cancel = false;
+            if let (Some(req), Some(ev)) = (&request, &cancel) {
+                if was_held && inner.awaiting_adopted_reconcile {
+                    let buffered = direct_tx.is_none().then(|| ev.clone());
+                    buffered_cancel = buffered.is_some();
+                    inner.adopted_resolutions.insert(
+                        (host.to_owned(), outcome.id.clone()),
+                        (req.clone(), buffered),
+                    );
+                }
+            }
+            (mirror, sent, request, cancel, direct_tx, buffered_cancel)
+        };
+        if let Some(entry) = &mirror {
+            Self::keep_history(state, entry, outcome, sent.as_ref());
+        }
+        if let (Some(request), Some(cancel)) = (request, cancel) {
+            if let Some(tx) = direct_tx {
+                let _ = tx.send(ServerMsg::DesktopV7(Box::new(cancel)));
+            } else if !buffered_cancel {
+                emit(state, cancel);
+            }
             state.popup_inbox.lock().unwrap().remove(&request.ui_key);
             subs::broadcast_tray_state(state);
         }
@@ -1373,6 +1457,9 @@ impl RemoteBridge {
         inner.pending.clear();
         inner.accepted.clear();
         inner.retained.clear();
+        inner.restored_pending_inbox.clear();
+        inner.awaiting_adopted_reconcile = false;
+        inner.adopted_resolutions.clear();
     }
     pub(super) fn unpaired(state: &Arc<ServerState>, host: &str) {
         Self::remove_host(state, host);
@@ -1445,6 +1532,7 @@ pub(super) async fn popup_op(state: &Arc<ServerState>, op: &DesktopOp) -> Result
                 }
                 inner.retained.remove(&key);
             }
+            inner.restored_pending_inbox.remove(r);
             inner.asset_links.retain(|_, (request, _)| request != r);
             inner.pending.values().any(|op| op.request() == Some(r))
         };
@@ -1476,15 +1564,22 @@ pub(super) async fn popup_op(state: &Arc<ServerState>, op: &DesktopOp) -> Result
         });
         return Ok(());
     }
+    if matches!(op, DesktopOp::PopupSeen { .. }) {
+        entry.shown.store(true, Ordering::SeqCst);
+        let g = ios_gateway(state).ok_or("gateway unavailable")?;
+        return g
+            .remote_send(
+                host,
+                &wire::RequestSeen {
+                    request_id: r.origin_request_id.clone(),
+                },
+            )
+            .await;
+    }
     let g = ios_gateway(state).ok_or("gateway unavailable")?;
     let view = entry.mirror.lock().unwrap().view.clone();
     let id = r.origin_request_id.clone();
     match op {
-        DesktopOp::PopupSeen { .. } => {
-            entry.shown.store(true, Ordering::SeqCst);
-            g.remote_send(host, &wire::RequestSeen { request_id: id })
-                .await
-        }
         DesktopOp::PopupBodyGet { generation, .. } => {
             if view.is_some() {
                 emit(
@@ -1897,28 +1992,55 @@ pub(super) async fn persist_submission(
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+struct AcceptedAnswer {
+    host: String,
+    request_id: String,
+    submission: wire::AnswerSubmit,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) struct MultiplexCheckpoint {
     version: u32,
     generation: u64,
     mirrors: Vec<Mirror>,
     held_forms: Vec<PopupRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    shown_forms: Vec<PopupRef>,
     draft_bindings: BTreeMap<String, crate::history::DraftKey>,
     pending_submissions: BTreeMap<String, DesktopOp>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    accepted_answers: Vec<AcceptedAnswer>,
 }
 impl RemoteBridge {
     pub(super) fn checkpoint(&self, state: &ServerState) -> MultiplexCheckpoint {
-        let mut held_forms: Vec<_> = self
-            .inner
-            .lock()
-            .unwrap()
-            .retained
-            .values()
-            .cloned()
-            .collect();
+        let (mut held_forms, pending_submissions, accepted_answers) = {
+            let inner = self.inner.lock().unwrap();
+            let mut retained: Vec<_> = inner.retained.values().cloned().collect();
+            retained.sort_by(|a, b| {
+                (&a.target_host, &a.origin_request_id, &a.ui_key).cmp(&(
+                    &b.target_host,
+                    &b.origin_request_id,
+                    &b.ui_key,
+                ))
+            });
+            let accepted = inner
+                .accepted
+                .iter()
+                .map(|((host, request_id), submission)| AcceptedAnswer {
+                    host: host.clone(),
+                    request_id: request_id.clone(),
+                    submission: submission.clone(),
+                })
+                .collect();
+            (retained, inner.pending.clone(), accepted)
+        };
+        let mut shown_forms = Vec::new();
         let mut draft_bindings = BTreeMap::new();
-        let mirrors = state
-            .registry
-            .mirrors()
+        let mut entries = state.registry.mirrors();
+        entries
+            .sort_by(|a, b| (a.sequence, &a.request.ui_key).cmp(&(b.sequence, &b.request.ui_key)));
+        let mirrors = entries
             .iter()
             .map(|entry| {
                 if entry.held.load(Ordering::SeqCst) {
@@ -1926,6 +2048,9 @@ impl RemoteBridge {
                     if let Some(key) = entry.show().draft_key {
                         draft_bindings.insert(entry.request.ui_key.clone(), key);
                     }
+                }
+                if entry.shown.load(Ordering::SeqCst) {
+                    shown_forms.push(entry.request.clone());
                 }
                 entry.mirror.lock().unwrap().clone()
             })
@@ -1940,12 +2065,17 @@ impl RemoteBridge {
                 .unwrap_or_default(),
             mirrors,
             held_forms,
+            shown_forms,
             draft_bindings,
-            pending_submissions: self.inner.lock().unwrap().pending.clone(),
+            pending_submissions,
+            accepted_answers,
         }
     }
-    pub(super) fn restore(
-        state: &Arc<ServerState>,
+    /// Hydrates checkpointed remote mirrors and submission tracking synchronously before the iOS
+    /// gateway starts, so its first `HELLO` already carries every restored request id. UI
+    /// presentation runs later in [`Self::present_restored`] once any kept popup host is adopted.
+    pub(super) fn restore_state(
+        state: &ServerState,
         checkpoint: MultiplexCheckpoint,
     ) -> anyhow::Result<()> {
         anyhow::ensure!(checkpoint.version == 1, "unsupported multiplex checkpoint");
@@ -1954,19 +2084,40 @@ impl RemoteBridge {
             .lock()
             .unwrap()
             .restore_generation(checkpoint.generation);
-        state.remote.inner.lock().unwrap().pending = checkpoint.pending_submissions;
+        {
+            let mut inner = state.remote.inner.lock().unwrap();
+            inner.restored_generation = Some(checkpoint.generation);
+            inner.restored_pending_inbox.clear();
+            inner.awaiting_adopted_reconcile = !checkpoint.held_forms.is_empty();
+            inner.adopted_resolutions.clear();
+            inner.pending = checkpoint.pending_submissions;
+            let skip = checkpoint
+                .accepted_answers
+                .len()
+                .saturating_sub(MAX_ACCEPTED_ANSWERS);
+            inner.accepted = checkpoint
+                .accepted_answers
+                .into_iter()
+                .skip(skip)
+                .map(|item| ((item.host, item.request_id), item.submission))
+                .collect();
+        }
+        let mut restored_held = Vec::new();
         for mut mirror in checkpoint.mirrors {
             if let Some(binding) = checkpoint.draft_bindings.get(&mirror.request.ui_key) {
                 mirror.draft_binding = Some(binding.clone());
             }
             let held = checkpoint.held_forms.contains(&mirror.request);
+            let shown = checkpoint.shown_forms.contains(&mirror.request);
             let entry = state.registry.insert_mirror(mirror);
             entry.held.store(held, Ordering::SeqCst);
+            entry.shown.store(shown, Ordering::SeqCst);
             if held {
-                Self::present(state, entry);
+                restored_held.push(entry.request.clone());
             }
         }
         let mut inner = state.remote.inner.lock().unwrap();
+        inner.restored_pending_inbox.extend(restored_held);
         for r in checkpoint.held_forms {
             if state
                 .registry
@@ -1979,6 +2130,38 @@ impl RemoteBridge {
             }
         }
         Ok(())
+    }
+
+    /// Presents restored `held` mirrors once `popup/host` adoption has completed.
+    pub(super) fn present_restored(state: &Arc<ServerState>) {
+        let generation = state
+            .remote
+            .inner
+            .lock()
+            .unwrap()
+            .restored_generation
+            .take();
+        let has_live_v7_or_waiting = {
+            let mut inbox = state.popup_inbox.lock().unwrap();
+            if let Some(generation) = generation {
+                inbox.restore_generation(generation);
+            }
+            inbox.adopted_waiting().is_some() || inbox.v7_sender().is_some()
+        };
+        if !has_live_v7_or_waiting {
+            let mut inner = state.remote.inner.lock().unwrap();
+            inner.awaiting_adopted_reconcile = false;
+            inner.adopted_resolutions.clear();
+            inner.restored_pending_inbox.clear();
+        }
+        let mut entries = state.registry.mirrors();
+        entries
+            .sort_by(|a, b| (a.sequence, &a.request.ui_key).cmp(&(b.sequence, &b.request.ui_key)));
+        for entry in entries {
+            if entry.held.load(Ordering::SeqCst) {
+                Self::present(state, entry);
+            }
+        }
     }
 }
 

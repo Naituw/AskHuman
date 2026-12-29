@@ -290,6 +290,15 @@ impl Runtime {
     pub(super) fn restore_handoff_state(&self, state: &ServerState) -> Result<()> {
         if let Some(checkpoint) = self
             .store
+            .metadata::<Option<ios_multiplex::MultiplexCheckpoint>>("multiplex_checkpoint")?
+            .flatten()
+        {
+            ios_multiplex::RemoteBridge::restore_state(state, checkpoint)?;
+            self.store
+                .set_metadata("multiplex_checkpoint", &Option::<()>::None)?;
+        }
+        if let Some(checkpoint) = self
+            .store
             .metadata::<Option<antigravity_tree::AntigravityTreeCheckpoint>>(
                 "antigravity_tree_checkpoint",
             )?
@@ -356,16 +365,8 @@ impl Runtime {
                 focus.retain_live(&live);
                 *state.popup_focus.lock().unwrap() = focus;
             }
-            if let Some(checkpoint) = self
-                .store
-                .metadata::<Option<ios_multiplex::MultiplexCheckpoint>>("multiplex_checkpoint")?
-                .flatten()
-            {
-                ios_multiplex::RemoteBridge::restore(state, checkpoint)?;
-                self.store
-                    .set_metadata("multiplex_checkpoint", &Option::<()>::None)?;
-            }
             self.restore_handoff_state(state)?;
+            ios_multiplex::RemoteBridge::present_restored(state);
             self.initialized.store(true, Ordering::SeqCst);
         }
         self.maintain()?;
