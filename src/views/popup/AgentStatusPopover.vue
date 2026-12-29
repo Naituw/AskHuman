@@ -11,6 +11,7 @@ import { isOtherMac } from "../../lib/sessionMarkStore";
 import { markBlockOf } from "../../lib/sessionMarkHosts";
 import SessionMarkMenuItems from "../../components/SessionMarkMenuItems.vue";
 import { UNKNOWN_PROJECT_KEY } from "../console/model";
+import { MAX_VISUAL_DEPTH } from "../console/tree";
 import InboxRowMenu from "./InboxRowMenu.vue";
 import SessionToolMenuItems from "./SessionToolMenuItems.vue";
 import { agentPopoverSessionTools, type SessionTool } from "./sessionTools";
@@ -276,11 +277,12 @@ onBeforeUnmount(() => {
                     @click="choose(item.record)" @contextmenu="openContextMenu($event, item)">
                     <span v-if="item.tree.depth" class="asp-tree" aria-hidden="true">
                       <i v-for="(show, i) in item.tree.ancestorGuides.slice(0, item.tree.visualDepth - 1)" :key="i" :class="{ rail: show }"/>
-                      <i class="joint" :class="[item.tree.isAdoptedEdge ? 'adopted' : 'spawned', { last: item.tree.isLastSibling }]"/>
+                      <i class="joint" :class="[item.tree.isAdoptedEdge ? 'adopted' : 'spawned', { last: !item.tree.edgeContinuesDown }]"/>
                     </span>
                     <span class="asp-brand">
                       <BrandBadge size="compact" :id="resolveAgentBadgeId(item.record.kind)" :mark="markFor(item.record)" />
                       <i class="asp-dot" :class="{ idle: !item.active }" />
+                      <i v-if="item.tree.hasVisibleChildren && item.tree.depth < MAX_VISUAL_DEPTH" class="asp-stem" aria-hidden="true" />
                     </span>
                     <span class="asp-main">
                       <span class="asp-title">{{ item.record.title || t("agents.untitled") }}</span>
@@ -376,15 +378,17 @@ header span, .asp-proj-head, .asp-time, .asp-dev-tally { font-size:11px; color:v
 .asp-popover button:hover, .asp-popover button:focus-visible, .asp-row.menu-open { background:var(--bg-elevated); --cutout:color-mix(in srgb,var(--text-primary) 5%,var(--ws-group)); }
 .asp-popover button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
 .asp-row { text-align:left; height:32px; padding:0 8px; border-radius:8px; white-space:nowrap; }
-.asp-tree { display:flex; height:100%; flex:none; margin-left:5px; margin-right:-5px; }
-.asp-tree i { position:relative; width:14px; box-sizing:border-box; }
+.asp-tree { display:flex; height:100%; flex:none; margin-left:10px; }
+.asp-tree i { position:relative; width:20px; box-sizing:border-box; flex:none; }
+.asp-tree i.joint { width:10px; }
 .rail, .spawned { border-left:1px solid var(--tree-rail); }
 .adopted { border-left:1px dashed var(--tree-rail-dashed); }
 .joint.last { height:50%; }
-.joint::after { content:""; position:absolute; bottom:50%; width:9px; border-bottom:1px solid var(--tree-rail); }
+.joint::after { content:""; position:absolute; left:0; bottom:50%; width:7px; border-bottom:1px solid var(--tree-rail); }
 .joint.last::after { bottom:0; }
 .adopted::after { border-bottom:1px dashed var(--tree-rail-dashed); }
 .asp-brand { position:relative; display:flex; flex:none; margin-right:9px; }
+.asp-stem { position:absolute; left:10px; top:100%; height:8px; border-left:1px solid var(--tree-rail); pointer-events:none; }
 .asp-dot { position:absolute; right:-2px; top:-2px; width:7px; height:7px; border-radius:50%; background:var(--ind-working); box-shadow:0 0 0 1.5px var(--cutout); }
 [data-state="waitingChildren"] .asp-dot,
 [data-state="parkedOnBackground"] .asp-dot { background:var(--accent); }

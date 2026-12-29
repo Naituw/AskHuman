@@ -159,6 +159,19 @@ describe("the sidebar of the Agent window", () => {
     expect(w.findComponent(NewTaskPane).props()).toMatchObject({ project: "/work/main", locked: true });
   });
 
+  it("defaults initial selection to the visible parent when a newer idle child is folded", async () => {
+    const w = mount(AgentsView, { attachTo: document.body, global: { plugins: [i18n()] } });
+    wrappers.push(w);
+    await flushPromises();
+    mocks.emitTauri("agents-updated", [
+      { kind: "claude", sessionId: "child", title: "Newer idle child", cwd: "/work/app", startedAt: 1, lastActivity: 200, state: "idle", parentSessionId: "root", supervisorSessionId: "root" },
+      { kind: "claude", sessionId: "root", title: "Older idle parent", cwd: "/work/app", startedAt: 1, lastActivity: 100, state: "idle" },
+    ]);
+    await flushPromises();
+    expect(w.get(".sess.selected").attributes("data-session-key")).toBe("root");
+    expect(w.get(".ws-head-title").text()).toBe("Older idle parent");
+  });
+
   describe("width", () => {
     it("is 264 points, and the edge between it and the page says so to a screen reader", async () => {
       const w = await open();

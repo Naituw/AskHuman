@@ -55,7 +55,7 @@ import type {
   AwaySnapshot,
   ImageAttachment,
 } from "../lib/types";
-import { sessionCollaboration, sessionProjects } from "./console/tree";
+import { buildSessionTreeEntries, sessionCollaboration, sessionProjects } from "./console/tree";
 import Sidebar from "./console/Sidebar.vue";
 import SidebarHead from "./console/SidebarHead.vue";
 import type { MacOption } from "./console/sidebarTypes";
@@ -1529,6 +1529,15 @@ function requestLocate(key: string) {
   locateRequest.value = { key, seq: ++locateSeq };
 }
 
+function firstVisibleSessionKey(): string | null {
+  for (const group of groups.value) {
+    const entry = buildSessionTreeEntries(group.items, new Set(), undefined, { foldInactive: filter.value !== "idle" })
+      .find(item => item.kind === "session");
+    if (entry) return entry.key;
+  }
+  return null;
+}
+
 function selectTargetOrDefault() {
   if (pendingSelect) {
     const found = allAgents.value.find(a => recordSelectionKey(a) === pendingSelect);
@@ -1541,8 +1550,8 @@ function selectTargetOrDefault() {
       pendingLocate = false;
     }
   } else if (!selectedId.value && paneMode.value === "detail") {
-    const first = groups.value[0]?.items[0];
-    if (first) selectSession(recordSelectionKey(first));
+    const first = firstVisibleSessionKey();
+    if (first) selectSession(first);
   }
 }
 
@@ -1878,6 +1887,7 @@ onBeforeUnmount(() => {
         <Sidebar
           ref="sidebar"
           :groups="groups"
+          :filter="filter"
           :locate-request="locateRequest"
           :recent="recent"
           :selected-id="selectedId"

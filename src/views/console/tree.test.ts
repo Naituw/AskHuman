@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { AgentRecord } from "../../lib/types";
 import sidebarSource from "./Sidebar.vue?raw";
 import agentsSource from "../AgentsView.vue?raw";
-import { buildSessionTree, sessionCollaboration, sessionProjects, withAncestors } from "./tree";
+import { buildSessionTree, buildSessionTreeEntries, sessionCollaboration, sessionProjects, withAncestors } from "./tree";
 
 function session(sessionId: string, parent?: string, patch: Partial<AgentRecord> = {}): AgentRecord {
   return {
@@ -24,6 +24,77 @@ describe("console session tree", () => {
     expect(rows[2]).toMatchObject({ isLastSibling: false, isAdoptedEdge: false });
     expect(rows[5].ancestorGuides).toEqual([true, false, false]);
     expect(rows[6].isLastSibling).toBe(true);
+  });
+
+  it("keeps active branches and their idle ancestors ahead of one inactive disclosure", () => {
+    const items = [
+      session("root", undefined, { state: "working" }),
+      session("quiet", "root"), session("nested", "quiet", { state: "ended" }),
+      session("mid", "root"), session("active", "mid", { state: "working" }),
+      session("done", "root", { state: "ended" }),
+    ];
+    expect(buildSessionTreeEntries(items, new Set())).toMatchObject([
+      { key: "root", row: { hasVisibleChildren: true } },
+      { key: "mid", row: { hasVisibleChildren: true, isLastSibling: false, edgeContinuesDown: true } },
+      { key: "active", row: { hasVisibleChildren: false, isLastSibling: true } },
+      { kind: "disclosure", row: {
+        parentKey: "root", depth: 1, idleCount: 1, endedCount: 2, totalCount: 3,
+        isExpanded: false, isLastSibling: true, edgeContinuesDown: false,
+      } },
+    ]);
+    expect(buildSessionTreeEntries(items, new Set(["root"]))).toMatchObject([
+      { key: "root", row: { folded: true, hasVisibleChildren: false, descendantCount: 5 } },
+    ]);
+  });
+
+  it.each(["idle", "ended"] as const)("reveals a whole %s subtree except for manual folds", state => {
+    const items = [session("root", undefined, { state }), session("mid", "root", { state }), session("leaf", "mid", { state })];
+    const expanded = new Set(["root"]);
+    expect(buildSessionTreeEntries(items, new Set())).toMatchObject([
+      { key: "root", row: { hasVisibleChildren: true } },
+      { kind: "disclosure", row: {
+        parentState: state, totalCount: 2, isExpanded: false, isLastSibling: true, edgeContinuesDown: false,
+      } },
+    ]);
+    expect(buildSessionTreeEntries(items, new Set(), expanded)).toMatchObject([
+      { key: "root" },
+      { kind: "disclosure", row: { isExpanded: true, isLastSibling: false, edgeContinuesDown: true } },
+      { key: "mid", row: { depth: 1, hasVisibleChildren: true } },
+      { key: "leaf", row: { depth: 2, hasVisibleChildren: false } },
+    ]);
+    expect(buildSessionTreeEntries(items, new Set(["mid"]), expanded)).toMatchObject([
+      { key: "root" }, { kind: "disclosure" }, { key: "mid", row: { folded: true, hasVisibleChildren: false } },
+    ]);
+  });
+
+  it("previews distinct normalized kinds in display order before capping the stack", () => {
+    const entries = buildSessionTreeEntries([
+      session("root"), session("first", "root"),
+      session("duplicate", "root", { kind: " Codex " as AgentRecord["kind"] }),
+      session("second", "root", { kind: "pi" }), session("third", "root", { kind: "grok" }),
+      session("nested", "first", { kind: "claude" }),
+    ], new Set());
+    expect(entries[1].row).toMatchObject({ totalCount: 5, previewAgents: ["codex", "claude", "pi"] });
+  });
+
+  it.each([
+    { kinds: ["pi"], preview: ["pi"] },
+    { kinds: ["pi", "pi"], preview: ["pi", "pi"] },
+    { kinds: ["pi", "pi", "claude"], preview: ["pi", "claude", "pi"] },
+    { kinds: ["pi", "pi", "pi", "pi", "pi"], preview: ["pi", "pi", "pi"] },
+  ] as const)("fills preview slots from nested sessions for $kinds", ({ kinds, preview }) => {
+    const items = kinds.map((kind, i) => session(String(i), i ? "0" : "root", { kind }));
+    const [, disclosure] = buildSessionTreeEntries([session("root"), ...items], new Set());
+    expect(disclosure.row).toMatchObject({ totalCount: kinds.length, previewAgents: preview });
+  });
+
+  it.each([false, true])("continues the capped rail through depth four with a following sibling: %s", sibling => {
+    const items = [session("root"), session("a", "root"), session("b", "a"), session("c", "b"), session("leaf", "c")];
+    if (sibling) items.push(session("last", "b"));
+    const rows = project(items);
+    expect(rows[3]).toMatchObject({ depth: 3, isLastSibling: !sibling, hasVisibleChildren: true, edgeContinuesDown: true });
+    expect(rows[4]).toMatchObject({ depth: 4, isLastSibling: true, hasVisibleChildren: false, edgeContinuesDown: sibling });
+    if (sibling) expect(rows[5]).toMatchObject({ depth: 3, hasVisibleChildren: false, edgeContinuesDown: false });
   });
 
   it("counts nested idle sessions waiting on work in a folded subtree", () => {

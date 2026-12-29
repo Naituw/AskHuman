@@ -12,7 +12,7 @@ const props = withDefaults(
     id: string;
     label?: string;
     /** `compact` is a short tile, a quarter wider than high, for a dense list; the others are square. */
-    size?: "md" | "sm" | "chip" | "row" | "nav" | "list" | "compact" | "detail" | "arrival";
+    size?: "md" | "sm" | "chip" | "mini" | "row" | "nav" | "list" | "compact" | "detail" | "arrival";
     title?: string;
     /** The mark of the session this badge stands for: a chip in the bottom right corner (docs/specs/session-marks.md). */
     mark?: SessionMark | null;

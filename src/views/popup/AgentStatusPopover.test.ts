@@ -4,6 +4,7 @@ import { createI18n } from "vue-i18n";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import enPopup from "../../i18n/en.popup";
 import { connectDesktopV7, type ConsoleHost, type DesktopV7Client, type DesktopV7Event } from "../../lib/desktopV7";
+import popoverSource from "./AgentStatusPopover.vue?raw";
 import InboxSidebar from "./InboxSidebar.vue";
 import { summarizePopupAgents } from "./agentStatusModel";
 import { usePopupAgentStatus } from "./usePopupAgentStatus";
@@ -106,6 +107,38 @@ describe("persistent Agent button", () => {
     expect(rows[1].querySelector(".child-directory")?.getAttribute("title")).toBe("review\n/work/review");
     expect(rows[1].querySelector(".joint.adopted")).toBeTruthy();
     expect(rows[1].textContent).toContain("Managed");
+  });
+
+  it("aligns the parent stem and child rail and stops the elbow short of the badge", async () => {
+    await sidebar().trigger("keydown", { key: "ArrowDown" });
+    const [parent, leaf] = panel()!.querySelectorAll(".asp-row");
+    expect(parent.querySelector(".asp-brand > .asp-stem")).toBeTruthy();
+    expect(leaf.querySelector(".asp-stem")).toBeNull();
+
+    const rule = (selector: string) => {
+      const style = document.createElement("div").style;
+      style.cssText = popoverSource.split(selector + " {")[1].split("}")[0];
+      return style;
+    };
+    expect(rule(".asp-tree").marginLeft).toBe("10px");
+    expect(rule(".asp-tree i").width).toBe("20px");
+    expect(rule(".asp-stem")).toMatchObject({ left: "10px", top: "100%", height: "8px" });
+    expect(rule(".asp-tree i.joint").width).toBe("10px");
+    expect(rule(".joint::after")).toMatchObject({ left: "0px", width: "7px" });
+  });
+
+  it.each([false, true])("joins capped rows through depth four with a following sibling: %s", async sibling => {
+    const child = (sessionId: string, supervisorSessionId: string) => ({ ...agent, sessionId, supervisorSessionId });
+    const agents = [agent, child("a", "root"), child("b", "a"), child("c", "b"), child("leaf", "c")];
+    if (sibling) agents.push(child("last", "b"));
+    await sidebar(summarizePopupAgents([{ ...local, agents }])).trigger("keydown", { key: "ArrowDown" });
+    const rows = Array.from(panel()!.querySelectorAll<HTMLElement>(".asp-row"));
+    expect(rows.filter(row => row.querySelector(".asp-brand .asp-stem")).map(row => row.dataset.sessionKey))
+      .toEqual(["root", "a", "b"]);
+    expect(rows.filter(row => row.querySelector(".joint")).map(row => row.dataset.sessionKey))
+      .toEqual(sibling ? ["a", "b", "c", "leaf", "last"] : ["a", "b", "c", "leaf"]);
+    expect(rows.filter(row => row.querySelector(".joint.last")).map(row => row.dataset.sessionKey))
+      .toEqual(["a", "b", sibling ? "last" : "leaf"]);
   });
 
   it("renders supervision separately from human waits and targets the exact host", async () => {

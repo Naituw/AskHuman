@@ -110,6 +110,22 @@ describe("popup agent status", () => {
     expect(devices[0].projects).toHaveLength(1);
   });
 
+  it("carries the capped rail past a depth-four leaf to its parent's sibling", () => {
+    const { devices } = summarizePopupAgents([host("local", [
+      agent("root"), agent("a", { supervisorSessionId: "root" }), agent("b", { supervisorSessionId: "a" }),
+      agent("c", { supervisorSessionId: "b" }), agent("leaf", { supervisorSessionId: "c" }),
+      agent("last", { supervisorSessionId: "b" }), agent("quiet", { supervisorSessionId: "last", state: "idle" }),
+    ])]);
+    expect(devices[0].projects[0].rows).toMatchObject([
+      { key: "root", tree: { depth: 0, hasVisibleChildren: true, edgeContinuesDown: false } },
+      { key: "a", tree: { depth: 1, hasVisibleChildren: true, edgeContinuesDown: false } },
+      { key: "b", tree: { depth: 2, hasVisibleChildren: true, edgeContinuesDown: false } },
+      { key: "c", tree: { depth: 3, hasVisibleChildren: true, edgeContinuesDown: true } },
+      { key: "leaf", tree: { depth: 4, hasVisibleChildren: false, edgeContinuesDown: true } },
+      { key: "last", tree: { depth: 3, hasVisibleChildren: false, edgeContinuesDown: false } },
+    ]);
+  });
+
   it("keeps startedAt order across activity spikes and state transitions and caps indentation", () => {
     const rows = [
       agent("z"), agent("a"), agent("p", { startedAt: 30 }),

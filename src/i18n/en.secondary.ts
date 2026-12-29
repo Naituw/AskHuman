@@ -1671,6 +1671,11 @@ export default {
       parent: "Parent",
       supervisor: "Supervisor",
       children: "{count} child | {count} children",
+      foldIdle: "{count} idle sub-session | {count} idle sub-sessions",
+      foldEnded: "{count} ended sub-session | {count} ended sub-sessions",
+      foldAll: "{count} sub-session | {count} sub-sessions",
+      foldMixed: "{total} sub-sessions ({idle} idle, {ended} ended)",
+      foldAria: "{title}: {summary}",
     },
     activityRail: {
       steps: "{count} step | {count} steps",

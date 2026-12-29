@@ -1,7 +1,9 @@
 import { recordSelectionKey, sessionSelectionKey } from "../../lib/desktopV7";
 import { displayProjectPath } from "../../lib/projectPath";
-import { basename, compareSessions, stateWeight, UNKNOWN_PROJECT_KEY, type ProjectGroup } from "./model";
+import { basename, compareSessions, indState, stateWeight, UNKNOWN_PROJECT_KEY, type ProjectGroup } from "./model";
 import type { AgentRecord } from "../../lib/types";
+
+export const MAX_VISUAL_DEPTH = 3;
 
 export interface TreeRow {
   record: AgentRecord;
@@ -12,11 +14,38 @@ export interface TreeRow {
   isCrossProjectSupervised: boolean;
   isDetachedFromParent: boolean;
   hasChildren: boolean;
+  hasVisibleChildren: boolean;
+  edgeContinuesDown: boolean;
   folded: boolean;
   descendantCount: number;
   activeDescendantCount: number;
   ancestorGuides: boolean[];
   isLastSibling: boolean;
+}
+
+export interface TreeFoldRow {
+  parentKey: string;
+  parentTitle: string;
+  parentState: "working" | "waiting" | "idle" | "ended";
+  depth: number;
+  visualDepth: number;
+  ancestorGuides: boolean[];
+  isLastSibling: boolean;
+  edgeContinuesDown: boolean;
+  idleCount: number;
+  endedCount: number;
+  totalCount: number;
+  isExpanded: boolean;
+  previewAgents: string[];
+}
+
+export type SessionTreeEntry =
+  | { kind: "session"; key: string; row: TreeRow }
+  | { kind: "disclosure"; key: string; row: TreeFoldRow };
+
+export interface SessionTreeOptions {
+  /** Fold wholly inactive (idle / ended) child subtrees into a compact disclosure row by default. */
+  foldInactive?: boolean;
 }
 
 function isEndedSpawn(record: AgentRecord) {
@@ -97,7 +126,70 @@ export function sessionProjects(items: AgentRecord[], matches?: (a: AgentRecord)
   return [...groups.values()];
 }
 
-export function buildSessionTree(items: AgentRecord[], folded: ReadonlySet<string>): TreeRow[] {
+const EMPTY_KEYS: ReadonlySet<string> = new Set();
+
+interface SubtreeStats {
+  total: number;
+  active: number;
+  idle: number;
+  ended: number;
+}
+
+function continuesDown(
+  depth: number,
+  isLastSibling: boolean,
+  hasVisibleChildren: boolean,
+  ancestorGuides: readonly boolean[],
+): boolean {
+  if (!isLastSibling) return true;
+  if (depth >= MAX_VISUAL_DEPTH && hasVisibleChildren) return true;
+  for (let i = MAX_VISUAL_DEPTH - 1; i < ancestorGuides.length; i++) {
+    if (ancestorGuides[i]) return true;
+  }
+  return false;
+}
+
+/**
+ * Selects up to `limit` agent kinds from the folded subtrees in display order, prioritizing
+ * distinct kinds first and filling any remaining slots from the remaining folded sessions.
+ */
+export function foldPreviewAgents(
+  foldedRoots: readonly AgentRecord[],
+  children: ReadonlyMap<AgentRecord | undefined, AgentRecord[]>,
+  limit = 3,
+): string[] {
+  const all: string[] = [];
+  function collect(item: AgentRecord) {
+    all.push(item.kind);
+    for (const child of children.get(item) ?? []) collect(child);
+  }
+  for (const item of foldedRoots) collect(item);
+
+  const distinct: string[] = [];
+  const remainder: string[] = [];
+  const seen = new Set<string>();
+  for (const kind of all) {
+    const normalized = kind.trim().toLowerCase();
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      distinct.push(kind);
+      if (distinct.length === limit) return distinct;
+    } else {
+      remainder.push(kind);
+    }
+  }
+  const needed = Math.min(limit, all.length) - distinct.length;
+  if (needed > 0) distinct.push(...remainder.slice(0, needed));
+  return distinct;
+}
+
+export function buildSessionTreeEntries(
+  items: AgentRecord[],
+  folded: ReadonlySet<string>,
+  expandedFolds: ReadonlySet<string> = EMPTY_KEYS,
+  options: SessionTreeOptions = {},
+): SessionTreeEntry[] {
+  const foldInactive = options.foldInactive ?? true;
   const byId = indexSessions(items);
   const children = new Map<AgentRecord | undefined, AgentRecord[]>();
   for (const item of items) {
@@ -107,32 +199,123 @@ export function buildSessionTree(items: AgentRecord[], folded: ReadonlySet<strin
     else children.set(parent, [item]);
   }
 
-  const rows: TreeRow[] = [];
-  function visit(record: AgentRecord, parent: AgentRecord | undefined, depth: number, ancestorGuides: boolean[], isLastSibling: boolean, hidden: boolean): TreeRow {
+  const statsByRecord = new Map<AgentRecord, SubtreeStats>();
+  function measure(record: AgentRecord): SubtreeStats {
+    const weight = stateWeight(record);
+    const stats: SubtreeStats = {
+      total: 1,
+      active: weight === 0 ? 1 : 0,
+      idle: weight === 1 ? 1 : 0,
+      ended: weight === 2 ? 1 : 0,
+    };
+    for (const child of children.get(record) ?? []) {
+      const sub = measure(child);
+      stats.total += sub.total;
+      stats.active += sub.active;
+      stats.idle += sub.idle;
+      stats.ended += sub.ended;
+    }
+    statsByRecord.set(record, stats);
+    return stats;
+  }
+
+  const roots = children.get(undefined) ?? [];
+  for (const root of roots) measure(root);
+
+  const entries: SessionTreeEntry[] = [];
+  function visit(
+    record: AgentRecord,
+    parent: AgentRecord | undefined,
+    depth: number,
+    ancestorGuides: boolean[],
+    isLastSibling: boolean,
+    revealAll: boolean,
+  ): void {
+    const key = recordSelectionKey(record);
     const nested = children.get(record) ?? [];
+    const manuallyFolded = nested.length > 0 && folded.has(key);
+    const stats = statsByRecord.get(record)!;
+    const selfActive = stateWeight(record) === 0 ? 1 : 0;
+
+    const visible: AgentRecord[] = [];
+    const inactive: AgentRecord[] = [];
+    let idleCount = 0;
+    let endedCount = 0;
+    if (!manuallyFolded) {
+      for (const child of nested) {
+        const childStats = statsByRecord.get(child)!;
+        if (foldInactive && !revealAll && childStats.active === 0) {
+          inactive.push(child);
+          idleCount += childStats.idle;
+          endedCount += childStats.ended;
+        } else {
+          visible.push(child);
+        }
+      }
+    }
+
+    const hasVisibleChildren = !manuallyFolded && (visible.length > 0 || inactive.length > 0);
     const parentId = treeParentId(record);
     const cwd = record.cwd && displayProjectPath(record.cwd);
     const row: TreeRow = {
-      record, depth, visualDepth: Math.min(depth, 3), ancestorGuides, isLastSibling,
+      record,
+      depth,
+      visualDepth: Math.min(depth, MAX_VISUAL_DEPTH),
+      ancestorGuides,
+      isLastSibling,
       childDirectory: parent?.cwd && cwd && displayProjectPath(parent.cwd) !== cwd ? cwd : undefined,
       isAdoptedEdge: depth > 0 && parentId !== record.parentSessionId,
       isCrossProjectSupervised: !isEndedSpawn(record) && !!record.supervisorSessionId && !parent,
       isDetachedFromParent: !!record.parentSessionId && !parentId,
       hasChildren: nested.length > 0,
-      folded: nested.length > 0 && folded.has(recordSelectionKey(record)),
-      descendantCount: 0,
-      activeDescendantCount: 0,
+      hasVisibleChildren,
+      edgeContinuesDown: depth > 0 && continuesDown(depth, isLastSibling, hasVisibleChildren, ancestorGuides),
+      folded: manuallyFolded,
+      descendantCount: stats.total - 1,
+      activeDescendantCount: stats.active - selfActive,
     };
-    if (!hidden) rows.push(row);
+    entries.push({ kind: "session", key, row });
+    if (!hasVisibleChildren) return;
+
     const guides = depth ? [...ancestorGuides, !isLastSibling] : [];
-    nested.forEach((child, i) => {
-      const sub = visit(child, record, depth + 1, guides, i === nested.length - 1, hidden || row.folded);
-      row.descendantCount += 1 + sub.descendantCount;
-      row.activeDescendantCount += Number(stateWeight(child) === 0) + sub.activeDescendantCount;
+    visible.forEach((child, i) => {
+      visit(child, record, depth + 1, guides, i === visible.length - 1 && inactive.length === 0, revealAll);
     });
-    return row;
+    if (inactive.length === 0) return;
+
+    const expanded = expandedFolds.has(key);
+    const foldDepth = depth + 1;
+    const foldLastSibling = !expanded;
+    entries.push({
+      kind: "disclosure",
+      key: `fold::${key}`,
+      row: {
+        parentKey: key,
+        parentTitle: record.title || "",
+        parentState: indState(record),
+        depth: foldDepth,
+        visualDepth: Math.min(foldDepth, MAX_VISUAL_DEPTH),
+        ancestorGuides: guides,
+        isLastSibling: foldLastSibling,
+        edgeContinuesDown: continuesDown(foldDepth, foldLastSibling, false, guides),
+        idleCount,
+        endedCount,
+        totalCount: idleCount + endedCount,
+        isExpanded: expanded,
+        previewAgents: foldPreviewAgents(inactive, children),
+      },
+    });
+    if (expanded) {
+      inactive.forEach((child, i) => {
+        visit(child, record, depth + 1, guides, i === inactive.length - 1, true);
+      });
+    }
   }
-  const roots = children.get(undefined) ?? [];
+
   roots.forEach((root, i) => visit(root, undefined, 0, [], i === roots.length - 1, false));
-  return rows;
+  return entries;
+}
+
+export function buildSessionTree(items: AgentRecord[], folded: ReadonlySet<string>): TreeRow[] {
+  return buildSessionTreeEntries(items, folded, EMPTY_KEYS, { foldInactive: false }).map(entry => entry.row as TreeRow);
 }

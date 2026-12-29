@@ -6,6 +6,7 @@ import type { ConsoleHost } from "../../lib/desktopV7";
 import type { StoredSessionMark } from "../../lib/sessionMarks";
 import type { AgentRecord } from "../../lib/types";
 import type { ProjectGroup } from "./model";
+import { sessionProjects } from "./tree";
 import Sidebar from "./Sidebar.vue";
 import type { MacOption } from "./sidebarTypes";
 
@@ -611,6 +612,110 @@ describe("console collaboration rows", () => {
     expect(supervisor.find(".tree-tag.supervised").exists()).toBe(false);
   });
 
+  it.each([
+    ["working", "idle", "idle", "2 个已空闲子会话", "2 idle sub-sessions"],
+    ["working", "ended", "ended", "2 个已结束子会话", "2 ended sub-sessions"],
+    ["idle", "idle", "idle", "2 个子会话", "2 sub-sessions"],
+    ["ended", "ended", "ended", "2 个子会话", "2 sub-sessions"],
+    ["working", "idle", "ended", "2 个子会话（1 空闲，1 已结束）", "2 sub-sessions (1 idle, 1 ended)"],
+  ] as const)("summarizes a %s parent with %s and %s children in both locales", (state, first, second, zh, en) => {
+    const items = [record({ state }), child("a", "parent-session", { state: first }), child("b", "a", { state: second })];
+    for (const locale of ["zh", "en"] as const) {
+      i18n.global.locale.value = locale;
+      const wrapper = render(items);
+      expect(wrapper.get(".fold-label").text()).toBe(locale === "zh" ? zh : en);
+      expect(wrapper.findAll(".sess")).toHaveLength(1);
+      expect(wrapper.findAll(".tree-guide.stem")).toHaveLength(1);
+      wrapper.unmount();
+    }
+  });
+
+  it("toggles the disclosure in place and exposes only visible session keys", async () => {
+    const kinds = ["codex", "codex", "claude", "pi", "grok"] as const;
+    const wrapper = render([
+      record({}), child("active"),
+      ...kinds.map((kind, i) => child(String(i), "parent-session", { kind, state: "idle" })),
+    ]);
+    const fold = wrapper.get('.fold-row[data-fold-parent="parent-session"]');
+    expect(fold.findAll('.fold-logos [data-size="mini"]').map(el => el.attributes("data-badge")))
+      .toEqual(["codex", "claude", "pi"]);
+    const edge = wrapper.get(".fold-item .tree-guide.edge");
+    const visible = ["parent-session", "active"];
+    expect(fold.attributes("aria-expanded")).toBe("false");
+    expect(edge.classes()).toContain("last");
+    expect(wrapper.vm.visibleKeys).toEqual(visible);
+    await fold.trigger("click");
+    expect(fold.attributes("aria-expanded")).toBe("true");
+    expect(edge.classes()).not.toContain("last");
+    const expanded = [...visible, "0", "1", "2", "3", "4"];
+    expect(wrapper.findAll(".sess").map(row => row.attributes("data-session-key"))).toEqual(expanded);
+    expect(wrapper.vm.visibleKeys).toEqual(expanded);
+    await fold.trigger("click");
+    expect(fold.attributes("aria-expanded")).toBe("false");
+    expect(edge.classes()).toContain("last");
+    expect(wrapper.vm.visibleKeys).toEqual(visible);
+    expect(wrapper.findAll(".sess")).toHaveLength(2);
+    expect(wrapper.emitted("select")).toBeUndefined();
+  });
+
+  it("distinguishes consecutive disclosure buttons with parent-scoped accessible names", () => {
+    const wrapper = render([
+      record({ sessionId: "root", title: "Lead" }),
+      child("active-child", "root", { title: "Worker" }),
+      child("idle-under-worker", "active-child", { state: "idle" }),
+      child("idle-under-lead", "root", { state: "idle" }),
+    ]);
+    const labels = wrapper.findAll(".fold-row").map(el => el.attributes("aria-label"));
+    expect(labels).toEqual(["Worker：1 个已空闲子会话", "Lead：1 个已空闲子会话"]);
+  });
+
+  it("hides the stem, active branch and disclosure together under one parent toggle", async () => {
+    const wrapper = render([record({}), child("active"), child("quiet", "parent-session", { state: "idle" })]);
+    const toggle = wrapper.get(".tree-toggle");
+    expect(wrapper.findAll(".tree-toggle")).toHaveLength(1);
+    expect(wrapper.findAll(".fold-row")).toHaveLength(1);
+    expect(wrapper.findAll(".tree-guide.stem")).toHaveLength(1);
+    await toggle.trigger("click");
+    expect(wrapper.vm.visibleKeys).toEqual(["parent-session"]);
+    expect(wrapper.find(".tree-guide.stem, .fold-row, [data-session-key=active]").exists()).toBe(false);
+    expect(wrapper.get(".tally").text()).toBe("2 子 · 1 活");
+    await toggle.trigger("click");
+    expect(wrapper.vm.visibleKeys).toEqual(["parent-session", "active"]);
+    expect(wrapper.findAll(".tree-toggle")).toHaveLength(1);
+    expect(wrapper.findAll(".fold-row")).toHaveLength(1);
+    expect(wrapper.findAll(".tree-guide.stem")).toHaveLength(1);
+    expect(wrapper.emitted("select")).toBeUndefined();
+  });
+
+  it("switches from parent stems to a continuous edge at depth three", () => {
+    const wrapper = render([record({}), child("a"), child("b", "a"), child("c", "b"), child("leaf", "c")]);
+    const rows = wrapper.findAll(".sess-item");
+    expect(rows.map(row => row.find(".tree-guide.stem").exists())).toEqual([true, true, true, false, false]);
+    expect(rows[3].get(".tree-guide.edge").classes()).not.toContain("last");
+    expect(rows[4].get(".tree-guide.edge").classes()).toContain("last");
+  });
+
+  it.each(["working", "idle"] as const)("shows the %s matches and ancestors without disclosures", async filter => {
+    const items = [record({}), child("active"), child("quiet", "parent-session", { state: "idle" })];
+    const wrapper = render(items);
+    await wrapper.setProps({ filter, groups: sessionProjects(items, item => item.state === filter) });
+    expect(wrapper.find(".fold-row").exists()).toBe(false);
+    expect(wrapper.vm.visibleKeys).toEqual(["parent-session", filter === "working" ? "active" : "quiet"]);
+  });
+
+  it("opens the blocking disclosure and locates a nested inactive session", async () => {
+    const wrapper = render([
+      record({}), child("quiet", "parent-session", { state: "idle" }), child("target", "quiet", { state: "ended" }),
+    ]);
+    expect(wrapper.get(".fold-row").attributes("aria-expanded")).toBe("false");
+    await wrapper.setProps({ locateRequest: { key: "target", seq: 1 } });
+    await flushPromises();
+    expect(wrapper.get(".fold-row").attributes("aria-expanded")).toBe("true");
+    expect(wrapper.get(".sess.located").attributes("data-session-key")).toBe("target");
+    expect(wrapper.vm.visibleKeys).toEqual(["parent-session", "quiet", "target"]);
+    wrapper.unmount();
+  });
+
   it("persists parent folds without selecting and tallies the whole hidden subtree", async () => {
     const items = [record({}), child("mid", "parent-session", { state: "idle" }), child("leaf", "mid")];
     const wrapper = render(items);
@@ -629,9 +734,12 @@ describe("console collaboration rows", () => {
   it("keeps the ancestor chain of working children in a collapsed project", async () => {
     const wrapper = render([
       record({ state: "idle" }), child("mid", "parent-session", { state: "idle" }), child("leaf", "mid"),
-      record({ sessionId: "quiet", state: "idle" }),
+      record({ sessionId: "quiet", state: "idle" }), child("done", "parent-session", { state: "ended" }),
     ]);
+    expect(wrapper.find(".fold-row").exists()).toBe(true);
     await wrapper.get(".proj-toggle").trigger("click");
+    expect(wrapper.find(".fold-row").exists()).toBe(false);
+    expect(wrapper.vm.visibleKeys).toEqual(["parent-session", "mid", "leaf"]);
     expect(wrapper.findAll(".sess-title").map(el => el.text())).toEqual(["Same native title", "mid", "leaf"]);
   });
 

@@ -1656,6 +1656,11 @@ export default {
       parent: "父会话",
       supervisor: "监督者",
       children: "{count} 个子会话",
+      foldIdle: "{count} 个已空闲子会话",
+      foldEnded: "{count} 个已结束子会话",
+      foldAll: "{count} 个子会话",
+      foldMixed: "{total} 个子会话（{idle} 空闲，{ended} 已结束）",
+      foldAria: "{title}：{summary}",
     },
     activityRail: {
       steps: "{count} 步",

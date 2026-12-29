@@ -29,6 +29,14 @@
     inset 0 0 0 0.5px var(--badge-hairline, rgba(255, 255, 255, 0.14)),
     0 0.5px 1px rgba(0, 0, 0, 0.16);
 }
+/* Compact square tile for overlapping mini Agent stacks on folded tree rows. */
+.brand-badge.size-mini {
+  --size: 16px;
+  border-radius: calc(var(--size) * 0.3);
+  box-shadow:
+    inset 0 0 0 0.5px var(--badge-hairline, rgba(255, 255, 255, 0.14)),
+    0 0 0 var(--nav-keyline-w, 0) var(--nav-keyline, transparent);
+}
 .brand-badge.size-row {
   --size: 20px;
   border-radius: 5.5px;
