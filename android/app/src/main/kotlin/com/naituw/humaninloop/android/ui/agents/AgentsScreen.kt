@@ -3,7 +3,6 @@ package com.naituw.humaninloop.android.ui.agents
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -16,13 +15,15 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -33,6 +34,7 @@ import com.naituw.humaninloop.android.AppController
 import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.android.ui.common.*
 import com.naituw.humaninloop.android.ui.theme.AskHumanColors
+import com.naituw.humaninloop.android.ui.theme.LocalAskHumanDarkTheme
 import com.naituw.humaninloop.engine.ComputerMode
 import com.naituw.humaninloop.engine.AgentKey
 import com.naituw.humaninloop.engine.ConnectionState
@@ -78,11 +80,16 @@ fun AgentsScreen(
     }
     val scope = rememberCoroutineScope()
     val activeModes = remember(state.macs) { state.activeModes() }
-    val groups = remember(state.agents, visibleMacs) {
-        visibleMacs.flatMap { mac -> state.agents[mac.macId].orEmpty().values.map { mac to it } }
-            .sortedByDescending { it.second.lastActivityAt }
-            .groupBy { it.second.effectivePhase }
+    var expandedFolds by rememberSaveable(
+        stateSaver = listSaver(save = { it.toList() }, restore = { it.toSet() }),
+    ) { mutableStateOf(emptySet<String>()) }
+    val sections = remember(state.agents, visibleMacs, expandedFolds) {
+        val nodes = visibleMacs.flatMap { mac ->
+            state.agents[mac.macId].orEmpty().values.map { AgentNode(mac, it) }
+        }
+        groupAgentSections(nodes, expandedFolds)
     }
+    val railColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.42f)
 
     val openTask = { resumeId = null; showTask = true }
     Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -153,7 +160,7 @@ fun AgentsScreen(
             },
         ) {
             LazyColumn(
-                Modifier.fillMaxSize(),
+                Modifier.fillMaxSize().testTag("agents_list"),
                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
             ) {
                 if (activeFilter != null) item(key = "filter", contentType = "filter") {
@@ -182,7 +189,7 @@ fun AgentsScreen(
                         }
                     }
                 }
-                if (groups.isEmpty() && unresolved.isEmpty()) item(key = "empty", contentType = "empty") {
+                if (sections.isEmpty() && unresolved.isEmpty()) item(key = "empty", contentType = "empty") {
                     val paired = state.macs.isNotEmpty()
                     if (syncing) SkeletonListPlaceholder()
                     else CalmEmptyState(
@@ -193,36 +200,96 @@ fun AgentsScreen(
                         onAction = openTask,
                     )
                 }
-                for (phase in listOf("waiting", "working", "idle", "ended")) {
-                    val rows = groups[phase] ?: continue
-                    item(key = "hdr|$phase", contentType = "header") {
+                for (section in sections) {
+                    val entries = section.entries
+                    item(key = "hdr|${section.id}", contentType = "header") {
                         CalmSectionTitle(
-                            title = phaseLabel(phase),
-                            statusDotColor = phaseColor(phase),
-                            trailing = rows.size.toString(),
+                            title = phaseLabel(section.id),
+                            statusDotColor = phaseColor(section.id),
+                            trailing = section.count.toString(),
                             modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
                         )
                     }
                     itemsIndexed(
-                        items = rows,
-                        key = { _, (mac, agent) -> "${mac.macId}|${agent.key}" },
-                        contentType = { _, _ -> "agent" },
-                    ) { index, (mac, agent) ->
-                        val id = remember(mac.macId, agent.key) { AgentKey(mac.macId, agent.key) }
-                        val isSelected = selectedAgent == id
-                        GroupedLazyRow(
-                            index = index,
-                            count = rows.size,
-                            containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer
-                            else MaterialTheme.colorScheme.surfaceContainerLowest,
-                            dividerLeadingInset = 64.dp,
-                        ) {
-                            AgentRow(
-                                mac, agent, state.isFollowing(id, agent), isSelected,
-                                onSelect = { onSelectAgent(id) },
-                                onEdit = { onEditSessionMark(mac.macId, agent.key, agent.title.takeIf(String::isNotBlank)) },
-                                onOpenRequest = onOpenRequest,
-                            )
+                        items = entries,
+                        key = { _, entry -> entry.id },
+                        contentType = { _, entry ->
+                            when (entry) {
+                                is AgentSectionEntry.Session -> "agent"
+                                is AgentSectionEntry.Disclosure -> "agent-fold"
+                            }
+                        },
+                    ) { index, entry ->
+                        when (entry) {
+                            is AgentSectionEntry.Session -> {
+                                val row = entry.row
+                                val mac = row.mac
+                                val agent = row.agent
+                                val id = row.key
+                                val isSelected = selectedAgent == id
+                                GroupedLazyRow(
+                                    index = index,
+                                    count = entries.size,
+                                    containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surfaceContainerLowest,
+                                    dividerLeadingInset = AgentTreeMetrics.dividerLeadingInsetDp(entry).dp,
+                                    overlayTopDivider = true,
+                                    rowBackgroundModifier = Modifier.agentTreeGuides(
+                                        depth = row.depth,
+                                        ancestorGuides = row.ancestorGuides,
+                                        isLastSibling = row.isLastSibling,
+                                        isAdopted = row.isAdopted,
+                                        hasVisibleChildren = row.hasVisibleChildren,
+                                        railColor = railColor,
+                                        elbowY = AgentTreeMetrics.SESSION_ELBOW_Y_DP.dp,
+                                        stemStartY = AgentTreeMetrics.PARENT_STEM_START_Y_DP.dp,
+                                    ),
+                                ) {
+                                    AgentRow(
+                                        row = row,
+                                        followed = state.isFollowing(id, agent),
+                                        isSelected = isSelected,
+                                        onSelect = { onSelectAgent(id) },
+                                        onEdit = {
+                                            onEditSessionMark(
+                                                mac.macId,
+                                                agent.key,
+                                                agent.title.takeIf(String::isNotBlank),
+                                            )
+                                        },
+                                        onOpenRequest = onOpenRequest,
+                                    )
+                                }
+                            }
+                            is AgentSectionEntry.Disclosure -> {
+                                val foldRow = entry.row
+                                GroupedLazyRow(
+                                    index = index,
+                                    count = entries.size,
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                    dividerLeadingInset = AgentTreeMetrics.dividerLeadingInsetDp(entry).dp,
+                                    overlayTopDivider = true,
+                                    rowBackgroundModifier = Modifier.agentTreeGuides(
+                                        depth = foldRow.depth,
+                                        ancestorGuides = foldRow.ancestorGuides,
+                                        isLastSibling = foldRow.isLastSibling,
+                                        isAdopted = false,
+                                        hasVisibleChildren = false,
+                                        railColor = railColor,
+                                    ),
+                                ) {
+                                    AgentFoldDisclosureRow(
+                                        row = foldRow,
+                                        onToggle = {
+                                            expandedFolds = if (foldRow.parentId in expandedFolds) {
+                                                expandedFolds - foldRow.parentId
+                                            } else {
+                                                expandedFolds + foldRow.parentId
+                                            }
+                                        },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -278,25 +345,45 @@ private fun MacFilterMenu(state: EngineState, filter: String?, choose: (String?)
 
 @Composable
 private fun AgentRow(
-    mac: MacRuntimeState, agent: AgentView, followed: Boolean, isSelected: Boolean,
-    onSelect: () -> Unit, onEdit: () -> Unit, onOpenRequest: (RequestKey) -> Unit,
+    row: AgentTreeRow,
+    followed: Boolean,
+    isSelected: Boolean,
+    onSelect: () -> Unit,
+    onEdit: () -> Unit,
+    onOpenRequest: (RequestKey) -> Unit,
 ) {
+    val mac = row.mac
+    val agent = row.agent
     val colors = MaterialTheme.colorScheme
+    val contentStart = AgentTreeMetrics.contentStartXDp(row.depth).dp
+    val detailIndent = (AgentTreeMetrics.AVATAR_SIZE_DP + AgentTreeMetrics.AVATAR_TEXT_GAP_DP).dp
     Column(
         Modifier.fillMaxWidth()
-            .background(if (isSelected) colors.primaryContainer else Color.Transparent)
+            .testTag("agent-row-${agent.key}")
             .semantics { selected = isSelected }
             .combinedClickable(
                 onClick = onSelect, onLongClickLabel = stringResource(R.string.inbox_edit_mark), onLongClick = onEdit,
             )
-            .padding(horizontal = 14.dp, vertical = 11.dp),
+            .padding(
+                start = contentStart,
+                end = AgentTreeMetrics.ROW_START_DP.dp,
+                top = AgentTreeMetrics.ROW_VERTICAL_PADDING_DP.dp,
+                bottom = AgentTreeMetrics.ROW_VERTICAL_PADDING_DP.dp,
+            ),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        AgentIdentity(mac, agent, followed, selected = isSelected, compact = true)
-        if (agent.state == "waiting") RequestChip(mac.macId, agent, onOpenRequest, Modifier.padding(start = 50.dp))
+        AgentIdentity(
+            mac = mac,
+            agent = agent,
+            followed = followed,
+            selected = isSelected,
+            compact = true,
+            childDirectory = row.childDirectory,
+        )
+        if (agent.state == "waiting") RequestChip(mac.macId, agent, onOpenRequest, Modifier.padding(start = detailIndent))
         if (agent.state == "working") agent.currentTool?.takeIf(String::isNotBlank)?.let {
             Row(
-                Modifier.padding(start = 50.dp), verticalAlignment = Alignment.CenterVertically,
+                Modifier.padding(start = detailIndent), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Icon(Icons.Rounded.Terminal, null, Modifier.size(15.dp), colors.onSurfaceVariant)
@@ -304,7 +391,7 @@ private fun AgentRow(
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        AgentBadges(agent, maxLines = 2, modifier = Modifier.padding(start = 50.dp))
+        AgentBadges(agent, maxLines = 2, modifier = Modifier.padding(start = detailIndent))
     }
 }
 
@@ -321,21 +408,6 @@ internal suspend fun agentAction(onError: (Int) -> Unit, action: suspend () -> U
 internal fun EngineState.isFollowing(key: AgentKey, agent: AgentView) =
     follows[key.macId]?.contains(key.agentKey) ?: agent.followed
 
-internal val AgentView.isWaitingChildren: Boolean
-    get() = state != "ended" && state != "waiting" && quiescence == "waitingChildren"
-
-internal val AgentView.isParkedOnBackground: Boolean
-    get() = state != "ended" && state != "waiting" && quiescence == "parkedOnBackground"
-
-internal val AgentView.isWaitingOnBackgroundWork: Boolean
-    get() = isWaitingChildren || isParkedOnBackground
-
-internal val AgentView.effectivePhase: String
-    get() = when (state) {
-        "ended", "waiting", "working" -> state
-        else -> if (isWaitingOnBackgroundWork) "working" else "idle"
-    }
-
 internal val AgentView.backgroundWaitLabel: Int?
     get() = if (state == "idle" && isWaitingOnBackgroundWork) {
         if (isWaitingChildren) R.string.agents_badge_waiting_children else R.string.agents_badge_parked_background
@@ -351,12 +423,23 @@ internal fun phaseLabel(phase: String) = stringResource(when (phase) {
 
 @Composable
 internal fun phaseColor(phase: String): Color {
-    val dark = isSystemInDarkTheme()
+    val dark = LocalAskHumanDarkTheme.current
     return when (phase) {
         "waiting" -> AskHumanColors.attentionForeground(dark)
         "working" -> AskHumanColors.successForeground(dark)
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
+}
+
+@Composable
+private fun agentStatusDotColor(agent: AgentView): Color? {
+    val dark = LocalAskHumanDarkTheme.current
+    if (agent.isEnded) return null
+    if (agent.state == "waiting") return AskHumanColors.attentionForeground(dark)
+    if (agent.isWaitingSupervisor) return MaterialTheme.colorScheme.tertiary
+    if (agent.state == "working") return AskHumanColors.successForeground(dark)
+    if (agent.isWaitingOnBackgroundWork) return MaterialTheme.colorScheme.primary
+    return MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -368,16 +451,22 @@ internal fun AgentIdentity(
     modifier: Modifier = Modifier,
     selected: Boolean = false,
     compact: Boolean = false,
+    childDirectory: String? = null,
 ) {
     val mark = mac.marks[agent.key]
     val cardColor = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLowest
-    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    Row(
+        modifier.fillMaxWidth(),
+        verticalAlignment = if (compact) Alignment.Top else Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(if (compact) AgentTreeMetrics.AVATAR_TEXT_GAP_DP.dp else 12.dp),
+    ) {
         SessionAvatarWithMark(
             agentKind = agent.kind,
             mark = mark,
-            size = if (compact) 38.dp else 42.dp,
+            size = if (compact) AgentTreeMetrics.AVATAR_SIZE_DP.dp else 42.dp,
             showLabel = false,
             cutoutColor = cardColor,
+            statusDotColor = if (compact) agentStatusDotColor(agent) else null,
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             val heading = agent.title.ifBlank { agent.spawnLabel ?: agent.kindLabel }
@@ -402,16 +491,28 @@ internal fun AgentIdentity(
                 }
             }
             val offlineLabel = if (!mac.online) stringResource(R.string.status_offline) else null
-            val subtitle = remember(offlineLabel, agent.project.name, agent.kindLabel, mac.displayName, agent.placementLabel) {
-                listOfNotNull(offlineLabel, agent.project.name, agent.kindLabel, mac.displayName, agent.placementLabel)
+            val dirName = remember(childDirectory) { childDirectoryBasename(childDirectory) }
+            val subtitle = remember(offlineLabel, dirName, agent.project.name, agent.kindLabel, mac.displayName, agent.placementLabel) {
+                listOfNotNull(offlineLabel, dirName ?: agent.project.name, agent.kindLabel, mac.displayName, agent.placementLabel)
                     .filter { it.isNotBlank() }.joinToString(" · ")
             }
-            Text(
-                subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis,
-                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            val subtitleColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (dirName != null) {
+                    Icon(
+                        Icons.Rounded.Folder,
+                        contentDescription = null,
+                        modifier = Modifier.size(13.dp),
+                        tint = subtitleColor,
+                    )
+                }
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis,
+                    color = subtitleColor,
+                )
+            }
         }
         if (followed) Icon(Icons.Rounded.Notifications, stringResource(R.string.agents_following_desc), Modifier.size(20.dp))
     }
@@ -471,16 +572,20 @@ internal fun AgentBadges(agent: AgentView, maxLines: Int = Int.MAX_VALUE, modifi
             )
         }
     }
-    if (agent.silent || agent.waitingSupervisor || agent.supervisorSessionId != null || agent.parentSessionId != null) {
+    val collabBadge = agent.collabBadge()
+    val spawnLabel = agent.spawnLabel?.takeIf { it.isNotBlank() && agent.title.isNotBlank() && it != agent.title }
+    if (collabBadge != null || spawnLabel != null) {
         FlowRow(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            when {
-                agent.silent -> AgentPill(Icons.AutoMirrored.Rounded.VolumeOff, stringResource(R.string.agents_badge_silent))
-                agent.waitingSupervisor -> AgentPill(Icons.Rounded.Schedule, stringResource(R.string.agents_badge_waiting_supervisor))
-                agent.supervisorSessionId != null -> AgentPill(Icons.Rounded.AccountTree, stringResource(R.string.agents_badge_supervised))
-                agent.parentSessionId != null -> AgentPill(Icons.Rounded.LinkOff, stringResource(R.string.agents_badge_detached))
+            when (collabBadge) {
+                AgentCollabBadge.SILENT -> AgentPill(Icons.AutoMirrored.Rounded.VolumeOff, stringResource(R.string.agents_badge_silent))
+                AgentCollabBadge.WAITING_SUPERVISOR -> AgentPill(Icons.Rounded.Schedule, stringResource(R.string.agents_badge_waiting_supervisor))
+                AgentCollabBadge.SUPERVISED -> AgentPill(Icons.Rounded.AccountTree, stringResource(R.string.agents_badge_supervised))
+                AgentCollabBadge.DETACHED -> AgentPill(Icons.Rounded.LinkOff, stringResource(R.string.agents_badge_detached))
+                AgentCollabBadge.SUB_AGENT -> AgentPill(Icons.Rounded.SubdirectoryArrowRight, stringResource(R.string.agents_badge_sub_agent))
+                null -> Unit
             }
-            agent.spawnLabel?.takeIf { it.isNotBlank() && agent.title.isNotBlank() && it != agent.title }?.let {
-                AgentPill(Icons.Rounded.Terminal, it, maxLines = maxLines)
+            spawnLabel?.let {
+                AgentPill(Icons.Rounded.SubdirectoryArrowRight, it, maxLines = maxLines)
             }
         }
     }
@@ -493,7 +598,7 @@ internal fun AgentPill(
     tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     maxLines: Int = Int.MAX_VALUE,
 ) {
-    val containerAlpha = if (isSystemInDarkTheme()) 0.15f else 0.10f
+    val containerAlpha = if (LocalAskHumanDarkTheme.current) 0.15f else 0.10f
     Surface(shape = MaterialTheme.shapes.medium, color = tint.copy(alpha = containerAlpha), contentColor = tint) {
         Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(icon, null, Modifier.size(15.dp))

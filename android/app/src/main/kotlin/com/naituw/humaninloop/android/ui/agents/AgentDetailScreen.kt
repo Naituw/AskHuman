@@ -202,9 +202,19 @@ fun AgentDetailScreen(
                         }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             val waitLabel = agent.backgroundWaitLabel
+                            val statusText = when {
+                                waitLabel != null -> stringResource(waitLabel)
+                                agent.isWaitingSupervisor -> stringResource(R.string.agents_badge_waiting_supervisor)
+                                else -> phaseLabel(agent.state)
+                            }
+                            val statusColor = when {
+                                waitLabel != null -> MaterialTheme.colorScheme.primary
+                                agent.isWaitingSupervisor -> MaterialTheme.colorScheme.tertiary
+                                else -> phaseColor(agent.state)
+                            }
                             Text(
-                                if (waitLabel != null) stringResource(waitLabel) else phaseLabel(agent.state),
-                                color = if (waitLabel != null) MaterialTheme.colorScheme.primary else phaseColor(agent.state),
+                                statusText,
+                                color = statusColor,
                                 style = MaterialTheme.typography.labelLarge,
                             )
                             Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically) {

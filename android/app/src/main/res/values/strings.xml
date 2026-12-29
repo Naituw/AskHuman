@@ -176,6 +176,20 @@
     <string name="agents_badge_waiting_supervisor">Waiting for supervisor</string>
     <string name="agents_badge_supervised">Supervised</string>
     <string name="agents_badge_detached">Detached</string>
+    <string name="agents_badge_sub_agent">Sub-agent</string>
+    <plurals name="agents_fold_sub_sessions">
+        <item quantity="one">%1$d sub-session</item>
+        <item quantity="other">%1$d sub-sessions</item>
+    </plurals>
+    <plurals name="agents_fold_idle_sub_sessions">
+        <item quantity="one">%1$d idle sub-session</item>
+        <item quantity="other">%1$d idle sub-sessions</item>
+    </plurals>
+    <plurals name="agents_fold_ended_sub_sessions">
+        <item quantity="one">%1$d ended sub-session</item>
+        <item quantity="other">%1$d ended sub-sessions</item>
+    </plurals>
+    <string name="agents_fold_mixed_sub_sessions">%1$d sub-sessions (%2$d idle, %3$d ended)</string>
     <string name="agent_detail_title">Session</string>
     <string name="agent_detail_waiting_list">Waiting for the session list from the device…</string>
     <string name="agent_detail_gone">The device no longer lists this session.</string>

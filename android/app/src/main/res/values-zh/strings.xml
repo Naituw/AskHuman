@@ -176,6 +176,17 @@
     <string name="agents_badge_waiting_supervisor">等待上级</string>
     <string name="agents_badge_supervised">受管</string>
     <string name="agents_badge_detached">已分离</string>
+    <string name="agents_badge_sub_agent">子 Agent</string>
+    <plurals name="agents_fold_sub_sessions">
+        <item quantity="other">%1$d 个子会话</item>
+    </plurals>
+    <plurals name="agents_fold_idle_sub_sessions">
+        <item quantity="other">%1$d 个已空闲子会话</item>
+    </plurals>
+    <plurals name="agents_fold_ended_sub_sessions">
+        <item quantity="other">%1$d 个已结束子会话</item>
+    </plurals>
+    <string name="agents_fold_mixed_sub_sessions">%1$d 个子会话（%2$d 空闲，%3$d 已结束）</string>
     <string name="agent_detail_title">会话</string>
     <string name="agent_detail_waiting_list">正在等待设备同步会话列表…</string>
     <string name="agent_detail_gone">此会话已不在设备的会话列表中。</string>

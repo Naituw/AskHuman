@@ -210,6 +210,10 @@ fun groupedListRowShape(index: Int, count: Int): Shape = when {
 /**
  * Single lazy row styled seamlessly as part of an iOS `.insetGrouped` section so `LazyColumn`
  * composes and recycles only visible rows instead of eagerly building every row in one item.
+ *
+ * [rowBackgroundModifier] is applied to the full-height container spanning behind both the top
+ * divider seam and row content so continuous tree connector rails join across adjacent rows with
+ * zero vertical gap.
  */
 @Composable
 fun GroupedLazyRow(
@@ -219,6 +223,8 @@ fun GroupedLazyRow(
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLowest,
     dividerLeadingInset: Dp = 16.dp,
     showTopDivider: Boolean = index > 0,
+    overlayTopDivider: Boolean = false,
+    rowBackgroundModifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Surface(
@@ -227,9 +233,19 @@ fun GroupedLazyRow(
         color = containerColor,
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            if (showTopDivider) GroupedListDivider(leadingInset = dividerLeadingInset)
-            content()
+        Box(modifier = Modifier.fillMaxWidth().then(rowBackgroundModifier)) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (showTopDivider && !overlayTopDivider) {
+                    GroupedListDivider(leadingInset = dividerLeadingInset)
+                }
+                content()
+            }
+            if (showTopDivider && overlayTopDivider) {
+                GroupedListDivider(
+                    leadingInset = dividerLeadingInset,
+                    modifier = Modifier.align(Alignment.TopStart),
+                )
+            }
         }
     }
 }
@@ -255,9 +271,9 @@ fun GroupedListCard(
 }
 
 @Composable
-fun GroupedListDivider(leadingInset: Dp = 16.dp) {
+fun GroupedListDivider(leadingInset: Dp = 16.dp, modifier: Modifier = Modifier) {
     HorizontalDivider(
-        modifier = Modifier.padding(start = leadingInset),
+        modifier = modifier.padding(start = leadingInset),
         thickness = 0.5.dp,
         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
     )

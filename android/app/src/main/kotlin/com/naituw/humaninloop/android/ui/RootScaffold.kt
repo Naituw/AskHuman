@@ -502,15 +502,19 @@ fun RootScaffold(
                     RootTab.AGENTS -> {
                         if (isExpanded) {
                             Row(Modifier.fillMaxSize()) {
-                                AgentsScreen(
-                                    controller = controller,
-                                    state = state,
-                                    selectedAgent = selectedAgent,
-                                    onSelectAgent = setSelectedAgent,
-                                    onOpenRequest = openRequestFromAnywhere,
-                                    onEditSessionMark = openMarkEditor,
-                                    modifier = Modifier.weight(0.42f).fillMaxHeight(),
-                                )
+                                Box(Modifier.weight(0.42f).fillMaxHeight()) {
+                                    rootState.SaveableStateProvider("agents") {
+                                        AgentsScreen(
+                                            controller = controller,
+                                            state = state,
+                                            selectedAgent = selectedAgent,
+                                            onSelectAgent = setSelectedAgent,
+                                            onOpenRequest = openRequestFromAnywhere,
+                                            onEditSessionMark = openMarkEditor,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    }
+                                }
                                 VerticalDivider()
                                 val activeAgent = selectedAgent
                                 if (activeAgent != null) {

@@ -4,7 +4,6 @@ import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -16,19 +15,26 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.naituw.humaninloop.android.R
+import com.naituw.humaninloop.android.ui.theme.LocalAskHumanDarkTheme
 import com.naituw.humaninloop.engine.SessionMarkVocab
 import com.naituw.humaninloop.protocol.MarkEntry
 
@@ -171,6 +177,89 @@ private fun resolveAgentStyle(agentKind: String): AgentVisualStyle {
     }
 }
 
+@Composable
+private fun AgentBadgeTile(
+    agentKind: String,
+    size: Dp,
+    modifier: Modifier = Modifier,
+    contentDescription: String? = agentKind,
+) {
+    val style = resolveAgentStyle(agentKind)
+    val tileShape = RoundedCornerShape(size * 0.28f)
+    val minHairline = if (size < 24.dp) 0.5f else 0.75f
+    val hairlineWidth = (size.value / 72f).coerceAtLeast(minHairline).dp
+
+    Box(
+        modifier
+            .size(size)
+            .clip(tileShape)
+            .background(style.tileBrush)
+            .border(hairlineWidth, style.hairline, tileShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(
+            painter = painterResource(style.logoRes),
+            contentDescription = contentDescription,
+            modifier = Modifier.size(size * style.markScale),
+            contentScale = ContentScale.Fit,
+            colorFilter = if (style.tintWhite) ColorFilter.tint(Color.White) else null,
+        )
+    }
+}
+
+/**
+ * Compact overlapping stack of mini Agent badges for folded tree disclosure rows (matching iOS
+ * `AgentBadgeStack`). Carves each cutout ring with [BlendMode.DstOut] inside an offscreen layer so
+ * the ring transparently reveals the card or pressed-ripple surface in both Light and Dark themes.
+ */
+@Composable
+fun AgentBadgeStack(
+    agentKinds: List<String>,
+    modifier: Modifier = Modifier,
+    size: Dp = 18.dp,
+    overlap: Dp = 4.dp,
+    cutout: Dp = 1.5.dp,
+) {
+    if (agentKinds.isEmpty()) return
+    val step = size - overlap
+    val totalWidth = size + step * (agentKinds.size - 1)
+    val cornerRadius = size * 0.28f
+
+    Box(
+        modifier = modifier
+            .width(totalWidth)
+            .height(size)
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .clearAndSetSemantics {},
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        for (index in agentKinds.indices.reversed()) {
+            val xOffset = step * index
+            if (index < agentKinds.lastIndex) {
+                Box(
+                    Modifier
+                        .offset(x = xOffset - cutout)
+                        .requiredSize(size + cutout * 2)
+                        .drawBehind {
+                            val radiusPx = (cornerRadius + cutout).toPx()
+                            drawRoundRect(
+                                color = Color.Black,
+                                cornerRadius = CornerRadius(radiusPx, radiusPx),
+                                blendMode = BlendMode.DstOut,
+                            )
+                        },
+                )
+            }
+            AgentBadgeTile(
+                agentKind = agentKinds[index],
+                size = size,
+                modifier = Modifier.offset(x = xOffset),
+                contentDescription = null,
+            )
+        }
+    }
+}
+
 /**
  * Canonical AskHuman Agent brand squircle badge (matching desktop and iOS `AgentBadge.swift`)
  * with an optional session-mark overlay chip at the bottom-right corner.
@@ -183,27 +272,20 @@ fun SessionAvatarWithMark(
     size: Dp = 42.dp,
     showLabel: Boolean = true,
     cutoutColor: Color = MaterialTheme.colorScheme.surfaceContainerLowest,
+    statusDotColor: Color? = null,
 ) {
-    val style = resolveAgentStyle(agentKind)
-    val tileShape = RoundedCornerShape(size * 0.28f)
-    val hairlineWidth = (size.value / 72f).coerceAtLeast(0.75f).dp
-
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(Modifier.size(size)) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .clip(tileShape)
-                    .background(style.tileBrush)
-                    .border(hairlineWidth, style.hairline, tileShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Image(
-                    painter = painterResource(style.logoRes),
-                    contentDescription = agentKind,
-                    modifier = Modifier.size(size * style.markScale),
-                    contentScale = ContentScale.Fit,
-                    colorFilter = if (style.tintWhite) ColorFilter.tint(Color.White) else null,
+            AgentBadgeTile(agentKind = agentKind, size = size)
+            if (statusDotColor != null) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 3.dp, y = (-3).dp)
+                        .size(12.dp)
+                        .background(cutoutColor, CircleShape)
+                        .padding(1.5.dp)
+                        .background(statusDotColor, CircleShape),
                 )
             }
             if (mark != null) {
@@ -245,7 +327,7 @@ fun SessionAvatarWithMark(
 fun SessionMarkLabel(mark: MarkEntry?, modifier: Modifier = Modifier) {
     if (mark == null || mark.label.isBlank()) return
     val base = markColor(mark.color)
-    val dark = isSystemInDarkTheme()
+    val dark = LocalAskHumanDarkTheme.current
     val container = if (dark) lerp(base, Color.White, 0.25f).copy(alpha = 0.22f) else base.copy(alpha = 0.14f)
     val textColor = if (dark) lerp(base, Color.White, 0.58f) else base
     Surface(
