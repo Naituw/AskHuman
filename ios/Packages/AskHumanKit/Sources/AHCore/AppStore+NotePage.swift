@@ -152,12 +152,96 @@ extension AppStore {
         NotePagePlan(members: noteVisit?.notes ?? [], composer: composer(for:), allowsAnnotations: noteAllowsAnnotations)
     }
 
+    /// Whether the user has explicitly interacted with a note (expanded reply slot, draft reply,
+    /// attachments, annotations, todo draft, or a failed retryable submission on it).
+    public func hasInteractedWithNote(_ item: InboxItem, in visit: NoteVisit) -> Bool {
+        if visit.expandedID == item.id { return true }
+        if hasNoteComposerContent(for: item.id) { return true }
+        if case .failed = item.state, item.noteReplyRejection == nil { return true }
+        return false
+    }
+
+    /// Whether a note on the active visit has been seen in the viewport or interacted with.
+    public func isNoteEligibleForVisit(_ item: InboxItem, in visit: NoteVisit) -> Bool {
+        visit.isNoteSeen(item.id) || hasInteractedWithNote(item, in: visit)
+    }
+
+    /// Notes eligible to accompany the page's primary action.
+    /// On a note-only page ("All received"), all notes in the visit are included.
+    /// On a mixed page with a blocking question, only notes the user actually saw in the viewport
+    /// or explicitly interacted with are included — unseen off-screen notes are never silently acked.
+    public func eligibleNotes(for visit: NoteVisit) -> [InboxItem] {
+        guard visit.question != nil else { return visit.notes }
+        return visit.notes.filter { isNoteEligibleForVisit($0, in: visit) }
+    }
+
+    /// Updates per-note viewport visibility for the active visit from a settled, post-correction layout.
+    /// Notes positioned at or after the first unsettled web body (`pendingWebIDs`) wait until those
+    /// bodies finish laying out; notes strictly above the first pending body already have stable frames
+    /// and can register as seen immediately.
+    public func updateVisitNoteVisibility(
+        for visitID: String, layout: RequestReadLayout, canMarkSeen: Bool, pendingWebIDs: Set<String> = []
+    ) {
+        guard var visit = noteVisit(for: visitID) else { return }
+        let noteIDs = visit.notes.map(\.id)
+        guard !noteIDs.isEmpty else {
+            if !visit.unseenAboveNoteIDs.isEmpty {
+                visit.updateNoteVisibility(visible: [], unseenAbove: [])
+                noteVisit = visit
+            }
+            return
+        }
+        var effectiveSeen = visit.seenNoteIDs
+        for note in visit.notes where hasInteractedWithNote(note, in: visit) {
+            effectiveSeen.insert(note.id)
+        }
+        let settledNoteIDs: [String]
+        if canMarkSeen {
+            if let firstPendingIndex = visit.members.firstIndex(where: { pendingWebIDs.contains($0.id) }) {
+                let stablePrefix = Set(visit.members[..<firstPendingIndex].map(\.id))
+                settledNoteIDs = noteIDs.filter { stablePrefix.contains($0) }
+            } else {
+                settledNoteIDs = noteIDs
+            }
+        } else {
+            settledNoteIDs = []
+        }
+        let newlyVisible = settledNoteIDs.isEmpty ? [] : layout.visibleNoteIDs(among: settledNoteIDs)
+        effectiveSeen.formUnion(newlyVisible)
+        let unseenAbove = layout.unseenNoteIDsAbove(among: noteIDs, seen: effectiveSeen)
+        let nextSeen = visit.seenNoteIDs.union(newlyVisible)
+        if nextSeen != visit.seenNoteIDs || unseenAbove != visit.unseenAboveNoteIDs {
+            visit.updateNoteVisibility(visible: newlyVisible, unseenAbove: unseenAbove)
+            noteVisit = visit
+            recordSeenNotes(in: visit)
+        }
+    }
+
+    /// Marks specific notes in the active visit as seen (used by headless unit tests).
+    func markVisitNotesSeen(_ ids: [String], for visitID: String? = nil) {
+        let targetID = visitID ?? noteVisit?.id
+        guard let targetID, var visit = noteVisit(for: targetID) else { return }
+        let beforeSeen = visit.seenNoteIDs
+        let beforeAbove = visit.unseenAboveNoteIDs
+        visit.markNotesSeen(ids)
+        if visit.seenNoteIDs != beforeSeen || visit.unseenAboveNoteIDs != beforeAbove {
+            noteVisit = visit
+            recordSeenNotes(in: visit)
+        }
+    }
+
     public func captureRequestPage(_ visit: NoteVisit, intent: RequestPageIntent = .answer) -> RequestPageBatch {
         var action = intent
         if intent == .answer, let question = visit.question, composer(for: question)!.directive != nil { action = .armed }
-        var batch = RequestPageBatch(visitID: visit.id, epoch: requestNavigationEpoch, noteIDs: visit.notes.map(\.id),
+        let notes = eligibleNotes(for: visit)
+        let noteIDs = notes.map(\.id)
+        var batch = RequestPageBatch(visitID: visit.id, epoch: requestNavigationEpoch, noteIDs: noteIDs,
                                      questionID: visit.question?.id, intent: action, questionSummary: visit.question?.summary)
-        if intent == .cancel { batch.discardContents = discardContents(for: visit) }
+        if intent == .cancel {
+            var included = Set(noteIDs)
+            if let qid = visit.question?.id { included.insert(qid) }
+            batch.discardContents = discardContents(for: visit, includedIDs: included)
+        }
         return batch
     }
 

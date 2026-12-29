@@ -160,6 +160,52 @@ public struct RequestReadLayout {
         }
         return .absolute(top)
     }
+
+    /// Minimum vertical overlap (in points) for a note card to register as genuinely visible,
+    /// avoiding false positives when only a bottom sliver peeks under the navigation bar.
+    public static let noteVisibilityThreshold: Double = 72
+    /// Fraction of card height required for compact note cards shorter than `noteVisibilityThreshold`.
+    public static let noteVisibilityFraction: Double = 0.55
+
+    private func isNoteCardVisible(_ marker: Marker) -> Bool {
+        let viewportHeight = bottom - top
+        guard viewportHeight >= 16 else { return false }
+        let height = marker.bottom - marker.top
+        guard height > 0 else { return false }
+        let overlap = min(marker.bottom, bottom) - max(marker.top, top)
+        let required = min(height * Self.noteVisibilityFraction, min(Self.noteVisibilityThreshold, viewportHeight * 0.5))
+        return overlap >= required
+    }
+
+    private var cardMarkersByOwner: [String: Marker] {
+        Dictionary(
+            markers.compactMap { marker -> (String, Marker)? in
+                guard marker.isCard, let owner = marker.owner else { return nil }
+                return (owner, marker)
+            },
+            uniquingKeysWith: { _, last in last }
+        )
+    }
+
+    /// Note IDs (from `noteIDs`, in display order) with meaningful visibility in the current viewport.
+    public func visibleNoteIDs(among noteIDs: [String]) -> [String] {
+        guard bottom - top >= 16 else { return [] }
+        let cards = cardMarkersByOwner
+        return noteIDs.filter { id in
+            guard let marker = cards[id] else { return false }
+            return isNoteCardVisible(marker)
+        }
+    }
+
+    /// Unseen note IDs (in display order) sitting off-screen above the current visible viewport.
+    public func unseenNoteIDsAbove(among noteIDs: [String], seen: Set<String>) -> [String] {
+        guard bottom - top >= 16 else { return [] }
+        let cards = cardMarkersByOwner
+        return noteIDs.filter { id in
+            guard !seen.contains(id), let marker = cards[id] else { return false }
+            return !isNoteCardVisible(marker) && marker.top < top
+        }
+    }
 }
 
 public enum RequestReadTarget: Equatable {

@@ -993,6 +993,34 @@
         }
       }
     },
+    "%lld unread notes above" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld unread note above"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld unread notes above"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上方有 %lld 条未读留言"
+          }
+        }
+      }
+    },
     "%lld × %lld" : {
       "localizations" : {
         "zh-Hans" : {

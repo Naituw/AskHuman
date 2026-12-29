@@ -510,8 +510,9 @@ final class NoteReceiptTests: RequestPageTestCase {
     }
 
     func testMixedPageReceiptAndPill() async {
-        let q = questionCard()
-        await openWithNext([note(1), q])
+        let a = note(1), q = questionCard()
+        await openWithNext([a, q])
+        store.markVisitNotesSeen([a.id])
         form(q).setText("Answer", question: 0)
         await check(send(), .finished)
         await assertSent(["n1", "q"])
@@ -645,8 +646,9 @@ final class NoteBatchAckTests: RequestPageTestCase {
 
     func testMixedPageSendAndCancelBatchNotesAndFireOneHaptic() async {
         for cancel in [false, true] {
-            let q = questionCard()
-            await prepare([note(1), note(2), q])
+            let a = note(1), b = note(2), q = questionCard()
+            await prepare([a, b, q])
+            store.markVisitNotesSeen([a.id, b.id])
             await checkPrefixBeforeSingle(q)
             if cancel {
                 let result = await store.cancelPage(capture(.cancel))
@@ -754,6 +756,7 @@ final class NoteBatchAckTests: RequestPageTestCase {
     func testDowngradedBatchWaitsForBothLegacyEnvelopesBeforeQuestion() async throws {
         let a = note(1), b = note(2), q = questionCard()
         await open([a, b, q])
+        store.markVisitNotesSeen([a.id, b.id])
         form(q).setText("Answer", question: 0)
         let task = send()
         await sending(a)
@@ -835,6 +838,7 @@ final class NoteBatchAckTests: RequestPageTestCase {
     func testInheritedCancellationReceiptDoesNotTickWhenRetryOnlyEndsElsewhere() async throws {
         let a = note(1), q = questionCard()
         await open([a, q])
+        store.markVisitNotesSeen([a.id])
         await backend.failSubmission(id: a.id, reason: "timeout")
         let first = Task { await store.cancelPage(capture(.cancel)) }
         await sending(q)

@@ -485,6 +485,7 @@ final class MixedRequestVisitTests: XCTestCase {
             late.view!.sequence = sequence
             await make([late, q, second, first])
             store.openFromList(q.id)
+            store.markVisitNotesSeen([first.id, second.id])
             let visit = try XCTUnwrap(store.noteVisit)
             let ids = sequence == nil ? [second.id, first.id] : [first.id, second.id]
             XCTAssertEqual(store.notePagePlan.steps.map(\.id), ids)

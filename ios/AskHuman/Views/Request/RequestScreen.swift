@@ -5,8 +5,8 @@ import AHProtocol
 
 private extension RequestPageDiscardSummary {
     var message: String {
-        let actions = [String(localized: "\(questionCount) questions will be cancelled."),
-                       String(localized: "\(noteCount) notes will be marked as received.")]
+        var actions = [String(localized: "\(questionCount) questions will be cancelled.")]
+        if noteCount > 0 { actions.append(String(localized: "\(noteCount) notes will be marked as received.")) }
         let losses = RequestPageDiscardCategory.allCases.compactMap { category -> String? in
             guard let n = counts[category] else { return nil }
             switch category {
@@ -91,10 +91,15 @@ struct RequestScreen: View {
     private var opening: [Opening] {
         let visit = store.noteVisit(for: id)
         let cards = visit?.members ?? [store.item(id: id)].compactMap { $0 }
-        return cards.map { item in
-            Opening(id: item.id,
-                    canRefreshNote: item.view?.ask?.isNote == true && store.requestConnection(macId: item.macId) == .ready,
-                    wakeQuestionID: visit?.wakeRefreshQuestionID(for: item))
+        let gatesNoteRead = visit.map { $0.question != nil || $0.reservedQuestionID != nil } ?? false
+        return cards.compactMap { item in
+            if let visit, gatesNoteRead, item.view?.ask?.isNote == true,
+               !store.isNoteEligibleForVisit(item, in: visit) {
+                return nil
+            }
+            return Opening(id: item.id,
+                           canRefreshNote: item.view?.ask?.isNote == true && store.requestConnection(macId: item.macId) == .ready,
+                           wakeQuestionID: visit?.wakeRefreshQuestionID(for: item))
         }
     }
 

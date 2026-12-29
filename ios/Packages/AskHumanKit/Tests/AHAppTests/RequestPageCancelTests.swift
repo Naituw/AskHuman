@@ -5,7 +5,7 @@ import AHStore
 @testable import AHMock
 
 @MainActor
-final class RequestPageCancelTests: RequestPageTestCase {
+final class RequestPageCancelTests: ReadRequestPageTestCase {
     private func cancel(_ batch: RequestPageBatch) -> Task<RequestPageCancelResult, Never> {
         Task { await store.cancelPage(batch) }
     }
@@ -204,6 +204,7 @@ final class RequestPageCancelTests: RequestPageTestCase {
         await open([other, q, a, b])
         form(other).setText("another page's draft", question: 0)
         store.openFromList(q.id)
+        store.markVisitNotesSeen([a.id, b.id])
         let af = form(a), bf = form(b), qf = form(q)
         let empty = store.discardSummary(for: capture(.cancel))
         XCTAssertEqual(empty.questionCount, 1)
@@ -289,6 +290,7 @@ final class RequestPageCancelTests: RequestPageTestCase {
         await eventually { self.store.noteVisit?.members.map(\.id) == [a.id, b.id, q.id] }
         await backend.simulateFinishedElsewhere(requestId: b.requestId)
         await eventually { self.store.noteVisit?.members.map(\.id) == [a.id, q.id] }
+        store.markVisitNotesSeen([a.id])
         store.bindProjectPicker(for: a.id)
         let batch = capture(.cancel)
         XCTAssertEqual(store.discardSummary(for: batch).counts[.addTodoDraft], 2)
@@ -711,6 +713,7 @@ final class RequestPageCancelTests: RequestPageTestCase {
             store.openFromList(other.id)
             await snapshot([a, b] + store.state.inbox)
             store.openFromList(a.id)
+            store.markVisitNotesSeen([a.id, b.id])
             let batch = capture(.cancel)
             XCTAssertEqual(batch.visitID, a.id)
             var edited = try XCTUnwrap(store.item(id: q.id))
@@ -837,6 +840,7 @@ final class RequestPageCancelTests: RequestPageTestCase {
         try await store.send(form(q), item: q)
         await eventually { if case .failed = self.store.item(id: q.id)?.state { true } else { false } }
         await snapshot(store.state.inbox + [a])
+        store.markVisitNotesSeen([a.id])
         let task = cancel(capture(.cancel))
         await sending(a)
         await accepted(a)
@@ -883,6 +887,7 @@ final class RequestPageCancelTests: RequestPageTestCase {
         let task = cancel(capture(.cancel))
         await sending(a)
         store.openFromList(r.id)
+        store.markVisitNotesSeen([b.id])
         let other = capture(.cancel)
         XCTAssertEqual(other.ids, [b.id, r.id])
         XCTAssertEqual(store.pageCancelBlock(other), .paused)

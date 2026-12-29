@@ -28,6 +28,10 @@ public struct NoteVisit: Equatable, Sendable {
     public static let webLimit = 4
     public private(set) var webIDs: Set<String> = []
     public private(set) var lastReadableHadWeb = false
+    /// Notes in this visit that actually appeared in the visible viewport or were explicitly opened.
+    public private(set) var seenNoteIDs: Set<String> = []
+    /// Live unseen notes currently sitting off-screen above the visible viewport, in card order.
+    public private(set) var unseenAboveNoteIDs: [String] = []
 
     public var notes: [InboxItem] { members.filter { $0.id != questionID } }
     public var question: InboxItem? { newest.flatMap { $0.id == questionID ? $0 : nil } }
@@ -60,11 +64,34 @@ public struct NoteVisit: Equatable, Sendable {
         (id == self.id && admittedIDs.contains(id)) || terminalIDs.contains(id) || members.contains { $0.id == id }
     }
 
+    public func isNoteSeen(_ id: String) -> Bool { seenNoteIDs.contains(id) }
+
     /// The person chose a card's slot (pressed its row, or is writing in it).
     public mutating func open(_ id: String) {
         guard notes.contains(where: { $0.id == id }) else { return }
         expandedID = id
         chosen = true
+        seenNoteIDs.insert(id)
+        unseenAboveNoteIDs.removeAll { $0 == id }
+    }
+
+    public mutating func markNotesSeen<S: Sequence>(_ ids: S) where S.Element == String {
+        let liveNotes = Set(notes.map(\.id))
+        let valid = ids.filter { liveNotes.contains($0) }
+        guard !valid.isEmpty else { return }
+        seenNoteIDs.formUnion(valid)
+        unseenAboveNoteIDs.removeAll { seenNoteIDs.contains($0) }
+    }
+
+    public mutating func updateNoteVisibility(visible: [String], unseenAbove: [String]) {
+        let liveNotes = Set(notes.map(\.id))
+        for id in visible where liveNotes.contains(id) {
+            seenNoteIDs.insert(id)
+        }
+        var dedup = Set<String>()
+        unseenAboveNoteIDs = unseenAbove.filter { id in
+            liveNotes.contains(id) && !seenNoteIDs.contains(id) && dedup.insert(id).inserted
+        }
     }
 
     /// The open slot gave way (its reply was finished, or it was left with nothing in it). The choice stands.
@@ -128,6 +155,9 @@ public struct NoteVisit: Equatable, Sendable {
         updateWebIDs()
         if let focusedReplyID, !nextIDs.contains(focusedReplyID) { self.focusedReplyID = nil }
         if let expandedID, !nextIDs.contains(expandedID) { self.expandedID = nil }
+        let liveNoteIDs = Set(notes.map(\.id))
+        seenNoteIDs.formIntersection(admittedIDs)
+        unseenAboveNoteIDs.removeAll { !liveNoteIDs.contains($0) || seenNoteIDs.contains($0) }
         return delta
     }
 

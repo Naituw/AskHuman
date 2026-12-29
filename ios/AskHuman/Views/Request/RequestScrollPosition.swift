@@ -35,6 +35,14 @@ final class RequestScrollCommands {
         coordinator?.centerTodo(key)
     }
 
+    func revealNote(_ id: String, isFirstCard: Bool, animated: Bool) {
+        coordinator?.revealNote(id, isFirstCard: isFirstCard, animated: animated)
+    }
+
+    func refreshVisibility() {
+        coordinator?.enqueue()
+    }
+
     func userMoved() {
         coordinator?.relinquish()
         coordinator?.cancelUserDragTracking()
@@ -52,6 +60,7 @@ struct RequestScrollPosition: UIViewRepresentable {
     let id: String
     let store: AppStore
     var ready = true
+    var pendingWebIDs: Set<String> = []
     /// Changes whenever the person asks for something that moves the page by itself (the session history from
     /// the menu): a position still waiting to be restored is then given up, like it is on a drag.
     var intent = 0
@@ -72,6 +81,7 @@ struct RequestScrollPosition: UIViewRepresentable {
     func updateUIView(_ view: RequestScrollAttachment, context: Context) {
         commands?.coordinator = context.coordinator
         context.coordinator.members = members
+        context.coordinator.pendingWebIDs = pendingWebIDs
         context.coordinator.onUserScrollAway = onUserScrollAway
         context.coordinator.setIntent(intent)
         context.coordinator.setReady(ready)
@@ -92,6 +102,7 @@ struct RequestScrollPosition: UIViewRepresentable {
         private var lastLayout: RequestReadLayout?
         private var ready = false
         private var readyAt = 0.0
+        private let barsSettledAt = CACurrentMediaTime() + 0.15
         private var expectedOffset: CGFloat?
         private var restoredSize = CGSize.zero
         private var queued = false
@@ -101,6 +112,7 @@ struct RequestScrollPosition: UIViewRepresentable {
         private var previousOffsetY: CGFloat?
         private var programmaticScrollDepth = 0
         var members: [String] = []
+        var pendingWebIDs: Set<String> = []
         var onUserScrollAway: (() -> Void)?
 
         init(id: String, store: AppStore, intent: Int) {
@@ -108,6 +120,7 @@ struct RequestScrollPosition: UIViewRepresentable {
             self.store = store
             self.intent = intent
             restoring = store.requestReadPosition(for: id).map(RequestReadTarget.marker)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in self?.update() }
         }
 
         func centerTodo(_ key: String) {
@@ -216,6 +229,57 @@ struct RequestScrollPosition: UIViewRepresentable {
             )
         }
 
+        /// Smoothly reveals an unseen note card above the viewport (or `request-top` when it is
+        /// the first card so `RequestHeader` stays cleanly framed without jumping into history).
+        func revealNote(_ noteID: String, isFirstCard: Bool, animated: Bool) {
+            relinquish()
+            dragOriginY = nil
+            guard let scroll else { return }
+            let marks = anchors(in: scroll)
+            let inset = scroll.adjustedContentInset
+            let minY = -inset.top
+            let maxY = max(minY, scroll.contentSize.height - scroll.bounds.height + inset.bottom)
+            let targetContentY: CGFloat
+            if isFirstCard,
+               let requestTop = marks.first(where: { $0.name == "request-top" }),
+               let mark = marks.first(where: { $0.isCard && $0.owner == noteID }) {
+                let visibleHeight = max(0, scroll.bounds.height - inset.top - inset.bottom)
+                let cardHeight = mark.bottom - mark.top
+                let required = min(cardHeight * RequestReadLayout.noteVisibilityFraction,
+                                   min(RequestReadLayout.noteVisibilityThreshold, visibleHeight * 0.5))
+                let overlapFromRequestTop = min(mark.bottom, requestTop.top + visibleHeight) - max(mark.top, requestTop.top)
+                targetContentY = overlapFromRequestTop >= required
+                    ? requestTop.top - inset.top
+                    : mark.top - inset.top - QuestionNavigator.topPadding
+            } else if let mark = marks.first(where: { $0.isCard && $0.owner == noteID }) {
+                targetContentY = mark.top - inset.top - QuestionNavigator.topPadding
+            } else {
+                return
+            }
+            let y = max(minY, min(maxY, targetContentY))
+            guard animated else {
+                scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: y), animated: false)
+                enqueue()
+                return
+            }
+            programmaticScrollDepth += 1
+            UIView.animate(
+                withDuration: 0.35,
+                delay: 0,
+                options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction],
+                animations: {
+                    scroll.contentOffset = CGPoint(x: scroll.contentOffset.x, y: y)
+                },
+                completion: { [weak self] _ in
+                    Task { @MainActor in
+                        guard let self else { return }
+                        self.programmaticScrollDepth = max(0, self.programmaticScrollDepth - 1)
+                        self.enqueue()
+                    }
+                }
+            )
+        }
+
         private func todoFrame(_ key: String, in view: UIView, scroll: UIScrollView) -> CGRect? {
             if let site = view as? RequestScrollAttachment, site.todo == key, !site.bounds.isEmpty {
                 return site.convert(site.bounds, to: scroll)
@@ -264,9 +328,6 @@ struct RequestScrollPosition: UIViewRepresentable {
                 }
                 return
             }
-            // A position saved for this page waits until its bodies have settled. Once the page has been measured, a
-            // change in it is answered at once: the reader's passage must not move while a body loads.
-            guard (ready && CACurrentMediaTime() >= readyAt) || lastLayout != nil else { return }
             let marks = anchors(in: scroll)
             let laidOut = marks.filter { $0.isCard && $0.bottom > $0.top }.map(\.name)
             // SwiftUI may publish membership before it has placed the new marker or taken the old one away.
@@ -276,6 +337,19 @@ struct RequestScrollPosition: UIViewRepresentable {
                 let top = scroll.contentOffset.y + inset.top
                 return RequestReadLayout(members: members, markers: marks, requestTop: requestTop.top, top: top,
                                          bottom: scroll.contentOffset.y + scroll.bounds.height - inset.bottom)
+            }
+            let sceneVisible = scroll.window != nil && PageEditing.isVisible
+                && scroll.window?.rootViewController?.presentedViewController == nil
+            // A position saved for this page waits until its bodies have settled. Once the page has been measured, a
+            // change in it is answered at once: the reader's passage must not move while a body loads.
+            guard (ready && CACurrentMediaTime() >= readyAt) || lastLayout != nil else {
+                // Even while a trailing web body (e.g. Q) is still loading, already-settled notes above it
+                // can register visibility once initial bar sizing settles, provided no restore is pending.
+                if restoring == nil {
+                    let canMarkPrefix = sceneVisible && CACurrentMediaTime() >= barsSettledAt
+                    store.updateVisitNoteVisibility(for: id, layout: layout(), canMarkSeen: canMarkPrefix, pendingWebIDs: pendingWebIDs)
+                }
+                return
             }
             let current = layout()
             if let expectedOffset, restoredSize == scroll.contentSize, abs(scroll.contentOffset.y - expectedOffset) > 2 {
@@ -296,6 +370,10 @@ struct RequestScrollPosition: UIViewRepresentable {
             let measured = layout()
             lastLayout = measured
             store.saveRequestReadPosition(measured.position, for: id)
+            let settledEnough = CACurrentMediaTime() >= barsSettledAt && (ready ? CACurrentMediaTime() >= readyAt : true)
+            store.updateVisitNoteVisibility(
+                for: id, layout: measured, canMarkSeen: sceneVisible && settledEnough, pendingWebIDs: pendingWebIDs
+            )
         }
     }
 }

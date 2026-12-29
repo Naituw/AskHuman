@@ -231,6 +231,7 @@ final class QuestionEnvelopeTests: XCTestCase {
         let timeout = RequestState.failed(clientMsgId: second.clientMsgId, reason: "timeout")
         await eventually { app.item(id: noteID)?.view != nil && app.item(id: questionID)?.state == timeout }
         app.openFromList(noteID)
+        app.markVisitNotesSeen([noteID])
         let batch = app.captureRequestPage(try XCTUnwrap(app.noteVisit), intent: .cancel)
         XCTAssertEqual(batch.ids, [noteID, questionID])
         var result: RequestPageCancelResult?

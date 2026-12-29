@@ -5,7 +5,7 @@ import AHStore
 @testable import AHMock
 
 @MainActor
-final class RequestPageBatchTests: RequestPageTestCase {
+final class RequestPageBatchTests: ReadRequestPageTestCase {
     func testQuestionJoiningOnlyRefreshesCachedWakeNotesWithoutARejection() async throws {
         var wake = note(1), rejected = note(2)
         let ordinary = note(3), q = questionCard()
@@ -440,6 +440,7 @@ final class RequestPageBatchTests: RequestPageTestCase {
         let position = RequestReadPosition(owner: late.id, anchor: late.id, distance: 6, fallback: 90)
         store.saveRequestReadPosition(position, for: late.id)
         await snapshot([late, last, q2])
+        store.markVisitNotesSeen([last.id])
         XCTAssertEqual(store.noteVisit?.id, late.id)
         XCTAssertEqual(store.noteVisit?.members, [late, last, q2])
         XCTAssertTrue(form(late) === editor)
@@ -616,6 +617,7 @@ final class RequestPageBatchTests: RequestPageTestCase {
         await eventually { if case .failed = self.store.item(id: q.id)?.state { true } else { false } }
         let failed = store.item(id: q.id)!
         await snapshot([failed, a, other])
+        store.markVisitNotesSeen([a.id])
         let task = send()
         await sending(a)
         let second = await store.sendPage(capture())
@@ -975,6 +977,7 @@ final class RequestPageBatchTests: RequestPageTestCase {
         try await store.send(f, item: q)
         await eventually { if case .failed = self.store.item(id: q.id)?.state { true } else { false } }
         await snapshot([store.item(id: q.id)!, a])
+        store.markVisitNotesSeen([a.id])
         f.setText("edited answer", question: 0)
         _ = try f.addAttachment(name: "edited.txt", mime: "text/plain", data: Data([2]), isImage: false, question: 0)
         let gate = await holdUploads()
@@ -1002,6 +1005,7 @@ final class RequestPageBatchTests: RequestPageTestCase {
         await snapshot([store.item(id: q.id)!, a])
         store.inboxPath = []
         store.openFromList(a.id)
+        store.markVisitNotesSeen([a.id])
         form(q).setText("edited", question: 0)
         let task = send()
         await sending(a)
@@ -1181,6 +1185,7 @@ final class RequestPageBatchTests: RequestPageTestCase {
             if preset == nil { f.setText("edited", question: 0) }
             else { XCTAssertTrue(f.answers[0].isEmpty, "the preset text belongs to the envelope") }
             await snapshot([failed, a])
+            store.markVisitNotesSeen([a.id])
             let retry = Task { try await store.retry(failed) }
             await sending(a)
             XCTAssertEqual(store.item(id: q.id)?.state, failed.state)
@@ -1210,6 +1215,7 @@ final class RequestPageBatchTests: RequestPageTestCase {
         let failed = store.item(id: q.id)!
         guard case .failed(let message, _) = failed.state else { return XCTFail("missing failed envelope") }
         await snapshot([failed, a])
+        store.markVisitNotesSeen([a.id])
         let batch = capture(.retry(clientMsgId: message))
         await store.discardFailure(failed)
         await eventually { self.store.item(id: q.id)?.state == .pending }

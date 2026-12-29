@@ -31,6 +31,7 @@ struct SessionRequestPage: View {
     /// Which row of a todo list is swiped open, and whether the page may scroll (`SwipeActionRow`).
     @State private var swipes = SwipeCoordinator()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.launchOptions) private var launch
     @State private var listing = false
     @State private var groupedList = false
@@ -69,6 +70,83 @@ struct SessionRequestPage: View {
         let questionSite = question.flatMap { store.todoPicker(for: $0) }.flatMap { $0.isVisible ? $0 : nil }
         let site = questionSite ?? picker
         let questionEditorSite = picker?.isAdding == true ? questionSite : nil
+        scrollBody(
+            owner: owner, composer: composer, picker: picker, site: site,
+            sectionCount: sectionCount, ids: ids, layout: layout
+        )
+        .onChange(of: ids, initial: true) { _, _ in store.bindProjectPicker(for: visit.id) }
+        .onChange(of: questionEditorSite.map(ObjectIdentifier.init), initial: true) { _, _ in
+            questionEditorSite?.isExpanded = true
+        }
+        .onChange(of: store.projectDrafts(for: visit).first { $0.picker.canWrite }?.owner) { _, _ in
+            store.bindProjectPicker(for: visit.id)
+        }
+        .onChange(of: picker?.isAdding) { _, editing in
+            if editing == false { store.bindProjectPicker(for: visit.id) }
+        }
+        .onDisappear { store.leaveProjectPicker(for: visit.id) }
+        .task(id: preferredPicker.map(ObjectIdentifier.init)) { await preferredPicker?.load() }
+        .task { await tracker.begin() }
+        // A page that never says it is laid out is not waited for for ever (spec ios-web-markdown W13).
+        .task(id: layout.pending) {
+            guard !layout.pending.isEmpty else { return }
+            try? await Task.sleep(for: .seconds(launch.webTimeout + 1))
+            guard !Task.isCancelled else { return }
+            settledIDs.formUnion(layout.pending)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { scrollCommands.refreshVisibility() }
+        }
+        .onChange(of: store.markEditor == nil) { _, closed in
+            if closed { scrollCommands.refreshVisibility() }
+        }
+        .onChange(of: cards.map(\.id)) { _, ids in
+            hosts.keep(Set(ids))
+            if let focused, !ids.contains(focused.requestID) { self.focused = nil }
+        }
+        .onChange(of: visit) { oldVisit, newVisit in
+            revealUnseenNoteIfQuestionLeft(from: oldVisit, to: newVisit)
+        }
+        .onChange(of: grants) { _, live in settledIDs.formIntersection(live) }
+        .onChange(of: owner.state) { _, state in
+            if case .failed(_, Wire.todoGone) = state { preferredPicker?.reload() }
+        }
+        .alert("Wake the Agent?", isPresented: Binding(get: { wake != nil }, set: { if !$0 { wake = nil } }), presenting: wake) { target in
+            Button("Cancel", role: .cancel) {}
+            Button("Wake and send") {
+                switch target {
+                case .page(let batch): Task { await sendBatch(batch, consented: true) }
+                case .card(let id):
+                    if !ended, let item = store.item(id: id), item.noteMode != .off { send(item, action: .wake) }
+                }
+            }
+        } message: { _ in
+            Text("Its turn has ended. Sending starts a new one.")
+        }
+        .sheet(item: Binding(get: { editor }, set: { if $0 == nil { editor?.host.editing = nil } }), onDismiss: dismissAnnotationEditor) { route in
+            AnnotationEditorSheet(edit: route.edit, composer: route.composer, host: route.host, showsSendHint: !visit.isGroup)
+                .coversFind()
+                .onAppear { hosts.presentedEditor = route.host }
+        }
+        .sheet(isPresented: $listing, onDismiss: afterTheList) {
+            if groupedList || visit.isGroup {
+                GroupAnnotationListSheet(sections: sections, total: sectionCount) { listing = false }
+                    .coversFind()
+                    .onAppear { groupedList = true }
+            } else {
+                let host = hosts[owner.id]
+                AnnotationListSheet(composer: composer, host: host)
+                    .coversFind()
+                    .onAppear { host.listing = true }
+                    .onChange(of: host.listing) { _, up in if !up { listing = false } }
+            }
+        }
+    }
+
+    private func scrollBody(
+        owner: InboxItem, composer: AnswerComposer, picker: RequestTodoPicker?, site: RequestTodoPicker?,
+        sectionCount: Int, ids: [String], layout: ReadingLayout
+    ) -> some View {
         ScrollView {
             VStack(spacing: 0) {
                 if let history { SessionThreadView(history: history) }
@@ -82,6 +160,7 @@ struct SessionRequestPage: View {
                     .background(RequestReadingAnchor(name: "request-top"))
                     .background(RequestScrollPosition(
                         id: visit.id, store: store, ready: layout.pending.isEmpty,
+                        pendingWebIDs: layout.pending,
                         intent: history?.thread.intent ?? 0, members: ids,
                         onUserScrollAway: { tracker.clearAnchor() }
                     ))
@@ -95,6 +174,13 @@ struct SessionRequestPage: View {
         .background(Color(.systemGroupedBackground))
         // A background stays between the bars, so its frame is the part of the screen the form is seen in.
         .background(FrameReader(.visible))
+        .overlay(alignment: .top) {
+            let unseenAbove = (question != nil && !ended && history?.menuLoading != true) ? visit.unseenAboveNoteIDs : []
+            UnseenNotesAboveCapsule(count: unseenAbove.count) {
+                guard let first = unseenAbove.first else { return }
+                scrollCommands.revealNote(first, isFirstCard: first == cards.first?.id, animated: !reduceMotion)
+            }
+        }
         .overlay(alignment: .bottom) { if let history { SessionReturnCapsule(history: history) } }
         // What the todo list says of a write: "Completed … · Undo", a refusal.
         .overlay(alignment: .bottom) { if let site { TodoNoteCapsules(picker: site) } }
@@ -125,67 +211,25 @@ struct SessionRequestPage: View {
             }
         }
         .environment(\.requestScrollCommands, scrollCommands)
-        .onChange(of: ids, initial: true) { _, _ in store.bindProjectPicker(for: visit.id) }
-        .onChange(of: questionEditorSite.map(ObjectIdentifier.init), initial: true) { _, _ in
-            questionEditorSite?.isExpanded = true
+    }
+
+    private func revealUnseenNoteIfQuestionLeft(from oldVisit: NoteVisit, to newVisit: NoteVisit) {
+        guard oldVisit.question != nil, newVisit.question == nil,
+              focused == nil,
+              store.projectPicker(for: visit.id)?.addFocused != true,
+              history?.farAbove != true,
+              !oldVisit.unseenAboveNoteIDs.isEmpty,
+              let firstUnseen = newVisit.notes.first(where: { !newVisit.isNoteSeen($0.id) }) else { return }
+        let isFirst = firstUnseen.id == newVisit.members.first?.id
+        DispatchQueue.main.async {
+            scrollCommands.revealNote(firstUnseen.id, isFirstCard: isFirst, animated: !reduceMotion)
         }
-        .onChange(of: store.projectDrafts(for: visit).first { $0.picker.canWrite }?.owner) { _, _ in
-            store.bindProjectPicker(for: visit.id)
-        }
-        .onChange(of: picker?.isAdding) { _, editing in
-            if editing == false { store.bindProjectPicker(for: visit.id) }
-        }
-        .onDisappear { store.leaveProjectPicker(for: visit.id) }
-        .task(id: preferredPicker.map(ObjectIdentifier.init)) { await preferredPicker?.load() }
-        .task { await tracker.begin() }
-        // A page that never says it is laid out is not waited for for ever (spec ios-web-markdown W13).
-        .task(id: layout.pending) {
-            guard !layout.pending.isEmpty else { return }
-            try? await Task.sleep(for: .seconds(launch.webTimeout + 1))
-            guard !Task.isCancelled else { return }
-            settledIDs.formUnion(layout.pending)
-        }
-        .onChange(of: cards.map(\.id)) { _, ids in
-            hosts.keep(Set(ids))
-            if let focused, !ids.contains(focused.requestID) { self.focused = nil }
-        }
-        .onChange(of: grants) { _, live in settledIDs.formIntersection(live) }
-        .onChange(of: owner.state) { _, state in
-            if case .failed(_, Wire.todoGone) = state { preferredPicker?.reload() }
-        }
-        .alert("Wake the Agent?", isPresented: Binding(get: { wake != nil }, set: { if !$0 { wake = nil } }), presenting: wake) { target in
-            Button("Cancel", role: .cancel) {}
-            Button("Wake and send") {
-                switch target {
-                case .page(let batch): Task { await sendBatch(batch, consented: true) }
-                case .card(let id):
-                    if !ended, let item = store.item(id: id), item.noteMode != .off { send(item, action: .wake) }
-                }
-            }
-        } message: { _ in
-            Text("Its turn has ended. Sending starts a new one.")
-        }
-        .sheet(item: Binding(get: { editor }, set: { if $0 == nil { editor?.host.editing = nil } }), onDismiss: {
-            hosts.presentedEditor?.closed()
-            hosts.presentedEditor = nil
-        }) { route in
-            AnnotationEditorSheet(edit: route.edit, composer: route.composer, host: route.host, showsSendHint: !visit.isGroup)
-                .coversFind()
-                .onAppear { hosts.presentedEditor = route.host }
-        }
-        .sheet(isPresented: $listing, onDismiss: afterTheList) {
-            if groupedList || visit.isGroup {
-                GroupAnnotationListSheet(sections: sections, total: sectionCount) { listing = false }
-                    .coversFind()
-                    .onAppear { groupedList = true }
-            } else {
-                let host = hosts[owner.id]
-                AnnotationListSheet(composer: composer, host: host)
-                    .coversFind()
-                    .onAppear { host.listing = true }
-                    .onChange(of: host.listing) { _, up in if !up { listing = false } }
-            }
-        }
+    }
+
+    private func dismissAnnotationEditor() {
+        hosts.presentedEditor?.closed()
+        hosts.presentedEditor = nil
+        scrollCommands.refreshVisibility()
     }
 
     private func allowsWeb(_ item: InboxItem) -> Bool {
@@ -403,6 +447,7 @@ struct SessionRequestPage: View {
     }
 
     private func afterTheList() {
+        scrollCommands.refreshVisibility()
         for card in visit.members {
             let host = hosts[card.id]
             host.listing = false
@@ -632,6 +677,58 @@ struct SessionRequestPage: View {
         // No word of a keyboard going (a hardware keyboard has none on screen): nothing to wait for.
         guard await keyboard.waitForStart(within: .milliseconds(150)) else { return }
         await tracker.settle(from: before, timeout: .milliseconds(500))
+    }
+}
+
+/// Floating top pill shown when unseen notes sit above the viewport on a mixed request page.
+private struct UnseenNotesAboveCapsule: View {
+    let count: Int
+    let action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            if count > 0 {
+                Button(action: action) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.up")
+                            .font(.footnote.weight(.bold))
+                            .foregroundStyle(NoteAppearance.ink)
+                            .accessibilityHidden(true)
+                        Text("\(count) unread notes above")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .frame(minHeight: 44)
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .modifier(UnseenNotesCapsuleChrome())
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                .accessibilityIdentifier("unseen-notes-above-pill")
+            }
+        }
+        .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.3, bounce: 0.2), value: count > 0)
+    }
+}
+
+private struct UnseenNotesCapsuleChrome: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content
+                .glassEffect(.regular.interactive(), in: .capsule)
+        } else {
+            content
+                .background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(NoteAppearance.ink.opacity(0.28)))
+                .shadow(color: .black.opacity(0.12), radius: 5, y: 1)
+        }
     }
 }
 

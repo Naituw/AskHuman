@@ -173,7 +173,7 @@ public final class AppStore {
         }
     }
     public var filter: InboxFilter = .all
-    public private(set) var noteVisit: NoteVisit?
+    public internal(set) var noteVisit: NoteVisit?
     var pageSubmission: PageSubmission?
     public var notePageBusy: Bool { pageSubmission != nil }
 
@@ -193,6 +193,7 @@ public final class AppStore {
             } else {
                 requestNavigation = nil
                 requestReadPositions.removeAll()
+                navigationSeenNoteIDs.removeAll()
             }
             syncNoteVisit()
             refreshRequestNavigation()
@@ -205,6 +206,7 @@ public final class AppStore {
     }
     public private(set) var requestNavigation: RequestNavigation?
     @ObservationIgnored private var requestReadPositions: [String: RequestReadPosition] = [:]
+    @ObservationIgnored private var navigationSeenNoteIDs: Set<String> = []
     @ObservationIgnored private(set) var requestNavigationEpoch: UInt64 = 0
     @ObservationIgnored var lateBatchGroups: [String: UUID] = [:]
     @ObservationIgnored var hapticFiredBatchGroups: Set<UUID> = []
@@ -789,8 +791,16 @@ public final class AppStore {
     func settleQuestion(_ operation: PageSubmission) {
         let batch = operation.batch
         let accepted = operation.acceptedQuestion ?? batch.cancelledQuestion
-        guard batch.ownsSettlement, let visit = noteVisit, visit.id == batch.visitID, visit.isEmpty,
-              let end = accepted ?? operation.questionFinish ?? (batch.intent == .cancel ? visit.finishedQuestion : nil) else { return }
+        guard batch.ownsSettlement, let visit = noteVisit, visit.id == batch.visitID else { return }
+        if !visit.isEmpty {
+            // Question finished while unseen notes remain on this page: confirm the send
+            // non-destructively while keeping the surviving unread notes open to read.
+            if accepted?.outcome == .answered, batch.epoch == requestNavigationEpoch, inboxPath.last == visit.id, state.foreground {
+                showSentNote(remaining: inboxRowCount, receivedOnly: false)
+            }
+            return
+        }
+        guard let end = accepted ?? operation.questionFinish ?? (batch.intent == .cancel ? visit.finishedQuestion : nil) else { return }
         finished[visit.id] = end
         guard batch.epoch == requestNavigationEpoch else { return }
         if accepted != nil {
@@ -898,7 +908,10 @@ public final class AppStore {
         inboxRows.reduce(into: [:]) { $0[$1.anchor.macId, default: 0] += 1 }
     }
 
-    public func openNoteSlot(_ id: String) { noteVisit?.open(id) }
+    public func openNoteSlot(_ id: String) {
+        noteVisit?.open(id)
+        if let visit = noteVisit { recordSeenNotes(in: visit) }
+    }
 
     public func noteReplyFocusChanged(_ id: String, focused: Bool) {
         if focused {
@@ -920,7 +933,11 @@ public final class AppStore {
         if noteVisit?.id != id {
             let items = [opener] + state.inbox.filter { $0.id != id }
             let projection = projectRequestPages(items) { _ in false }
-            noteVisit = NoteVisit(opener: opener, row: projection.rowByMemberID[id]!, epoch: requestNavigationEpoch)
+            var visit = NoteVisit(opener: opener, row: projection.rowByMemberID[id]!, epoch: requestNavigationEpoch)
+            if !navigationSeenNoteIDs.isEmpty {
+                visit.markNotesSeen(navigationSeenNoteIDs)
+            }
+            noteVisit = visit
         }
         // The sidebar reads drafts and attachment work alongside the detail, from the same live forms.
         if let visit = noteVisit, visit.isGroup {
@@ -1080,6 +1097,7 @@ public final class AppStore {
         let sections = inboxSections(filter: filter)
         requestNavigation = RequestNavigation(filter: filter, ids: sections.flatMap { $0.items.map(\.id) }, current: current)
         requestReadPositions.removeAll()
+        navigationSeenNoteIDs.removeAll()
     }
 
     private func refreshRequestNavigation(appendArrivals: Bool = false) {
@@ -1119,6 +1137,11 @@ public final class AppStore {
     public func saveRequestReadPosition(_ position: RequestReadPosition, for id: String) {
         guard inboxPath.last == id else { return }
         requestReadPositions[readingSlot(of: id)] = position
+    }
+
+    func recordSeenNotes(in visit: NoteVisit) {
+        guard !visit.seenNoteIDs.isEmpty else { return }
+        navigationSeenNoteIDs.formUnion(visit.seenNoteIDs)
     }
 
     /// A page is one place to read. The arrows bring it back at its queue entry, not at the member that opened it.
@@ -1337,11 +1360,15 @@ public final class AppStore {
         return todoPickers[id]?.hasDraft == true
     }
 
-    func discardContents(for visit: NoteVisit) -> [String: RequestCardDiscard] {
-        let members = Set(visit.members.map(\.id))
+    func hasNoteComposerContent(for id: String) -> Bool {
+        composers[id]?.hasContent == true || todoPickers[id]?.hasDraft == true
+    }
+
+    func discardContents(for visit: NoteVisit, includedIDs: Set<String>? = nil) -> [String: RequestCardDiscard] {
+        let members = includedIDs ?? Set(visit.members.map(\.id))
         var draftOwners: [String: [String]] = [:]
         for draft in projectDrafts(for: visit) {
-            if let card = members.contains(draft.owner) ? draft.owner : visit.newest?.id {
+            if let card = members.contains(draft.owner) ? draft.owner : visit.newest?.id, members.contains(card) {
                 draftOwners[card, default: []].append(draft.owner)
             }
         }

@@ -417,6 +417,7 @@ private struct SessionInfoSheetPresenter: ViewModifier {
     @Binding var isPresented: Bool
     let detail: SessionInfoDetail
     @Environment(AppStore.self) private var store
+    @Environment(\.requestScrollCommands) private var scrollCommands
     @State private var pendingMarkEditor: SessionMarkTarget?
 
     func body(content: Content) -> some View {
@@ -424,6 +425,8 @@ private struct SessionInfoSheetPresenter: ViewModifier {
             if let target = pendingMarkEditor {
                 pendingMarkEditor = nil
                 store.markEditor = target
+            } else {
+                scrollCommands?.refreshVisibility()
             }
         }) {
             SessionInfoSheet(detail: detail) { target in

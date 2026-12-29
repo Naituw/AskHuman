@@ -106,6 +106,15 @@ class RequestPageTestCase: XCTestCase {
     }
 }
 
+/// Submission and cancellation scenarios start after the reader has reviewed the initial page.
+@MainActor
+class ReadRequestPageTestCase: RequestPageTestCase {
+    override func open(_ items: [InboxItem], hold: Bool = true) async {
+        await super.open(items, hold: hold)
+        store.markVisitNotesSeen(store.noteVisit!.notes.map(\.id))
+    }
+}
+
 extension MockBackend {
     func setPageCapabilities(supported: Bool = true) {
         state.macs[0].caps.away = supported
