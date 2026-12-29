@@ -47,19 +47,20 @@ public struct ComputerStatusSummary: Sendable, Equatable {
     public init(devices: [DeviceStatusEntry]) {
         self.devices = devices
         self.totalCount = devices.count
-        self.onlineCount = devices.filter(\.online).count
-        if devices.contains(where: { $0.mode == .paused }) {
+        let onlineDevices = devices.filter(\.online)
+        self.onlineCount = onlineDevices.count
+        if onlineDevices.contains(where: { $0.mode == .paused }) {
             self.mode = .paused
-        } else if devices.contains(where: { $0.mode == .away }) {
+        } else if onlineDevices.contains(where: { $0.mode == .away }) {
             self.mode = .away
         } else {
             self.mode = .normal
         }
-        self.awayNote = devices.first(where: { $0.mode == .away && $0.awayNote != nil })?.awayNote
-        self.autoRepliesCount = devices.reduce(0) { $0 + $1.autoRepliesCount }
-        self.pendingQuestionsCount = devices.reduce(0) { $0 + $1.pendingQuestionsCount }
-        self.escalatedWaitingCount = devices.reduce(0) { $0 + $1.escalatedWaitingCount }
-        self.workingAgentsCount = devices.reduce(0) { $0 + $1.workingAgentsCount }
+        self.awayNote = onlineDevices.first(where: { $0.mode == .away && $0.awayNote != nil })?.awayNote
+        self.autoRepliesCount = onlineDevices.reduce(0) { $0 + $1.autoRepliesCount }
+        self.pendingQuestionsCount = onlineDevices.reduce(0) { $0 + $1.pendingQuestionsCount }
+        self.escalatedWaitingCount = onlineDevices.reduce(0) { $0 + $1.escalatedWaitingCount }
+        self.workingAgentsCount = onlineDevices.reduce(0) { $0 + $1.workingAgentsCount }
     }
 }
 
@@ -205,18 +206,31 @@ extension IntentService {
                 let name = macsById[id]?.name ?? resolved.names[id] ?? id
                 let mac = macsById[id]
                 let online = snapshot.readyMacIds.contains(id) && mac?.link == .online
-                let mode = mac.map(Self.computerMode(of:)) ?? .normal
+                guard online, let mac else {
+                    return DeviceStatusEntry(
+                        id: id,
+                        name: name,
+                        online: false,
+                        mode: .normal,
+                        awayNote: nil,
+                        autoRepliesCount: 0,
+                        pendingQuestionsCount: 0,
+                        escalatedWaitingCount: 0,
+                        workingAgentsCount: 0
+                    )
+                }
+                let mode = Self.computerMode(of: mac)
                 let pendingCount = snapshot.state.inbox.filter { $0.macId == id }.count
                 let workingCount = snapshot.state.agents.filter { $0.macId == id && $0.isWorking }.count
                 return DeviceStatusEntry(
                     id: id,
                     name: name,
-                    online: online,
+                    online: true,
                     mode: mode,
-                    awayNote: mode == .away ? mac?.away?.global?.note : nil,
-                    autoRepliesCount: mac?.away?.global?.replies ?? 0,
+                    awayNote: mode == .away ? mac.away?.global?.note : nil,
+                    autoRepliesCount: mac.away?.global?.replies ?? 0,
                     pendingQuestionsCount: pendingCount,
-                    escalatedWaitingCount: mac?.away?.escalatedWaiting ?? 0,
+                    escalatedWaitingCount: mac.away?.escalatedWaiting ?? 0,
                     workingAgentsCount: workingCount
                 )
             }
@@ -375,8 +389,9 @@ extension IntentService {
                 }
             }
 
-            // Wait for submitted note receipts to be acknowledged by the Mac before releasing the lease.
-            let settleDeadline = startedAt.addingTimeInterval(max(timeout, 2))
+            // Wait for submitted note receipts to be acknowledged by the Mac before releasing the lease,
+            // guaranteeing a minimum post-submit settle window even if lease readiness consumed `timeout`.
+            let settleDeadline = max(clock.now().addingTimeInterval(2), startedAt.addingTimeInterval(timeout))
             var acknowledged = 0
             var failed = immediateFailures
             if !submittedIds.isEmpty {

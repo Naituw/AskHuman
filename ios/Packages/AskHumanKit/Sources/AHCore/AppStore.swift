@@ -169,6 +169,7 @@ public final class AppStore {
             if tab != .inbox {
                 stopEndedCountdown()
                 pendingInboxSidebarReveal = false
+                pendingOpenTopRequest = false
             }
         }
     }
@@ -182,7 +183,10 @@ public final class AppStore {
     public var inboxPath: [String] = [] {
         didSet {
             if oldValue != inboxPath { Diagnostics.note("nav", "inbox stack \(oldValue.count) → \(inboxPath.count)") }
-            if !inboxPath.isEmpty { pendingInboxSidebarReveal = false }
+            if !inboxPath.isEmpty {
+                pendingInboxSidebarReveal = false
+                pendingOpenTopRequest = false
+            }
             if oldValue.last != inboxPath.last { requestNavigationEpoch &+= 1 }
             // Another page, or none: the countdown was for the page that left.
             if (endedCountdown?.id ?? pendingEndedCountdownId) != inboxPath.last { stopEndedCountdown() }
@@ -237,6 +241,8 @@ public final class AppStore {
     }
     /// Deferred New Task prefill queued when an AppIntent launches cold before Macs finish syncing.
     public internal(set) var pendingNewTaskPrefill: PendingNewTaskPrefill?
+    /// Deferred top-request open queued when `OpenPendingQuestionIntent(request: nil)` launches cold before initial inbox arrives.
+    public internal(set) var pendingOpenTopRequest = false
     @ObservationIgnored var lastTaskSkillsKey: TaskSkillsKey?
     /// The task whose progress the sheet shows (after sending it, or when opened from the list).
     public var viewingTask: String?
@@ -584,6 +590,7 @@ public final class AppStore {
         }
         taskOptionsArrived()
         consumePendingNewTaskPrefillIfReady()
+        consumePendingOpenTopRequestIfReady()
         for item in next.agents { retainedAgents[item.id] = (item, now) }
         for (key, entry) in retainedAgents where now.timeIntervalSince(entry.at) > 600 && !agentPath.contains(key) {
             retainedAgents[key] = nil

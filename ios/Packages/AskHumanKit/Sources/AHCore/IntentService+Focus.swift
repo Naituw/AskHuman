@@ -132,9 +132,10 @@ extension IntentService {
         // 2. Computer mode changes on paired devices (skip network altogether if untouched & nothing to restore).
         let normalizedRequestedTargets = (request.targetMacIds ?? []).filter { !$0.isEmpty }
         let priorDevices = previousState?.appliedDevices ?? [:]
+        let priorAlwaysRestore = previousState?.alwaysRestoreNormal == true
         var nextAppliedDevices: [String: FocusAppliedDevice] = [:]
 
-        let needsNetwork = request.computerMode != .unchanged || !priorDevices.isEmpty
+        let needsNetwork = request.computerMode != .unchanged || !priorDevices.isEmpty || priorAlwaysRestore
         if needsNetwork {
             let allDevices = await pairedDevices()
             let allIds = Set(allDevices.map(\.id))
@@ -147,28 +148,74 @@ extension IntentService {
                 targetOrdered = normalizedRequestedTargets.filter { allIds.contains($0) }
             }
             let targetSet = Set(targetOrdered)
-            // Any device previously owned by Focus A that is no longer targeted by Focus B gets smart-restored.
-            let droppedFromPrior = priorDevices.keys.filter { allIds.contains($0) && !targetSet.contains($0) }.sorted()
-            let leaseTargets = targetSet.union(droppedFromPrior)
+
+            // When switching directly from Focus A (with `alwaysRestoreNormal`) to Focus B, explicitly reset
+            // Focus A's targeted devices that Focus B is not taking over.
+            let priorAlwaysRestoreIds: [String]
+            if priorAlwaysRestore {
+                if let priorTargets = previousState?.targetMacIds, !priorTargets.isEmpty {
+                    priorAlwaysRestoreIds = priorTargets.filter { allIds.contains($0) && !targetSet.contains($0) }
+                } else {
+                    priorAlwaysRestoreIds = allDevices.map(\.id).filter { !targetSet.contains($0) }
+                }
+            } else {
+                priorAlwaysRestoreIds = []
+            }
+            let priorAlwaysRestoreSet = Set(priorAlwaysRestoreIds)
+
+            // Any remaining device previously owned by Focus A that is no longer targeted by Focus B gets smart-restored.
+            let droppedFromPrior = priorDevices.keys
+                .filter { allIds.contains($0) && !targetSet.contains($0) && !priorAlwaysRestoreSet.contains($0) }
+                .sorted()
+            let leaseTargets = targetSet.union(priorAlwaysRestoreSet).union(droppedFromPrior)
 
             if !leaseTargets.isEmpty {
-                let leaseArg: Set<String>? = (request.computerMode != .unchanged && normalizedRequestedTargets.isEmpty)
-                    ? nil : leaseTargets
+                let coversAll = (request.computerMode != .unchanged && normalizedRequestedTargets.isEmpty)
+                    || (priorAlwaysRestore && (previousState?.targetMacIds?.isEmpty ?? true))
+                let leaseArg: Set<String>? = coversAll ? nil : leaseTargets
                 try await backend.withBackgroundLease(macIds: leaseArg, readiness: .away, timeout: timeout) { snapshot in
                     let macsById = Dictionary(snapshot.state.macs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+
+                    // Reset devices left behind by an earlier Focus with `alwaysRestoreNormal = true`.
+                    for id in priorAlwaysRestoreIds {
+                        guard snapshot.readyMacIds.contains(id), let mac = macsById[id] else {
+                            unreachableMacIds.append(id)
+                            if let record = priorDevices[id] { nextAppliedDevices[id] = record }
+                            continue
+                        }
+                        guard mac.caps.away else { continue }
+                        let current = Self.computerMode(of: mac)
+                        guard current != .normal else { continue }
+                        let muteAll: Bool? = mac.away?.muteAll != nil ? false : nil
+                        let remaining = max(2, timeout - clock.now().timeIntervalSince(startedAt))
+                        do {
+                            _ = try await backend.setAwayConfirmed(
+                                macId: id, on: false, note: nil, muteAll: muteAll, timeout: remaining
+                            )
+                            changedMacIds.append(id)
+                        } catch {
+                            unreachableMacIds.append(id)
+                            if let record = priorDevices[id] { nextAppliedDevices[id] = record }
+                        }
+                    }
 
                     // Smart-restore any devices dropped when switching between Focus Filters.
                     for id in droppedFromPrior {
                         guard let record = priorDevices[id] else { continue }
                         guard snapshot.readyMacIds.contains(id), let mac = macsById[id] else {
                             unreachableMacIds.append(id)
+                            nextAppliedDevices[id] = record
                             continue
                         }
                         let remaining = max(2, timeout - clock.now().timeIntervalSince(startedAt))
-                        if await smartRestoreDevice(mac: mac, record: record, timeout: remaining) {
+                        switch await smartRestoreDevice(mac: mac, record: record, timeout: remaining) {
+                        case .restored:
                             changedMacIds.append(id)
-                        } else {
+                        case .skippedManual:
                             skippedManualMacIds.append(id)
+                        case .failed:
+                            unreachableMacIds.append(id)
+                            nextAppliedDevices[id] = record
                         }
                     }
 
@@ -178,6 +225,8 @@ extension IntentService {
                         for id in targetOrdered {
                             guard snapshot.readyMacIds.contains(id), let mac = macsById[id] else {
                                 unreachableMacIds.append(id)
+                                // Preserve prior Focus ownership across transient disconnects so exit still restores.
+                                if let prior = priorDevices[id] { nextAppliedDevices[id] = prior }
                                 continue
                             }
                             guard mac.caps.away else { continue }
@@ -185,10 +234,14 @@ extension IntentService {
 
                             let currentMode = Self.computerMode(of: mac)
                             let currentNote = mac.away?.global?.note
-                            let prior = priorDevices[id]
+                            // Only treat `prior` as still owned by Focus if the live Mac state matches what Focus applied;
+                            // if the user manually changed mode/note in the meantime, protect that manual state like `prior == nil`.
+                            let activePrior = priorDevices[id].flatMap {
+                                Self.matchesFocusAppliedState(mac: mac, record: $0) ? $0 : nil
+                            }
 
-                            // Never clobber an Away or Pause mode that the user enabled manually before Focus.
-                            if prior == nil {
+                            // Never clobber an Away or Pause mode that the user enabled manually before or during Focus.
+                            if activePrior == nil {
                                 if desiredMode == .away && (currentMode == .away || currentMode == .paused) {
                                     skippedManualMacIds.append(id)
                                     continue
@@ -203,13 +256,20 @@ extension IntentService {
                             } else if currentMode == desiredMode,
                                       desiredMode != .away || currentNote == cleanedNote {
                                 // Already in the Focus-applied mode from prior Focus; keep tracking ownership.
-                                nextAppliedDevices[id] = prior
+                                nextAppliedDevices[id] = activePrior
                                 continue
                             }
 
-                            let muteAll: Bool? = desiredMode == .paused
-                                ? true
-                                : (currentMode == .paused ? false : nil)
+                            let muteAll: Bool?
+                            switch desiredMode {
+                            case .paused:
+                                muteAll = true
+                            case .normal:
+                                muteAll = mac.away?.muteAll != nil ? false : nil
+                            case .away:
+                                // Only clear Pause if Focus itself paused this device; otherwise keep `nil` to protect manual Pause.
+                                muteAll = (activePrior?.appliedMode == "paused") ? false : nil
+                            }
                             let remaining = max(2, timeout - clock.now().timeIntervalSince(startedAt))
                             do {
                                 let confirmed = try await backend.setAwayConfirmed(
@@ -218,8 +278,8 @@ extension IntentService {
                                 )
                                 let actualMode = Self.computerMode(from: confirmed)
                                 changedMacIds.append(id)
-                                let baselineMode = prior?.previousMode ?? Self.modeWireName(currentMode)
-                                let baselineNote = prior?.previousNote ?? currentNote
+                                let baselineMode = activePrior?.previousMode ?? Self.modeWireName(currentMode)
+                                let baselineNote = activePrior?.previousNote ?? currentNote
                                 if Self.modeWireName(actualMode) != baselineMode ||
                                     (actualMode == .away && confirmed.global?.note != baselineNote) {
                                     nextAppliedDevices[id] = FocusAppliedDevice(
@@ -233,6 +293,7 @@ extension IntentService {
                                 }
                             } catch {
                                 unreachableMacIds.append(id)
+                                if let activePrior { nextAppliedDevices[id] = activePrior }
                             }
                         }
                     }
@@ -308,7 +369,7 @@ extension IntentService {
                     if saved.alwaysRestoreNormal {
                         let current = Self.computerMode(of: mac)
                         guard current != .normal else { continue }
-                        let muteAll: Bool? = current == .paused ? false : nil
+                        let muteAll: Bool? = mac.away?.muteAll != nil ? false : nil
                         do {
                             _ = try await backend.setAwayConfirmed(
                                 macId: id, on: false, note: nil, muteAll: muteAll, timeout: remaining
@@ -318,10 +379,13 @@ extension IntentService {
                             unreachableMacIds.append(id)
                         }
                     } else if let record = saved.appliedDevices[id] {
-                        if await smartRestoreDevice(mac: mac, record: record, timeout: remaining) {
+                        switch await smartRestoreDevice(mac: mac, record: record, timeout: remaining) {
+                        case .restored:
                             changedMacIds.append(id)
-                        } else {
+                        case .skippedManual:
                             skippedManualMacIds.append(id)
+                        case .failed:
+                            unreachableMacIds.append(id)
                         }
                     }
                 }
@@ -338,13 +402,15 @@ extension IntentService {
         )
     }
 
-    /// Reverts a device ONLY if its live mode still matches what Focus Filter applied.
-    /// Returns `true` if a restore command succeeded, `false` if skipped due to manual change or failure.
-    private func smartRestoreDevice(
-        mac: MacState, record: FocusAppliedDevice, timeout: TimeInterval
-    ) async -> Bool {
-        let currentMode = Self.computerMode(of: mac)
-        guard Self.modeWireName(currentMode) == record.appliedMode else {
+    private enum SmartRestoreOutcome {
+        case restored
+        case skippedManual
+        case failed
+    }
+
+    private static func matchesFocusAppliedState(mac: MacState, record: FocusAppliedDevice) -> Bool {
+        let currentMode = computerMode(of: mac)
+        guard modeWireName(currentMode) == record.appliedMode else {
             return false
         }
         // If Focus applied Away with a specific note and the user manually changed the away note,
@@ -352,9 +418,20 @@ extension IntentService {
         if currentMode == .away, mac.away?.global?.note != record.appliedNote {
             return false
         }
+        return true
+    }
+
+    /// Reverts a device ONLY if its live mode still matches what Focus Filter applied, distinguishing
+    /// manual user overrides from network/timeout failures.
+    private func smartRestoreDevice(
+        mac: MacState, record: FocusAppliedDevice, timeout: TimeInterval
+    ) async -> SmartRestoreOutcome {
+        guard Self.matchesFocusAppliedState(mac: mac, record: record) else {
+            return .skippedManual
+        }
         let targetMode = Self.parseModeWireName(record.previousMode)
         if targetMode == .paused && mac.away?.muteAll == nil {
-            return false
+            return .failed
         }
         let muteAll: Bool?
         switch targetMode {
@@ -372,9 +449,9 @@ extension IntentService {
                 muteAll: muteAll,
                 timeout: timeout
             )
-            return true
+            return .restored
         } catch {
-            return false
+            return .failed
         }
     }
 

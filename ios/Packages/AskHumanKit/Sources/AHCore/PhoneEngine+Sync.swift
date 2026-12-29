@@ -124,6 +124,8 @@ extension PhoneEngine {
         mac.away = nil
         mac.awayRev = nil
         mac.marksRev = nil
+        // A Mac restart starts a new epoch; never let its initial away snapshot confirm an earlier epoch's write.
+        failAwayConfirms(for: macId, with: .macOffline)
         // A Mac that says nothing of marks (an older build) has none to show: what the phone kept of its table is stale.
         let droppedMarks = !ack.caps.sessionMarks && !mac.marks.isEmpty
         if droppedMarks { mac.marks = [:] }

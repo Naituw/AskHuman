@@ -39,10 +39,14 @@ final class IntentStoreTests: XCTestCase {
         XCTAssertEqual(items[0].icloudRepo, "example.invalid/org/alpha")
         XCTAssertFalse(items.contains(where: { $0.name == "CloudGhost" }))
 
-        // Forgetting mac-a drops its localOnly project while retaining iCloud-synced project metadata.
+        // Forgetting mac-a drops all entries anchored to mac-a (including iCloud entries referencing its macId/projectId).
         reloaded.forget(macId: "mac-a")
-        let afterForget = LocalStore(root: dir).cachedTodoProjects()
-        XCTAssertEqual(afterForget.map(\.name), ["Alpha", "LocalB"])
+        let afterForgetA = LocalStore(root: dir).cachedTodoProjects()
+        XCTAssertEqual(afterForgetA.map(\.name), ["LocalB"])
+
+        // Forgetting the last remaining Mac leaves the cache completely empty on disk.
+        reloaded.forget(macId: "mac-b")
+        XCTAssertTrue(LocalStore(root: dir).cachedTodoProjects().isEmpty)
     }
 
     func testFocusFilterStatePersistsAndCleansUpForgottenDevice() {
@@ -67,6 +71,25 @@ final class IntentStoreTests: XCTestCase {
         let updated = LocalStore(root: dir).focusFilterState()
         XCTAssertEqual(updated.map { Array($0.appliedDevices.keys) }, ["mac-b"])
         XCTAssertEqual(updated?.targetMacIds, ["mac-b"])
+        XCTAssertEqual(updated?.alwaysRestoreNormal, true)
+
+        // Forgetting the last explicitly targeted Mac must clear `alwaysRestoreNormal` so exit never widens to all Macs.
+        reloaded.forget(macId: "mac-b")
+        let afterLastTarget = LocalStore(root: dir).focusFilterState()
+        XCTAssertNil(afterLastTarget?.targetMacIds)
+        XCTAssertEqual(afterLastTarget?.alwaysRestoreNormal, false)
+        XCTAssertEqual(afterLastTarget?.urgentNotificationsOverride, FocusUrgentOverride(previousValue: true, appliedValue: false))
+
+        // When no urgent override remains either, forgetting the sole explicitly targeted Mac clears Focus state completely.
+        let singleTargetOnly = FocusFilterState(
+            appliedDevices: [:],
+            urgentNotificationsOverride: nil,
+            alwaysRestoreNormal: true,
+            targetMacIds: ["mac-only"]
+        )
+        XCTAssertTrue(reloaded.saveFocusFilterState(singleTargetOnly))
+        reloaded.forget(macId: "mac-only")
+        XCTAssertNil(LocalStore(root: dir).focusFilterState())
 
         reloaded.saveFocusFilterState(nil)
         XCTAssertNil(LocalStore(root: dir).focusFilterState())

@@ -499,16 +499,21 @@ extension AppStore {
     }
 
     /// Foreground intent entry point: switches to `.agents` and opens `NewTaskSheet` with optional
-    /// device/prompt prefill. If Macs are still connecting on cold launch, queues the prefill until ready.
+    /// device/prompt prefill. If the app has not entered foreground or Macs are still connecting on
+    /// cold launch, queues the prefill until ready.
     public func openNewTask(macId: String? = nil, prompt: String? = nil) {
         tab = .agents
         let cleaned = Self.cleanTaskPrompt(prompt)
+        guard hasState, state.foreground else {
+            pendingNewTaskPrefill = PendingNewTaskPrefill(macId: macId, prompt: cleaned)
+            return
+        }
         if let macId {
             if let mac = state.macs.first(where: { $0.id == macId }), mac.link == .online, mac.caps.newTask {
                 presentNewTask(macId: macId, prompt: cleaned)
                 return
             }
-            if !hasState || state.macs.first(where: { $0.id == macId })?.link == .connecting {
+            if state.macs.first(where: { $0.id == macId })?.link == .connecting {
                 pendingNewTaskPrefill = PendingNewTaskPrefill(macId: macId, prompt: cleaned)
                 return
             }
@@ -519,7 +524,7 @@ extension AppStore {
             presentNewTask(macId: nil, prompt: cleaned)
             return
         }
-        if !hasState || state.macs.contains(where: { $0.link == .connecting }) {
+        if state.macs.contains(where: { $0.link == .connecting }) {
             pendingNewTaskPrefill = PendingNewTaskPrefill(macId: nil, prompt: cleaned)
             return
         }
@@ -527,18 +532,46 @@ extension AppStore {
     }
 
     /// Opens the top pending inbox item, or switches to the Inbox tab when empty.
+    /// If cold launch has not delivered initial state or foreground sync is still running, holds
+    /// the request until the first inbox snapshot arrives or sync settles.
     public func openTopPendingRequest() {
         tab = .inbox
         if let top = nextPending(after: nil) ?? state.inbox.first {
+            pendingOpenTopRequest = false
             open(macId: top.macId, requestId: top.requestId)
+            return
+        }
+        if !hasState || !state.foreground || state.macs.contains(where: { $0.link == .connecting }) {
+            pendingOpenTopRequest = true
+        } else {
+            pendingOpenTopRequest = false
+        }
+    }
+
+    func consumePendingOpenTopRequestIfReady() {
+        guard pendingOpenTopRequest else { return }
+        guard tab == .inbox, inboxPath.isEmpty else {
+            pendingOpenTopRequest = false
+            return
+        }
+        if let top = nextPending(after: nil) ?? state.inbox.first {
+            pendingOpenTopRequest = false
+            open(macId: top.macId, requestId: top.requestId)
+            return
+        }
+        guard hasState, state.foreground else { return }
+        if !state.macs.contains(where: { $0.link == .connecting }) {
+            pendingOpenTopRequest = false
         }
     }
 
     func consumePendingNewTaskPrefillIfReady() {
         guard let prefill = pendingNewTaskPrefill, !isTaskSheetPresented else { return }
+        // Wait until foreground transport begins before judging Direct or Broker Macs offline.
+        guard hasState, state.foreground else { return }
         if let macId = prefill.macId {
             guard let mac = state.macs.first(where: { $0.id == macId }) else {
-                if hasState { pendingNewTaskPrefill = nil }
+                pendingNewTaskPrefill = nil
                 return
             }
             if mac.link == .online && mac.caps.newTask {
@@ -550,7 +583,7 @@ extension AppStore {
         }
         if !taskMacs.isEmpty {
             presentNewTask(macId: nil, prompt: prefill.prompt)
-        } else if hasState && !state.macs.contains(where: { $0.link == .connecting }) {
+        } else if !state.macs.contains(where: { $0.link == .connecting }) {
             pendingNewTaskPrefill = nil
         }
     }

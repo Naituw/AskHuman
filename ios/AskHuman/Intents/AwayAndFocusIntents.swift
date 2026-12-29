@@ -218,9 +218,8 @@ struct SetUrgentNotificationsIntent: AppIntent {
     }
 
     func perform() async throws -> some IntentResult & ReturnsValue<Bool> & ProvidesDialog {
-        let service = await IntentRuntime.offlineService()
         do {
-            let enabled = try await service.setUrgentNotifications(action.toggleAction)
+            let enabled = try await IntentRuntime.setUrgentNotifications(action.toggleAction)
             let dialog: IntentDialog = enabled
                 ? "Urgent notifications turned on."
                 : "Urgent notifications turned off."
@@ -240,8 +239,7 @@ struct GetUrgentNotificationsIntent: AppIntent {
     static let openAppWhenRun = false
 
     func perform() async throws -> some IntentResult & ReturnsValue<Bool> & ProvidesDialog {
-        let service = await IntentRuntime.offlineService()
-        let enabled = service.urgentNotifications()
+        let enabled = await IntentRuntime.urgentNotifications()
         let dialog: IntentDialog = enabled
             ? "Urgent notifications are on."
             : "Urgent notifications are off."

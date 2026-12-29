@@ -20,7 +20,7 @@ public final class IntentPreferences: @unchecked Sendable {
     }
 
     public func todoModes() -> [String: TodoMode] {
-        guard let data = defaults.data(forKey: "ah.todos.modes"),
+        guard let data = defaults.data(forKey: TodosStore.modesKey),
               let raw = try? JSONDecoder().decode([String: String].self, from: data)
         else { return [:] }
         return raw.compactMapValues(TodoMode.init(rawValue:))
@@ -31,16 +31,16 @@ public final class IntentPreferences: @unchecked Sendable {
         guard current[macId] != mode else { return }
         current[macId] = mode
         if let data = try? JSONEncoder().encode(current.mapValues(\.rawValue)) {
-            defaults.set(data, forKey: "ah.todos.modes")
+            defaults.set(data, forKey: TodosStore.modesKey)
         }
     }
 
     public func lastICloudMacId() -> String? {
-        defaults.string(forKey: "ah.todos.icloudMac")
+        defaults.string(forKey: TodosStore.icloudMacKey)
     }
 
     public func setLastICloudMacId(_ macId: String) {
-        defaults.set(macId, forKey: "ah.todos.icloudMac")
+        defaults.set(macId, forKey: TodosStore.icloudMacKey)
     }
 }
 
@@ -136,7 +136,6 @@ public enum IntentServiceError: Error, Sendable, Equatable {
     case todoEmpty
     case todoTooLong(limit: Int)
     case todoProjectGone(String?)
-    case todoNotFound
     case todoRefused(String)
     case todoSaveFailed
     case icloudUnreachable
@@ -320,8 +319,9 @@ public final class IntentService: Sendable {
                     outcomes.append(DeviceAwayOutcome(macId: id, macName: name, status: .unsupported))
                     continue
                 }
-                let currentMode = Self.computerMode(of: mac)
-                let muteAll: Bool? = mode == .paused ? true : (currentMode == .paused ? false : nil)
+                // Pass `muteAll` explicitly whenever supported so concurrent Pause toggles cannot leave
+                // a device paused while `SetComputerModeIntent` reports Normal or Away.
+                let muteAll: Bool? = mac.away?.muteAll != nil ? (mode == .paused) : nil
                 let remaining = max(2, timeout - clock.now().timeIntervalSince(startedAt))
                 do {
                     let confirmed = try await backend.setAwayConfirmed(
@@ -351,7 +351,7 @@ public final class IntentService: Sendable {
         }
         let startedAt = clock.now()
         let cleanedNote = setting == .away ? AwayNote.clean(note) : nil
-        return try await backend.withBackgroundLease(macIds: [macId], readiness: [.away, .agents], timeout: timeout) { snapshot in
+        return try await backend.withBackgroundLease(macIds: [macId], readiness: .away, timeout: timeout) { snapshot in
             guard snapshot.readyMacIds.contains(macId),
                   let mac = snapshot.state.macs.first(where: { $0.id == macId })
             else {

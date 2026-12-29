@@ -507,7 +507,9 @@ public final class LocalStore: @unchecked Sendable {
     private func forgetCachedTodoProjects(macId: String) {
         lock.lock()
         let current = cachedTodoProjectsList ?? todoProjectsCacheFile.load() ?? []
-        let kept = current.filter { $0.viaICloud || $0.macId != macId }
+        // Drop every entry anchored to the forgotten Mac, including iCloud entries whose cached
+        // `macId`/`macName`/`projectId` pointed to it; remaining online iCloud Macs repopulate on sync.
+        let kept = current.filter { $0.macId != macId }
         guard kept.count != current.count else {
             lock.unlock()
             return
@@ -561,7 +563,13 @@ public final class LocalStore: @unchecked Sendable {
         if state.appliedDevices.removeValue(forKey: macId) != nil { changed = true }
         if var targets = state.targetMacIds, targets.contains(macId) {
             targets.removeAll { $0 == macId }
-            state.targetMacIds = targets.isEmpty ? nil : targets
+            if targets.isEmpty {
+                // Never let unpairing the last explicitly targeted Mac widen `alwaysRestoreNormal` to all remaining Macs.
+                state.targetMacIds = nil
+                state.alwaysRestoreNormal = false
+            } else {
+                state.targetMacIds = targets
+            }
             changed = true
         }
         guard changed else { return }

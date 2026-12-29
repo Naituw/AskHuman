@@ -105,6 +105,7 @@ public actor PhoneEngine: RemoteBackend {
     var presenceSettled = false
     var foregroundPublished = false
     var backgroundPresencePublished = false
+    var publishingBackgroundPresence = false
     /// A new file promise waits until an already-started goodbye has released the old connection.
     var departing = false
     /// The token of the link probe in flight until it comes back (`PhoneEngine+Repair.swift`).
@@ -400,6 +401,7 @@ public actor PhoneEngine: RemoteBackend {
         presenceSettled = false
         foregroundPublished = false
         backgroundPresencePublished = false
+        publishingBackgroundPresence = false
         pendingSubscriptions = []
         presenceCache = [:]
         probeToken = nil

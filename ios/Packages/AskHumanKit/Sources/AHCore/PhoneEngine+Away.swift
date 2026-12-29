@@ -9,6 +9,7 @@ import AHProtocol
 struct AwayConfirmMailbox {
     var macId: String
     var messageId: String
+    var epoch: String
     var baselineRev: UInt64?
     var armed = false
     var replies: [AwayState] = []
@@ -36,8 +37,6 @@ struct AwayConfirmMailbox {
 }
 
 extension PhoneEngine {
-    static let defaultAwayConfirmTimeout: TimeInterval = 8
-
     public func setAway(macId: String, on: Bool, note: String?, muteAll: Bool? = nil) async throws {
         try requireAwayMac(macId)
         if muteAll != nil && macs[macId]?.away?.muteAll == nil {
@@ -85,10 +84,10 @@ extension PhoneEngine {
         guard let plain = try? Plain(message, nowMs: clock.nowMs()) else {
             throw BackendError.invalid("Could not encode away command.")
         }
+        guard let epoch = macs[macId]?.epoch else { throw BackendError.macOffline }
         let token = UUID()
         let baselineRev = macs[macId]?.awayRev
-        let epoch = macs[macId]?.epoch
-        awayConfirmBoxes[token] = AwayConfirmMailbox(macId: macId, messageId: plain.i, baselineRev: baselineRev)
+        awayConfirmBoxes[token] = AwayConfirmMailbox(macId: macId, messageId: plain.i, epoch: epoch, baselineRev: baselineRev)
         defer {
             awayConfirmBoxes[token] = nil
             cancelTimer("away.confirm." + token.uuidString)
@@ -102,6 +101,7 @@ extension PhoneEngine {
         // Arm before dispatching Resync so an immediate loopback reply with unchanged `rev` is captured.
         awayConfirmBoxes[token]?.armed = true
         guard await send(Resync(stream: "away"), to: macId) else { throw BackendError.macOffline }
+        guard macs[macId]?.epoch == epoch else { throw BackendError.macOffline }
         return try await nextAwayConfirm(token, timeout: max(0.5, timeout))
     }
 
@@ -139,7 +139,8 @@ extension PhoneEngine {
     }
 
     func observeAwayConfirmation(macId: String, state: AwayState) {
-        for (id, box) in awayConfirmBoxes where box.macId == macId {
+        let currentEpoch = macs[macId]?.epoch
+        for (id, box) in awayConfirmBoxes where box.macId == macId && box.epoch == currentEpoch {
             if box.armed || box.baselineRev == nil || state.rev > (box.baselineRev ?? 0) {
                 awayConfirmBoxes[id]?.deliver(state)
             }

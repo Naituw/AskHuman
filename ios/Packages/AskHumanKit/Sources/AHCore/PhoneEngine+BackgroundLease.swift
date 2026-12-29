@@ -22,8 +22,6 @@ struct BackgroundLease: Equatable, Sendable {
 }
 
 extension PhoneEngine {
-    static let defaultBackgroundCommandTimeout: TimeInterval = 13
-
     var hasBackgroundLeases: Bool { !backgroundLeases.isEmpty }
 
     var hasAssetExportLeases: Bool {
@@ -95,8 +93,12 @@ extension PhoneEngine {
             if Task.isCancelled { break }
             if !departing {
                 if !foreground && hasBackgroundLeases {
-                    startDirectPeers()
-                    startConnecting()
+                    // Kick only unstarted/idle transports (e.g. after `goodbye()` clears `departing`);
+                    // never reset `.backoff` or `.refused` inside the wait loop.
+                    startIdleDirectPeersForBackgroundLease()
+                    if phase == .idle {
+                        startConnecting()
+                    }
                     if subscribed && !backgroundPresencePublished {
                         await publishBackgroundPresence()
                     }
@@ -174,12 +176,29 @@ extension PhoneEngine {
         publish()
     }
 
+    private func startIdleDirectPeersForBackgroundLease() {
+        updateDirectBrowser()
+        for id in leasedMacIds where isDirectMac(id) {
+            if directPeerState[id] == nil || directPeerState[id] == .idle {
+                connectPeer(id, resetBackoff: false)
+            }
+        }
+    }
+
     func publishBackgroundPresence() async {
-        guard !foreground, wantsBrokerConnection(), subscribed, !backgroundPresencePublished, let active = activeSettings else { return }
-        backgroundPresencePublished = true
+        guard !foreground, wantsBrokerConnection(), subscribed, !backgroundPresencePublished, !publishingBackgroundPresence,
+              let active = activeSettings
+        else { return }
+        let attempt = connectAttempt
         let presence = Presence(o: 1, t: clock.nowMs() / 1000, r: "phone", fg: 0)
-        if let payload = try? AHJSON.encoder.encode(presence) {
-            _ = await publishPayload(topic: Wire.topicPresence(user: active.username, deviceId: vault.phoneId()), payload: payload, retain: true)
+        guard let payload = try? AHJSON.encoder.encode(presence) else { return }
+        publishingBackgroundPresence = true
+        let sent = await publishPayload(
+            topic: Wire.topicPresence(user: active.username, deviceId: vault.phoneId()), payload: payload, retain: true
+        )
+        publishingBackgroundPresence = false
+        if sent, connectAttempt == attempt, !foreground, subscribed {
+            backgroundPresencePublished = true
         }
         // Foreground may have returned while the publication was in flight.
         if foreground {

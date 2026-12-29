@@ -1555,7 +1555,8 @@ def main():
     retained = {"image.annotate.deleteMark"}
     if not package:
         retained.update(AHCORE_ZH)
-    wanted = keys.keys() | retained
+    manual_keys = PUSH.keys() | APP_INTENT_SUMMARIES.keys()
+    wanted = (keys.keys() - manual_keys) | retained
     problems = conflicting_translations()
     strings = {}
     for key in sorted(wanted):

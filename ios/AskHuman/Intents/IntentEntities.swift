@@ -49,15 +49,13 @@ struct PairedDeviceEntity: AppEntity, Identifiable, Hashable, Sendable {
 struct PairedDeviceQuery: EntityStringQuery, Sendable {
     func entities(for identifiers: [String]) async throws -> [PairedDeviceEntity] {
         let wanted = Set(identifiers)
-        let service = await IntentRuntime.offlineService()
-        let devices = await service.pairedDevices()
+        let devices = await IntentRuntime.pairedDevicesOffline()
         return devices.filter { wanted.contains($0.id) }.map(PairedDeviceEntity.init(snapshot:))
     }
 
     func entities(matching string: String) async throws -> [PairedDeviceEntity] {
         let needle = string.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let service = await IntentRuntime.offlineService()
-        let devices = await service.pairedDevices()
+        let devices = await IntentRuntime.pairedDevicesOffline()
         guard !needle.isEmpty else { return devices.map(PairedDeviceEntity.init(snapshot:)) }
         return devices
             .filter { $0.name.lowercased().contains(needle) }
@@ -65,8 +63,7 @@ struct PairedDeviceQuery: EntityStringQuery, Sendable {
     }
 
     func suggestedEntities() async throws -> [PairedDeviceEntity] {
-        let service = await IntentRuntime.offlineService()
-        let devices = await service.pairedDevices()
+        let devices = await IntentRuntime.pairedDevicesOffline()
         return devices.map(PairedDeviceEntity.init(snapshot:))
     }
 }
@@ -140,13 +137,13 @@ struct PendingRequestEntity: AppEntity, Identifiable, Hashable, Sendable {
 struct PendingRequestQuery: EntityStringQuery, Sendable {
     func entities(for identifiers: [String]) async throws -> [PendingRequestEntity] {
         let wanted = Set(identifiers)
-        let items = await loadSnapshots(allowLiveRefresh: true)
+        let items = await loadSnapshots()
         return items.filter { wanted.contains($0.id) }.map(PendingRequestEntity.init(snapshot:))
     }
 
     func entities(matching string: String) async throws -> [PendingRequestEntity] {
         let needle = string.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let items = await loadSnapshots(allowLiveRefresh: true)
+        let items = await loadSnapshots()
         guard !needle.isEmpty else { return items.map(PendingRequestEntity.init(snapshot:)) }
         return items.filter {
             $0.title.lowercased().contains(needle)
@@ -157,14 +154,13 @@ struct PendingRequestQuery: EntityStringQuery, Sendable {
     }
 
     func suggestedEntities() async throws -> [PendingRequestEntity] {
-        let items = await loadSnapshots(allowLiveRefresh: true)
+        let items = await loadSnapshots()
         return items.map(PendingRequestEntity.init(snapshot:))
     }
 
-    private func loadSnapshots(allowLiveRefresh: Bool) async -> [PendingQuestionSnapshot] {
+    private func loadSnapshots() async -> [PendingQuestionSnapshot] {
         let service = await IntentRuntime.service()
         let cached = await service.cachedPendingQuestions()
-        guard allowLiveRefresh else { return cached }
         if let report = try? await service.pendingQuestions(timeout: 8), !report.items.isEmpty || report.unreachableMacNames.isEmpty {
             return report.items
         }
@@ -464,37 +460,11 @@ struct TodoItemEntity: AppEntity, Identifiable, Hashable, Sendable {
 
 struct TodoItemQuery: EntityStringQuery, Sendable {
     func entities(for identifiers: [String]) async throws -> [TodoItemEntity] {
-        let wanted = Set(identifiers)
+        guard !identifiers.isEmpty else { return [] }
         let service = await IntentRuntime.service()
-        let cachedProjects = service.cachedTodoProjects()
-        let projectsById = Dictionary(cachedProjects.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-
-        // Group requested item IDs by their encoded project prefix (`<projectEntityId>::<todoId>`).
-        var byProject: [String: Set<String>] = [:]
-        for identifier in wanted {
-            guard let range = identifier.range(of: "::", options: .backwards) else { continue }
-            let projectKey = String(identifier[..<range.lowerBound])
-            let todoId = String(identifier[range.upperBound...])
-            byProject[projectKey, default: []].insert(todoId)
-        }
-
-        var results: [TodoItemEntity] = []
-        for (projectKey, todoIds) in byProject {
-            let target: TodoProjectTarget?
-            if let cached = projectsById[projectKey] {
-                target = TodoProjectTarget(cached: cached)
-            } else {
-                let refreshed = await service.refreshTodoProjects(timeout: 8)
-                target = refreshed.first(where: { $0.id == projectKey }).map(TodoProjectTarget.init(cached:))
-            }
-            guard let target, let list = try? await service.getTodos(project: target, includeCompleted: true, timeout: 8) else {
-                continue
-            }
-            for item in list.items where todoIds.contains(item.todoId) {
-                results.append(TodoItemEntity(snapshot: item))
-            }
-        }
-        return results
+        let snapshots = await service.todoItems(identifiers: identifiers, timeout: 8)
+        let byId = Dictionary(snapshots.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return identifiers.compactMap { byId[$0].map(TodoItemEntity.init(snapshot:)) }
     }
 
     func entities(matching string: String) async throws -> [TodoItemEntity] {
@@ -583,11 +553,29 @@ struct ComputerStatusEntity: AppEntity, Identifiable, Hashable, Sendable {
 
 struct ComputerStatusQuery: EntityQuery, Sendable {
     func entities(for identifiers: [String]) async throws -> [ComputerStatusEntity] {
+        guard !identifiers.isEmpty else { return [] }
         let service = await IntentRuntime.service()
-        let ids = identifiers.flatMap { $0.split(separator: ",").map(String.init) }.filter { !$0.isEmpty }
-        guard let summary = try? await service.computerStatus(targetMacIds: ids.isEmpty ? nil : ids, timeout: 8) else {
+        var uniqueMacIds: [String] = []
+        var seen = Set<String>()
+        let parsed: [(id: String, macIds: [String])] = identifiers.map { identifier in
+            let parts = identifier.split(separator: ",").map(String.init).filter { !$0.isEmpty }
+            for macId in parts where seen.insert(macId).inserted {
+                uniqueMacIds.append(macId)
+            }
+            return (identifier, parts)
+        }
+        guard let allSummary = try? await service.computerStatus(
+            targetMacIds: uniqueMacIds.isEmpty ? nil : uniqueMacIds, timeout: 8
+        ) else {
             return []
         }
-        return [ComputerStatusEntity(summary: summary)]
+        let entriesById = Dictionary(allSummary.devices.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return parsed.compactMap { entry in
+            let matched = entry.macIds.isEmpty
+                ? allSummary.devices
+                : entry.macIds.compactMap { entriesById[$0] }
+            guard !matched.isEmpty else { return nil }
+            return ComputerStatusEntity(summary: ComputerStatusSummary(devices: matched))
+        }
     }
 }

@@ -356,8 +356,8 @@ final class AppEnvironment {
         push = pushCoordinator
         intents = IntentService(
             backend: store.backend, vault: vault, store: localStore, preferences: intentPreferences
-        ) { [weak pushCoordinator] _ in
-            await MainActor.run { pushCoordinator?.syncUrgentNotifications() }
+        ) { _ in
+            await MainActor.run { AppEnvironment.current?.push.syncUrgentNotifications() }
         }
         if let tab = launch.tab { store.tab = tab }
         Self.current = self

@@ -96,6 +96,8 @@ final class TestMac: @unchecked Sendable {
     var preservePauseOnAwayOnly = false
     /// Mirrors production Mac `tick_away()`: a no-op away command leaves `awayRev` unchanged.
     var skipAwayRevBumpOnNoOp = false
+    /// Drops `resync("away")` requests in tests that exercise in-flight confirmation failure on Mac restart.
+    var ignoreAwayResync = false
     /// Automatically acknowledges `NoteAckBatch` messages in tests that exercise full batch flows.
     var autoAckNoteBatches = false
     // Session marks and titles: see `TestMac+Marks.swift`.
@@ -509,7 +511,7 @@ final class TestMac: @unchecked Sendable {
                 case "agents": await sendAgentsSnapshot(to: phoneId)
                 case "follow": await sendFollowState(to: phoneId)
                 case "slot": await sendDown(SlotState(rev: slotRev, active: slotActive, autoActivation: false), to: phoneId)
-                case "away": await sendAwayState(to: phoneId)
+                case "away": if !ignoreAwayResync { await sendAwayState(to: phoneId) }
                 case "marks": await sendMarksState(to: phoneId)
                 default: break
                 }

@@ -715,6 +715,330 @@ final class BackgroundLeaseAndIntentTests: XCTestCase {
         let directSocketsAfterRelease = await h.engine.directSockets.isEmpty
         XCTAssertTrue(directSocketsAfterRelease, "direct peer disconnects cleanly after final background lease release")
     }
+
+    // MARK: 8. Regression tests for audit findings
+
+    func testWaitForReadinessDoesNotResetDirectBackoffOrBrokerRefusedAndRetriesFailedPresence() async throws {
+        // 1) Offline Direct Mac enters `.backoff` on first failed dial and terminates immediately without re-dialing.
+        do {
+            let h = Harness()
+            let directMacId = Bytes.newId()
+            let record = PairingRecord(
+                macId: directMacId,
+                macName: "Offline Direct",
+                phoneId: h.phoneId,
+                kid: Wire.kidPair,
+                m2p: Bytes.random(32),
+                p2m: Bytes.random(32),
+                pairedAt: h.clock.now(),
+                caps: Caps(newTask: false, interject: false, watch: false, away: true, binary: true),
+                direct: DirectEndpoint(port: 45210, fixedHost: "offline.example.invalid", hosts: ["fd00::9"], relayUrl: "")
+            )
+            try h.vault.savePairing(record)
+            await h.engine.start()
+            await h.engine.setForeground(false)
+
+            let browser = DummyDirectBrowser()
+            let dialCount = AttemptCounter()
+            await h.engine.installTestDirect(browser: browser) { _ in
+                _ = dialCount.next()
+                return nil
+            }
+
+            let snap = try await runWithClock(h, step: 0.05) {
+                try await h.engine.withBackgroundLease(macIds: [directMacId], readiness: .away, timeout: 10) { $0 }
+            }
+            XCTAssertFalse(snap.timedOut, "failed direct dial settles via .backoff without waiting full timeout")
+            XCTAssertTrue(snap.readyMacIds.isEmpty)
+            XCTAssertEqual(snap.unreachableMacIds, [directMacId])
+            XCTAssertEqual(dialCount.value, 1, "waitForReadiness must never reset direct backoff in its 50ms loop")
+        }
+
+        // 2) Broker auth refusal terminates immediately without resetting `.refused` in the wait loop.
+        do {
+            let h = Harness()
+            h.mac.caps = Caps(newTask: false, interject: false, watch: false, away: true, binary: true)
+            await h.pair()
+            await h.engine.setForeground(false)
+            // Corrupt broker password so reconnect gets `.refused`.
+            var badBroker = try XCTUnwrap(h.vault.broker)
+            badBroker.password = "wrong-password"
+            h.vault.broker = badBroker
+            await h.engine.setBadBrokerPasswordForTest("wrong-password")
+            let attemptsBefore = h.phone.attempts.count
+
+            let snap = try await runWithClock(h, step: 0.05) {
+                try await h.engine.withBackgroundLease(macIds: [h.mac.macId], readiness: .away, timeout: 10) { $0 }
+            }
+            XCTAssertFalse(snap.timedOut, "broker auth refusal must terminate readiness wait immediately")
+            XCTAssertEqual(snap.unreachableMacIds, [h.mac.macId])
+            XCTAssertEqual(h.phone.attempts.count - attemptsBefore, 1, "must not re-dial broker on .refused")
+        }
+
+        // 3) Failed `publishBackgroundPresence` keeps flag false and retries once broker accepts publishes again.
+        do {
+            let h = Harness()
+            h.mac.caps = Caps(newTask: false, interject: false, watch: false, away: true, binary: true)
+            await h.pair()
+            await h.engine.setForeground(false)
+            let failsOnce = AttemptCounter()
+            h.phone.beforePublish = { [phone = h.phone] topic in
+                if topic.contains("/presence/"), failsOnce.next() == 1 {
+                    phone.failsPublishes = true
+                } else {
+                    phone.failsPublishes = false
+                }
+            }
+            let snap = try await runWithClock(h, step: 0.05) {
+                try await h.engine.withBackgroundLease(macIds: [h.mac.macId], readiness: .away, timeout: 10) { snap in
+                    let presence = h.presence(of: h.phoneId)
+                    return (snap, presence)
+                }
+            }
+            h.phone.beforePublish = nil
+            XCTAssertEqual(snap.0.readyMacIds, [h.mac.macId])
+            XCTAssertEqual(snap.1?.o, 1)
+            XCTAssertEqual(snap.1?.fg, 0, "retried background presence succeeded after transient publish failure")
+        }
+    }
+
+    func testFocusFilterReentryProtectsManualOverridePreservesOfflineOwnershipAndResetsPriorAlwaysRestore() async throws {
+        let h = Harness()
+        h.mac.caps = Caps(newTask: false, interject: false, watch: false, away: true, binary: true)
+        h.mac.muteAll = false
+        h.mac.answersAway = false
+        h.mac.preservePauseOnAwayOnly = true
+        h.mac.skipAwayRevBumpOnNoOp = true
+        await h.pair()
+        await h.engine.setForeground(false)
+
+        let service = makeService(h)
+
+        // 1) Manual Pause during Focus A must NOT be overwritten when Focus B activates with `.away`.
+        let onA = try await runWithClock(h) {
+            try await service.applyFocusFilter(
+                FocusFilterRequest(computerMode: .away, note: "focus-a"), timeout: 10
+            )
+        }
+        XCTAssertEqual(onA.changedMacIds, [h.mac.macId])
+        XCTAssertEqual(h.mac.awayGlobal?.note, "focus-a")
+
+        // User manually escalates Mac to Pause.
+        h.mac.muteAll = true
+        h.mac.awayGlobal = nil
+        h.mac.awayRev += 1
+
+        // Switching directly to Focus B (`away`) must see manual override and leave Pause intact.
+        let switchB = try await runWithClock(h) {
+            try await service.applyFocusFilter(
+                FocusFilterRequest(computerMode: .away, note: "focus-b"), timeout: 10
+            )
+        }
+        XCTAssertTrue(switchB.changedMacIds.isEmpty)
+        XCTAssertEqual(switchB.skippedManualMacIds, [h.mac.macId])
+        XCTAssertEqual(h.mac.muteAll, true, "manual Pause must never be overwritten on Focus re-entry/switch")
+
+        // Reset Mac back to Normal and clear state for next check.
+        _ = try await runWithClock(h) { try await service.applyFocusFilter(FocusFilterRequest(), timeout: 10) }
+        h.mac.muteAll = false
+        h.mac.awayGlobal = nil
+        h.mac.awayRev += 1
+
+        // 2) Transient offline re-entry must preserve Focus ownership so Focus exit still restores.
+        _ = try await runWithClock(h) {
+            try await service.applyFocusFilter(
+                FocusFilterRequest(computerMode: .away, note: "travel"), timeout: 10
+            )
+        }
+        XCTAssertNotNil(h.store.focusFilterState()?.appliedDevices[h.mac.macId])
+
+        await h.mac.publishPresence(online: false)
+        let reentryOffline = try await runWithClock(h) {
+            try await service.applyFocusFilter(
+                FocusFilterRequest(computerMode: .away, note: "travel"), timeout: 10
+            )
+        }
+        XCTAssertEqual(reentryOffline.unreachableMacIds, [h.mac.macId])
+        XCTAssertNotNil(
+            h.store.focusFilterState()?.appliedDevices[h.mac.macId],
+            "transient offline re-entry must keep prior Focus ownership"
+        )
+
+        // Mac returns online -> Focus OFF reverts it cleanly.
+        await h.mac.publishPresence(online: true)
+        let restoredAfterOnline = try await runWithClock(h) {
+            try await service.applyFocusFilter(FocusFilterRequest(), timeout: 10)
+        }
+        XCTAssertEqual(restoredAfterOnline.changedMacIds, [h.mac.macId])
+        XCTAssertNil(h.mac.awayGlobal)
+
+        // 3) Focus A (`alwaysRestoreNormal = true` with empty `appliedDevices`) -> Focus B (`.unchanged`, `urgent = .off`)
+        //    must still reset Focus A's targeted Mac back to Normal!
+        try h.vault.setUrgentNotifications(true)
+        h.mac.awayGlobal = AwayGlobal(sinceMs: 1_000, note: "manual-before-a")
+        h.mac.awayRev += 1
+        _ = try await runWithClock(h) {
+            try await service.applyFocusFilter(
+                FocusFilterRequest(computerMode: .away, note: "sleep", alwaysReturnToNormalOnExit: true), timeout: 10
+            )
+        }
+        XCTAssertTrue(h.store.focusFilterState()?.appliedDevices.isEmpty == true)
+        XCTAssertEqual(h.store.focusFilterState()?.alwaysRestoreNormal, true)
+
+        let directSwitch = try await runWithClock(h) {
+            try await service.applyFocusFilter(
+                FocusFilterRequest(computerMode: .unchanged, urgentNotifications: .off, alwaysReturnToNormalOnExit: false),
+                timeout: 10
+            )
+        }
+        XCTAssertEqual(directSwitch.changedMacIds, [h.mac.macId])
+        XCTAssertNil(h.mac.awayGlobal, "switching directly out of alwaysRestoreNormal Focus must reset prior target to Normal")
+        XCTAssertEqual(directSwitch.urgentNotificationsChangedTo, false)
+
+        // 4) Network/timeout failure during smart restore reports `unreachableMacIds`, NOT `skippedManualMacIds`.
+        _ = try await runWithClock(h) {
+            try await service.applyFocusFilter(FocusFilterRequest(computerMode: .away, note: "focus-fail"), timeout: 10)
+        }
+        // Drop `Resync("away")` during Focus exit so `smartRestoreDevice` fails with timeout after readiness succeeds.
+        h.mac.ignoreAwayResync = true
+        let failedExit = try await runWithClock(h, step: 0.25) {
+            try await service.applyFocusFilter(FocusFilterRequest(), timeout: 2.5)
+        }
+        h.mac.ignoreAwayResync = false
+        XCTAssertEqual(failedExit.unreachableMacIds, [h.mac.macId])
+        XCTAssertTrue(failedExit.skippedManualMacIds.isEmpty, "network failure must not be reported as manual skip")
+    }
+
+    func testMacRestartNewEpochFailsInFlightAwayConfirm() async throws {
+        let h = Harness()
+        h.mac.caps = Caps(newTask: false, interject: false, watch: false, away: true, binary: true)
+        h.mac.muteAll = false
+        h.mac.answersAway = false
+        h.mac.ignoreAwayResync = true
+        await h.pair()
+        await eventually("initial away") { await h.state().macs.first?.away != nil }
+
+        // Start confirmed away write; `Resync("away")` is dropped so PhoneEngine stays armed in `nextAwayConfirm`.
+        let confirmTask = Task {
+            try await h.engine.setAwayConfirmed(macId: h.mac.macId, on: true, note: "old-epoch", muteAll: nil, timeout: 6)
+        }
+        await eventually("resync sent for old epoch") { h.mac.count(Resync.type) >= 1 }
+
+        // Simulate same-address Mac restart (new epoch, no o: 0 offline transition) whose hello sync emits `AwayState(rev: 1)`.
+        h.mac.ignoreAwayResync = false
+        h.mac.epoch = "epoch-restarted"
+        h.mac.awayGlobal = nil
+        h.mac.awayRev = 1
+        await h.mac.publishPresence(online: true)
+
+        do {
+            _ = try await confirmTask.value
+            XCTFail("expected old-epoch confirmation to fail with macOffline on new epoch hello.ack")
+        } catch let error as BackendError {
+            XCTAssertEqual(error, .macOffline)
+        }
+        // Confirm the new epoch still synced cleanly afterwards.
+        await eventually("restarted epoch synced") {
+            let mac = await h.state().macs.first
+            return mac?.away?.global == nil && mac?.link == .online
+        }
+    }
+
+    func testAcknowledgeAllNotesKeepsPostSubmitSettleWindowWhenReadinessConsumesTimeout() async throws {
+        let h = Harness()
+        h.mac.caps = Caps(
+            newTask: false, interject: false, watch: false, away: true, binary: true, notes: true, batchNoteAck: true
+        )
+        h.mac.autoAckNoteBatches = true
+        await h.pair()
+        await h.mac.deliver(makeNote(id: "note-tight"))
+        await eventually("note synced") { await h.state().inbox.count == 1 }
+        await h.engine.setForeground(false)
+
+        // Hold hello snapshots briefly so readiness uses up almost the entire small timeout before submitting.
+        h.mac.holdSnapshots = true
+        let releaser = Task {
+            try? await Task.sleep(nanoseconds: 40_000_000)
+            h.mac.holdSnapshots = false
+            await h.mac.sendSnapshots(to: h.phoneId)
+        }
+
+        let service = makeService(h)
+        let report = try await runWithClock(h, step: 0.05) {
+            try await service.acknowledgeAllNotes(targetMacIds: [h.mac.macId], timeout: 1.5)
+        }
+        _ = await releaser.value
+
+        XCTAssertEqual(report.acknowledgedCount, 1, "post-submit settle window must allow NoteAckBatchAck to land")
+        XCTAssertEqual(report.failedCount, 0)
+        XCTAssertTrue(h.store.outboxItems().isEmpty, "must not leave unacknowledged NoteAckBatch in outbox")
+    }
+
+    func testComputerStatusExcludesOfflineStaleDataAndSetComputerModeSendsExplicitMuteAll() async throws {
+        let h = Harness()
+        h.mac.caps = Caps(newTask: false, interject: false, watch: false, away: true, binary: true)
+        h.mac.muteAll = false
+        h.mac.awayGlobal = AwayGlobal(sinceMs: 1_000, note: "stale away", replies: 7)
+        h.mac.awayEscalated = 3
+        h.mac.answersAway = false
+        await h.pair()
+        await h.mac.deliver(sampleAsk(id: "stale-q"))
+        await eventually("synced") {
+            let s = await h.state()
+            return s.inbox.count == 1 && s.macs.first?.away != nil
+        }
+
+        // Check `SetComputerModeIntent` passes explicit `muteAll == false` when setting `.normal` or `.away`.
+        await h.engine.setForeground(false)
+        let service = makeService(h)
+        _ = try await runWithClock(h) {
+            try await service.setComputerMode(mode: .normal, targetMacIds: [h.mac.macId], timeout: 10)
+        }
+        let lastSet = try XCTUnwrap(h.mac.received(AwaySet.type).last?.body(as: AwaySet.self))
+        XCTAssertEqual(lastSet.muteAll, false, "SetComputerModeIntent must send explicit muteAll: false when capable")
+
+        // Now set Mac Away again and take it offline: offline device must NOT pollute ComputerStatusSummary.
+        h.mac.awayGlobal = AwayGlobal(sinceMs: 2_000, note: "offline-away", replies: 5)
+        h.mac.awayRev += 1
+        await h.mac.publishPresence(online: false)
+
+        let summary = try await runWithClock(h) { try await service.computerStatus(timeout: 10) }
+        XCTAssertFalse(summary.isOnline)
+        XCTAssertEqual(summary.mode, .normal)
+        XCTAssertNil(summary.awayNote)
+        XCTAssertEqual(summary.autoRepliesCount, 0)
+        XCTAssertEqual(summary.pendingQuestionsCount, 0)
+        XCTAssertEqual(summary.escalatedWaitingCount, 0)
+        XCTAssertEqual(summary.workingAgentsCount, 0)
+    }
+
+    func testTodoItemsBatchLookupUsesSingleBackgroundLease() async throws {
+        let h = Harness()
+        h.mac.caps = Caps(newTask: false, interject: false, watch: false, todos: true, away: false, binary: true)
+        h.mac.todoProjectsReply = TodoProjects(
+            rev: 1, mode: "local",
+            projects: [
+                TodoProjectRow(id: "p1", name: "Proj One", pending: 1, scope: "local"),
+                TodoProjectRow(id: "p2", name: "Proj Two", pending: 1, scope: "local"),
+            ]
+        )
+        h.mac.todoLists["p1"] = ProjectTodos(id: "p1", rev: 1, name: "Proj One", pending: [TodoItem(id: "t1", text: "First")])
+        h.mac.todoLists["p2"] = ProjectTodos(id: "p2", rev: 1, name: "Proj Two", pending: [TodoItem(id: "t2", text: "Second")])
+        await h.pair()
+        await h.engine.setForeground(false)
+
+        let service = makeService(h)
+        let id1 = TodoItemSnapshot.entityId(projectEntityId: CachedTodoProject.macKey(macId: h.mac.macId, projectId: "p1"), todoId: "t1")
+        let id2 = TodoItemSnapshot.entityId(projectEntityId: CachedTodoProject.macKey(macId: h.mac.macId, projectId: "p2"), todoId: "t2")
+        let attemptsBefore = h.phone.attempts.count
+
+        let resolved = try await runWithClock(h) {
+            await service.todoItems(identifiers: [id1, id2], timeout: 10)
+        }
+        XCTAssertEqual(Set(resolved.map(\.todoId)), ["t1", "t2"])
+        XCTAssertEqual(h.phone.attempts.count - attemptsBefore, 1, "batch todo lookup must share one background lease")
+        XCTAssertFalse(h.phone.isConnected)
+    }
 }
 
 private struct DummyDirectBrowser: DirectEndpointBrowsing {
@@ -730,6 +1054,10 @@ private extension PhoneEngine {
         directBrowser = browser
         dialDirect = dial
     }
+
+    func setBadBrokerPasswordForTest(_ password: String) {
+        settings?.password = password
+    }
 }
 
 private actor UrgentRecorder {
@@ -740,6 +1068,7 @@ private actor UrgentRecorder {
 private final class AttemptCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
+    var value: Int { lock.withLock { count } }
     func next() -> Int {
         lock.withLock {
             count += 1

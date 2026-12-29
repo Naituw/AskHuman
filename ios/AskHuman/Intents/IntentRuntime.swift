@@ -2,30 +2,20 @@ import AppIntents
 import Foundation
 import AHCore
 import AHProtocol
+import AHStore
 
-/// Bridges `AppIntents` execution to the single process-wide `AppEnvironment` so cold,
-/// locked-screen launches initialize `PhoneEngine` idempotently without waiting for `RootView`.
+/// Bridges `AppIntents` execution to the single process-wide `AppEnvironment` when network or
+/// UI state is needed, and accesses Keychain `Vault` directly for zero-overhead local offline intents.
 enum IntentRuntime {
-    @MainActor
-    private static var registered = false
-
-    @MainActor
-    static func register(environment: AppEnvironment) {
-        guard !registered else { return }
-        registered = true
-        AppDependencyManager.shared.add(dependency: environment.intents)
-    }
-
-    @MainActor
-    static func registerIfNeeded() {
-        register(environment: AppEnvironment.shared)
+    private static func makeKeychainVault() -> Vault {
+        let group = Bundle.main.object(forInfoDictionaryKey: "AHKeychainGroup") as? String
+        return Vault(secrets: KeychainSecretStore(service: "com.naituw.humaninloop.ios", accessGroup: group))
     }
 
     /// Initializes and starts the shared runtime headlessly, returning the `IntentService`.
     @MainActor
     static func service() async -> IntentService {
         let env = AppEnvironment.shared
-        register(environment: env)
         await env.ensureStarted()
         return env.intents
     }
@@ -34,17 +24,65 @@ enum IntentRuntime {
     @MainActor
     static func foregroundStore() async -> AppStore {
         let env = AppEnvironment.shared
-        register(environment: env)
         await env.ensureStarted()
         return env.store
     }
 
-    /// Returns the shared `IntentService` without blocking on startup (for instant offline Keychain reads).
+    /// Returns the shared `IntentService` without blocking on startup when already needed for LocalStore reads.
     @MainActor
     static func offlineService() -> IntentService {
-        let env = AppEnvironment.shared
-        register(environment: env)
-        return env.intents
+        AppEnvironment.shared.intents
+    }
+
+    /// Reads Urgent Notifications directly from Keychain when no UI runtime is loaded (zero engine startup).
+    @MainActor
+    static func urgentNotifications() -> Bool {
+        if let current = AppEnvironment.current {
+            return current.intents.urgentNotifications()
+        }
+        if LaunchOptions().mock {
+            return AppEnvironment.shared.intents.urgentNotifications()
+        }
+        return makeKeychainVault().urgentNotifications
+    }
+
+    /// Updates Urgent Notifications locally in Keychain and syncs `PushCoordinator` only if the app runtime is live.
+    @MainActor
+    static func setUrgentNotifications(_ action: ToggleAction) async throws -> Bool {
+        if let current = AppEnvironment.current {
+            return try await current.intents.setUrgentNotifications(action)
+        }
+        if LaunchOptions().mock {
+            return try await AppEnvironment.shared.intents.setUrgentNotifications(action)
+        }
+        let vault = makeKeychainVault()
+        let next: Bool
+        switch action {
+        case .on: next = true
+        case .off: next = false
+        case .toggle: next = !vault.urgentNotifications
+        }
+        try vault.setUrgentNotifications(next)
+        return next
+    }
+
+    /// Reads paired devices from Keychain without instantiating `PhoneEngine` on cold picker lookups.
+    @MainActor
+    static func pairedDevicesOffline() async -> [PairedDeviceSnapshot] {
+        if let current = AppEnvironment.current {
+            return await current.intents.pairedDevices()
+        }
+        if LaunchOptions().mock {
+            return await AppEnvironment.shared.intents.pairedDevices()
+        }
+        return makeKeychainVault().pairings().map { record in
+            PairedDeviceSnapshot(
+                id: record.macId,
+                name: record.displayName,
+                iconSymbol: record.effectiveIcon.sfSymbol,
+                isDirectMode: record.direct != nil
+            )
+        }
     }
 }
 
@@ -92,8 +130,6 @@ struct IntentError: Error, CustomLocalizedStringResourceConvertible, LocalizedEr
                 return "This project is no longer on \(mac)."
             }
             return "This project is no longer available."
-        case .todoNotFound:
-            return "That todo was already handled elsewhere."
         case .todoRefused(let reason):
             if reason == "empty" { return "There is nothing to add." }
             if reason == "tooLong" { return "That todo is too long." }

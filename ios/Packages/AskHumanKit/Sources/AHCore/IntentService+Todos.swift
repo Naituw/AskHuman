@@ -223,6 +223,70 @@ extension IntentService {
         }
     }
 
+    /// Resolves multiple `TodoItemSnapshot` entities in a single background command lease so
+    /// Shortcuts entity lookups never bounce MQTT/Direct connections per project.
+    public func todoItems(
+        identifiers: [String], timeout: TimeInterval = 10
+    ) async -> [TodoItemSnapshot] {
+        var byProject: [String: Set<String>] = [:]
+        var orderedProjects: [String] = []
+        for identifier in identifiers {
+            guard let range = identifier.range(of: "::", options: .backwards) else { continue }
+            let projectKey = String(identifier[..<range.lowerBound])
+            let todoId = String(identifier[range.upperBound...])
+            if byProject[projectKey] == nil { orderedProjects.append(projectKey) }
+            byProject[projectKey, default: []].insert(todoId)
+        }
+        guard !orderedProjects.isEmpty else { return [] }
+
+        let resolved: [TodoItemSnapshot]? = try? await backend.withBackgroundLease(
+            macIds: nil, readiness: .todos, timeout: timeout
+        ) { snapshot in
+            var cachedById = Dictionary(
+                store.cachedTodoProjects().map { ($0.id, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            if orderedProjects.contains(where: { cachedById[$0] == nil }) {
+                for mac in snapshot.state.macs where snapshot.readyMacIds.contains(mac.id) && mac.caps.todos {
+                    if let reply = try? await backend.todoProjects(macId: mac.id) {
+                        if let mode = TodoMode(rawValue: reply.mode) {
+                            preferences.saveTodoMode(mode, for: mac.id)
+                            if mode == .icloud { preferences.setLastICloudMacId(mac.id) }
+                        }
+                        store.mergeTodoProjects(reply, macId: mac.id, macName: mac.name, now: clock.now())
+                    }
+                }
+                cachedById = Dictionary(
+                    store.cachedTodoProjects().map { ($0.id, $0) },
+                    uniquingKeysWith: { first, _ in first }
+                )
+            }
+
+            var items: [TodoItemSnapshot] = []
+            for projectKey in orderedProjects {
+                guard let cached = cachedById[projectKey], let wantedTodoIds = byProject[projectKey] else { continue }
+                let target = TodoProjectTarget(cached: cached)
+                guard let route = try? await resolveTodoRoute(for: target, snapshot: snapshot),
+                      let list = try? await backend.todoList(macId: route.macId, projectId: route.projectId),
+                      list.found
+                else { continue }
+                let resolvedProject = TodoProjectTarget(
+                    macId: route.macId, macName: route.macName, projectId: route.projectId,
+                    projectName: list.name.isEmpty ? target.projectName : list.name,
+                    projectHint: target.projectHint, icloudRepo: target.icloudRepo
+                )
+                for item in list.pending where wantedTodoIds.contains(item.id) {
+                    items.append(TodoItemSnapshot(project: resolvedProject, pending: item))
+                }
+                for item in list.history where wantedTodoIds.contains(item.id) {
+                    items.append(TodoItemSnapshot(project: resolvedProject, done: item))
+                }
+            }
+            return items
+        }
+        return resolved ?? []
+    }
+
     /// Marks a todo complete via idempotent `clientMsgId`; fails cleanly when unreachable.
     public func completeTodo(
         project: TodoProjectTarget,

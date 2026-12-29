@@ -48,7 +48,9 @@ struct GetPendingQuestionsIntent: AppIntent {
     var includeNotes: Bool
 
     static var parameterSummary: some ParameterSummary {
-        Summary("Get pending questions from \(\.$device)")
+        Summary("Get pending questions from \(\.$device)") {
+            \.$includeNotes
+        }
     }
 
     func perform() async throws -> some IntentResult & ReturnsValue<[PendingRequestEntity]> & ProvidesDialog {
@@ -152,7 +154,9 @@ struct GetTodosIntent: AppIntent {
     var includeCompleted: Bool
 
     static var parameterSummary: some ParameterSummary {
-        Summary("Get todos from \(\.$project)")
+        Summary("Get todos from \(\.$project)") {
+            \.$includeCompleted
+        }
     }
 
     func perform() async throws -> some IntentResult & ReturnsValue<[TodoItemEntity]> & ProvidesDialog {
