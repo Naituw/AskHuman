@@ -18,18 +18,45 @@ public struct AgentTreeRow: Identifiable, Equatable, Sendable {
     public let childDirectory: String?
 }
 
+public struct AgentFoldRow: Identifiable, Equatable, Sendable {
+    public var id: String { "fold::\(parentId)" }
+    public let parentId: String
+    public let sectionId: String
+    public let depth: Int
+    public let ancestorGuides: [Bool]
+    public let isLastSibling: Bool
+    public let idleCount: Int
+    public let endedCount: Int
+    public let isExpanded: Bool
+    public var totalCount: Int { idleCount + endedCount }
+}
+
+public enum AgentSectionEntry: Identifiable, Equatable, Sendable {
+    case session(AgentTreeRow)
+    case disclosure(AgentFoldRow)
+
+    public var id: String {
+        switch self {
+        case .session(let row): row.id
+        case .disclosure(let row): row.id
+        }
+    }
+}
+
 /// Each tree belongs to the section of its most urgent session.
 public struct AgentSection: Identifiable, Equatable, Sendable {
     public let id: String
-    public var rows: [AgentTreeRow]
-    public var items: [AgentItem] { rows.map(\.item) }
-    public var count: Int { rows.filter { Self.bucket($0.item) == id }.count }
-
-    private static func bucket(_ item: AgentItem) -> String {
-        ["waiting", "working", "ended"].contains(item.view.state) ? item.view.state : "idle"
+    public var entries: [AgentSectionEntry]
+    public let count: Int
+    public var rows: [AgentTreeRow] {
+        entries.compactMap {
+            guard case .session(let row) = $0 else { return nil }
+            return row
+        }
     }
+    public var items: [AgentItem] { rows.map(\.item) }
 
-    static func grouped(_ items: [AgentItem]) -> [AgentSection] {
+    static func grouped(_ items: [AgentItem], expandedFolds: Set<String> = []) -> [AgentSection] {
         let bySession = Dictionary(items.map { (AgentItem.key($0.macId, $0.view.sessionId), $0) },
                                    uniquingKeysWith: { first, _ in first })
         func parent(of item: AgentItem) -> AgentItem? {
@@ -58,29 +85,77 @@ public struct AgentSection: Identifiable, Equatable, Sendable {
                 children[direct.id, default: []].append(item)
             }
             if seen.insert(root.id).inserted {
-                roots[bucket(item), default: []].append(root)
+                roots[item.effectiveBucket, default: []].append(root)
             }
         }
 
         return ["waiting", "working", "idle", "ended"].compactMap { id in
             guard let group = roots[id] else { return nil }
-            var rows: [AgentTreeRow] = []
-            func append(_ item: AgentItem, parent: AgentItem?, guides: [Bool], last: Bool) {
+            var count = 0
+            // Only a wholly inactive subtree can be folded. Count its sessions even when hidden.
+            var inactive: [String: (idle: Int, ended: Int)] = [:]
+            func index(_ item: AgentItem) {
+                let bucket = item.effectiveBucket
+                if bucket == id { count += 1 }
+                var hasActive = bucket == "waiting" || bucket == "working"
+                var idle = bucket == "idle" ? 1 : 0
+                var ended = bucket == "ended" ? 1 : 0
+                for child in children[item.id] ?? [] {
+                    index(child)
+                    if let totals = inactive[child.id] {
+                        idle += totals.idle
+                        ended += totals.ended
+                    } else {
+                        hasActive = true
+                    }
+                }
+                if !hasActive { inactive[item.id] = (idle, ended) }
+            }
+
+            var entries: [AgentSectionEntry] = []
+            func append(_ item: AgentItem, parent: AgentItem?, guides: [Bool], last: Bool, revealAll: Bool = false) {
                 let cwd = item.view.cwd ?? item.view.project.key
                 let parentCwd = parent.map { $0.view.cwd ?? $0.view.project.key } ?? ""
-                rows.append(AgentTreeRow(
+                entries.append(.session(AgentTreeRow(
                     item: item, depth: parent == nil ? 0 : guides.count + 1, ancestorGuides: guides, isLastSibling: last,
                     isAdopted: parent != nil && parent?.view.sessionId != item.view.parentSessionId,
                     childDirectory: !cwd.isEmpty && !parentCwd.isEmpty && cwd != parentCwd ? cwd : nil
-                ))
+                )))
                 guard let nested = children[item.id] else { return }
                 let next = parent == nil ? [] : guides + [!last]
-                for (i, child) in nested.enumerated() {
-                    append(child, parent: item, guides: next, last: i == nested.count - 1)
+                var visible: [AgentItem] = []
+                var folded: [AgentItem] = []
+                var idle = 0
+                var ended = 0
+                for child in nested {
+                    if !revealAll, let totals = inactive[child.id] {
+                        folded.append(child)
+                        idle += totals.idle
+                        ended += totals.ended
+                    } else {
+                        visible.append(child)
+                    }
+                }
+                for (i, child) in visible.enumerated() {
+                    append(child, parent: item, guides: next, last: i == visible.count - 1 && folded.isEmpty, revealAll: revealAll)
+                }
+                guard !folded.isEmpty else { return }
+                let expanded = expandedFolds.contains(item.id)
+                entries.append(.disclosure(AgentFoldRow(
+                    parentId: item.id, sectionId: id, depth: next.count + 1, ancestorGuides: next,
+                    isLastSibling: !expanded, idleCount: idle, endedCount: ended, isExpanded: expanded
+                )))
+                if expanded {
+                    for (i, child) in folded.enumerated() {
+                        append(child, parent: item, guides: next, last: i == folded.count - 1, revealAll: true)
+                    }
                 }
             }
-            for root in group { append(root, parent: nil, guides: [], last: true) }
-            return AgentSection(id: id, rows: rows)
+            for root in group {
+                index(root)
+                append(root, parent: nil, guides: [], last: true)
+            }
+            return AgentSection(id: id, entries: entries, count: count)
         }
     }
 }
@@ -99,7 +174,11 @@ extension AppStore {
     }
 
     public func agentSections(filter: AgentFilter? = nil) -> [AgentSection] {
-        AgentSection.grouped(agentItems(filter: filter))
+        AgentSection.grouped(agentItems(filter: filter), expandedFolds: expandedAgentFolds)
+    }
+
+    public func toggleAgentFold(_ parentId: String) {
+        expandedAgentFolds.formSymmetricDifference([parentId])
     }
 
     public func agent(id: String) -> AgentItem? {

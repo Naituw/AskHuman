@@ -23,7 +23,7 @@ extension MockData {
         failed: Bool = false, interject: CanInterject, followed: Bool = false, now: Date
     ) -> AgentView {
         let parts = key.split(separator: ":", maxSplits: 1).map(String.init)
-        let label = ["claude": "Claude Code", "cursor": "Cursor", "codex": "Codex"][parts[0]] ?? parts[0]
+        let label = ["claude": "Claude Code", "cursor": "Cursor", "codex": "Codex", "antigravity": "Antigravity"][parts[0]] ?? parts[0]
         return AgentView(
             key: key, kind: parts[0], kindLabel: label, sessionId: parts[1], title: title, project: project, state: state,
             startedAt: ms(now.addingTimeInterval(-startedAgo)), lastActivityAt: ms(now.addingTimeInterval(-activeAgo)),
@@ -66,6 +66,49 @@ extension MockData {
                 activeAgo: 1_900, elapsed: 3_000, steps: 22, interject: CanInterject(ok: false, reason: "unsupported"), now: now
             )),
         ]
+    }
+
+    public static func agentTreeAgents(now: Date = Date()) -> [AgentItem] {
+        let home = macs(now: now)[0]
+        let interject = CanInterject(ok: true)
+        var lead = view(
+            "antigravity:lead-main", title: "Coordinate release tracks", project: humanInLoop, state: "idle",
+            startedAgo: 1_800, activeAgo: 30, elapsed: 420, interject: interject, now: now
+        )
+        lead.quiescence = "waitingChildren"
+        lead.lastTurnResult = AgentTurnResult(outcome: "completed", at: UInt64(lead.lastActivityAt))
+        let past = view(
+            "antigravity:past-sprint", title: "Review the previous sprint", project: humanInLoop, state: "idle",
+            startedAgo: 10_800, activeAgo: 7_200, elapsed: 960, interject: interject, now: now
+        )
+
+        func child(_ id: String, _ title: String, _ label: String, of parent: AgentView, ago: TimeInterval, working: Bool = false) -> AgentView {
+            var session = view(
+                "codex:" + id, title: title, project: humanInLoop, state: working ? "working" : "idle",
+                startedAgo: ago + 300, activeAgo: ago, elapsed: 240, steps: working ? 8 : 0,
+                tool: working ? "Edit: wire.rs" : nil, interject: interject, now: now
+            )
+            session.quiescence = working ? "working" : nil
+            session.parentSessionId = parent.sessionId
+            session.supervisorSessionId = parent.sessionId
+            session.spawnedByCollab = true
+            session.spawnLabel = label
+            return session
+        }
+
+        return [
+            lead,
+            child("track-api", "Update wire schema", "API", of: lead, ago: 5, working: true),
+            child("track-ios", "Review the iOS layout", "iOS", of: lead, ago: 90),
+            child("track-android", "Check Android navigation", "Android", of: lead, ago: 180),
+            child("track-desktop", "Verify desktop shortcuts", "Desktop", of: lead, ago: 270),
+            child("track-tests", "Run integration checks", "Tests", of: lead, ago: 360),
+            child("track-docs", "Draft release notes", "Docs", of: lead, ago: 450),
+            past,
+            child("past-fixes", "Summarize fixes", "Fixes", of: past, ago: 7_500),
+            child("past-metrics", "Compare build times", "Metrics", of: past, ago: 7_800),
+            child("past-notes", "Archive sprint notes", "Notes", of: past, ago: 8_100),
+        ].map { AgentItem(macId: home.id, macName: home.name, view: $0) }
     }
 
     // MARK: watch frames

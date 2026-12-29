@@ -125,6 +125,7 @@ private struct AgentsBar: ViewModifier {
 
 private struct AgentsList: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Set where the list is the left column of two: a row is picked, not pushed.
     var selection: Binding<String?>?
     @State private var brokerTrouble = false
@@ -167,13 +168,18 @@ private struct AgentsList: View {
                 .listSectionSeparator(isSidebar ? .hidden : .automatic)
             }
             ForEach(sections) { section in
-                let items = section.rows
+                let entries = section.entries
                 Section {
-                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                        let isPicked = selection?.wrappedValue == item.id
-                        let nextIsPicked = index + 1 < items.count && selection?.wrappedValue == items[index + 1].id
-                        let showsSeparator = isSidebar && index + 1 < items.count && !isPicked && !nextIsPicked
-                        row(item, picked: isPicked, showsSeparator: showsSeparator)
+                    ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                        let isPicked = picked(entry)
+                        let nextIsPicked = index + 1 < entries.count && picked(entries[index + 1])
+                        let showsSeparator = isSidebar && index + 1 < entries.count && !isPicked && !nextIsPicked
+                        switch entry {
+                        case .session(let treeRow):
+                            row(treeRow, picked: isPicked, showsSeparator: showsSeparator)
+                        case .disclosure(let foldRow):
+                            disclosure(foldRow, showsSeparator: showsSeparator)
+                        }
                     }
                 } header: {
                     AgentSectionTitle(id: section.id, count: section.count)
@@ -195,6 +201,25 @@ private struct AgentsList: View {
         .refreshable { await store.refresh() }
         .raised($brokerTrouble, after: 10, while: store.syncStatus == .reconnecting)
         .raised($loadingTooLong, after: 15, while: readiness == .loading)
+    }
+
+    private func picked(_ entry: AgentSectionEntry) -> Bool {
+        guard case .session(let row) = entry else { return false }
+        return selection?.wrappedValue == row.id
+    }
+
+    private func disclosure(_ row: AgentFoldRow, showsSeparator: Bool) -> some View {
+        let isSidebar = selection != nil
+        let content = AgentFoldDisclosureRow(row: row, compact: isSidebar) {
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) {
+                store.toggleAgentFold(row.parentId)
+            }
+        }
+        return content.pickedRow(
+            isSidebar ? false : nil, card: .sidebar,
+            insets: EdgeInsets(top: 7, leading: 24, bottom: 7, trailing: 24),
+            showsSeparator: showsSeparator, separatorLeadingOffset: content.indent + 18
+        )
     }
 
     @ViewBuilder

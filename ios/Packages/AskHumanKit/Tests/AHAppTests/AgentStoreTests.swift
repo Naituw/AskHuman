@@ -43,8 +43,46 @@ final class AgentStoreTests: XCTestCase {
         ))
     }
 
-    func testSectionsKeepTreesTogetherAndCountOnlyTheSectionState() {
-        let sections = AgentSection.grouped([
+    private func folds(in section: AgentSection) -> [AgentFoldRow] {
+        section.entries.compactMap {
+            guard case .disclosure(let row) = $0 else { return nil }
+            return row
+        }
+    }
+
+    func testSupervisorsSortAsWorkingAndHideTheirPreviousResult() {
+        var idle = session("idle", "idle")
+        idle.view.lastActivityAt = 100
+        let supervisors = ["waitingChildren", "parkedOnBackground"].map { reason in
+            var item = session(reason, "idle")
+            item.view.lastTurnResult = AgentTurnResult(outcome: "completed")
+            let before = item.view
+            item.view.quiescence = reason
+            XCTAssertFalse(PhoneEngine.changesTheFrame(from: before, to: item.view))
+            XCTAssertEqual(item.isWaitingChildren, reason == "waitingChildren")
+            XCTAssertEqual(item.isParkedOnBackground, reason == "parkedOnBackground")
+            XCTAssertTrue(item.isWorking)
+            XCTAssertFalse(item.showsLastResult)
+            XCTAssertEqual(item.effectiveBucket, "working")
+            return item
+        }
+        let items = [idle] + supervisors
+        XCTAssertEqual(items.sorted(by: PhoneEngine.agentOrder).last, idle)
+        let sections = AgentSection.grouped(items)
+        XCTAssertEqual(sections.map(\.id), ["working", "idle"])
+        XCTAssertEqual(sections.map(\.count), [2, 1])
+        XCTAssertEqual(Set(sections[0].items.map(\.id)), Set(supervisors.map(\.id)))
+
+        for state in ["waiting", "ended"] {
+            var item = supervisors[0]
+            item.view.state = state
+            XCTAssertFalse(item.isWaitingOnBackgroundWork)
+            XCTAssertEqual(item.effectiveBucket, state)
+        }
+    }
+
+    func testSectionsKeepTreesTogetherAndCountOnlyTheSectionState() throws {
+        let items = [
             session("root", "idle"),
             session("worker", "working", cwd: "/work/review", parent: "other", supervisor: "root"),
             session("question", "waiting", cwd: "/work/review", parent: "worker", silent: true),
@@ -52,10 +90,20 @@ final class AgentStoreTests: XCTestCase {
             session("detached", "working", parent: "root", spawned: true),
             session("other", "idle"),
             session("root", "ended", mac: "remote"),
-        ])
+        ]
+        let sections = AgentSection.grouped(items)
         XCTAssertEqual(sections.map(\.id), ["waiting", "working", "idle", "ended"])
         XCTAssertEqual(sections.map(\.count), [1, 1, 1, 1])
-        let tree = sections[0].rows
+        XCTAssertEqual(sections[0].items.map(\.view.sessionId), ["root", "worker", "question"])
+        let fold = try XCTUnwrap(folds(in: sections[0]).first)
+        XCTAssertEqual(fold.parentId, items[1].id)
+        XCTAssertEqual(fold.sectionId, "waiting")
+        XCTAssertEqual(fold.endedCount, 1)
+        XCTAssertEqual(fold.ancestorGuides, [false])
+        XCTAssertFalse(sections[0].rows[2].isLastSibling)
+        let expanded = AgentSection.grouped(items, expandedFolds: [fold.parentId])
+        XCTAssertEqual(expanded.map(\.count), sections.map(\.count))
+        let tree = expanded[0].rows
         XCTAssertEqual(tree.map(\.item.view.sessionId), ["root", "worker", "question", "ended"])
         XCTAssertEqual(tree.map(\.item.view.state), ["idle", "working", "waiting", "ended"])
         XCTAssertEqual(tree.map(\.depth), [0, 1, 2, 2])
@@ -70,16 +118,109 @@ final class AgentStoreTests: XCTestCase {
         for i in 1...17 {
             chain.append(session(String(i), "idle", supervisor: String(i - 1)))
         }
-        let rows = AgentSection.grouped(chain + [
+        let external = session("external", "idle", mac: "remote", supervisor: "0")
+        let items = chain + [
             session("a", "idle", supervisor: "b"), session("b", "idle", supervisor: "a"),
-            session("external", "idle", mac: "remote", supervisor: "0"),
+            external,
             session("leaf", "idle", mac: "remote", supervisor: "external"),
-        ]).flatMap(\.rows)
+        ]
+        let collapsed = AgentSection.grouped(items)
+        XCTAssertEqual(collapsed.flatMap(\.items).map(\.view.sessionId), ["0", "17", "a", "b", "external"])
+        XCTAssertEqual(folds(in: collapsed[0]).map(\.totalCount), [16, 1])
+        XCTAssertEqual(collapsed[0].count, items.count)
+        let expanded = AgentSection.grouped(items, expandedFolds: [chain[0].id, external.id])
+        XCTAssertEqual(expanded[0].entries.count, items.count + 2, "one disclosure reveals the whole inactive branch")
+        let rows = expanded.flatMap(\.rows)
         let depths = Dictionary(uniqueKeysWithValues: rows.map { ($0.item.view.sessionId, $0.depth) })
         XCTAssertEqual(depths.count, chain.count + 4)
         XCTAssertEqual(depths["16"], 16)
         for id in ["17", "a", "b", "external"] { XCTAssertEqual(depths[id], 0) }
         XCTAssertEqual(depths["leaf"], 1)
+    }
+
+    func testActiveLeafKeepsAncestorsVisibleWithIndependentFoldsAtEachLevel() {
+        let root = session("root", "idle")
+        let mid = session("mid", "idle", parent: "root", supervisor: "root")
+        let leaf = session("leaf", "working", parent: "mid", supervisor: "mid")
+        let idle = session("idle", "idle", cwd: "/work/review", parent: "mid", supervisor: "mid")
+        let nested = session("nested", "ended", parent: "other", supervisor: "idle")
+        let ended = session("ended", "ended", parent: "mid", spawned: true)
+        let sibling = session("sibling", "idle", supervisor: "root")
+        let items = [root, mid, leaf, idle, nested, ended, sibling]
+        let section = AgentSection.grouped(items)[0]
+        XCTAssertEqual(section.id, "working")
+        XCTAssertEqual(section.count, 1)
+        XCTAssertEqual(section.entries.map(\.id), [root.id, mid.id, leaf.id, "fold::\(mid.id)", "fold::\(root.id)"])
+        XCTAssertEqual(section.rows.map(\.isLastSibling), [true, false, false])
+        let collapsed = folds(in: section)
+        XCTAssertEqual(collapsed.map(\.parentId), [mid.id, root.id])
+        XCTAssertEqual(collapsed.map(\.depth), [2, 1])
+        XCTAssertEqual(collapsed.map(\.ancestorGuides), [[true], []])
+        XCTAssertEqual(collapsed.map(\.idleCount), [1, 1])
+        XCTAssertEqual(collapsed.map(\.endedCount), [2, 0])
+        XCTAssertTrue(collapsed.allSatisfy(\.isLastSibling))
+
+        let expanded = AgentSection.grouped(items, expandedFolds: [mid.id])[0]
+        XCTAssertEqual(expanded.entries.map(\.id), [root.id, mid.id, leaf.id, collapsed[0].id, idle.id, nested.id, ended.id, collapsed[1].id])
+        XCTAssertEqual(expanded.rows.map(\.depth), [0, 1, 2, 2, 3, 2])
+        XCTAssertEqual(expanded.rows.map(\.isLastSibling), [true, false, false, false, true, true])
+        XCTAssertEqual(expanded.rows[4].ancestorGuides, [true, true])
+        XCTAssertTrue(expanded.rows[4].isAdopted)
+        XCTAssertEqual(expanded.rows[4].childDirectory, "/work/app")
+        XCTAssertEqual(folds(in: expanded).map(\.isLastSibling), [false, true])
+    }
+
+    func testEndedTreeFoldsAllGenerationsUnderItsRoot() throws {
+        let root = session("root", "ended")
+        let child = session("child", "ended", parent: "root", spawned: true)
+        let leaf = session("leaf", "ended", parent: "child", spawned: true)
+        let items = [root, child, leaf]
+        let section = AgentSection.grouped(items)[0]
+        XCTAssertEqual(section.items, [root])
+        XCTAssertEqual(section.count, 3)
+        let fold = try XCTUnwrap(folds(in: section).first)
+        XCTAssertEqual(fold.sectionId, "ended")
+        XCTAssertEqual(fold.endedCount, 2)
+        let expanded = AgentSection.grouped(items, expandedFolds: [root.id])[0]
+        XCTAssertEqual(expanded.entries.map(\.id), [root.id, fold.id, child.id, leaf.id])
+        XCTAssertEqual(expanded.count, section.count)
+    }
+
+    func testFoldsToggleInPlaceWithStableCountsAndUniqueEntryIds() async throws {
+        await make(scenario: .agentTree)
+        let collapsed = store.agentSections()
+        XCTAssertEqual(collapsed.map(\.id), ["working", "idle"])
+        XCTAssertEqual(collapsed.map(\.count), [2, 4])
+        XCTAssertEqual(collapsed[0].items.map(\.agentKey), ["antigravity:lead-main", "codex:track-api"])
+        XCTAssertEqual(collapsed[1].items.map(\.agentKey), ["antigravity:past-sprint"])
+        let active = try XCTUnwrap(folds(in: collapsed[0]).first)
+        let past = try XCTUnwrap(folds(in: collapsed[1]).first)
+        XCTAssertEqual(active.idleCount, 5)
+        XCTAssertEqual(past.idleCount, 3)
+        XCTAssertFalse(active.isExpanded)
+        XCTAssertFalse(past.isExpanded)
+
+        store.toggleAgentFold(active.parentId)
+        let working = store.agentSections()
+        XCTAssertEqual(working[0].entries[2].id, active.id)
+        XCTAssertEqual(working[0].items.count, 7)
+        XCTAssertEqual(working[1], collapsed[1])
+        store.toggleAgentFold(past.parentId)
+        let expanded = store.agentSections(filter: .mac(MockData.homeMacId))
+        XCTAssertEqual(expanded.map(\.count), collapsed.map(\.count))
+        XCTAssertEqual(expanded[1].entries[1].id, past.id)
+        XCTAssertEqual(expanded[1].rows.map(\.depth), [0, 1, 1, 1])
+        XCTAssertEqual(expanded[1].rows.map(\.isLastSibling), [true, false, false, true])
+        let disclosures = expanded.flatMap { folds(in: $0) }
+        XCTAssertTrue(disclosures.allSatisfy(\.isExpanded))
+        XCTAssertFalse(disclosures.contains(where: \.isLastSibling))
+        let ids = expanded.flatMap(\.entries).map(\.id)
+        XCTAssertEqual(Set(ids).count, ids.count)
+
+        store.toggleAgentFold(active.parentId)
+        XCTAssertEqual(store.agentSections()[1], expanded[1])
+        store.toggleAgentFold(past.parentId)
+        XCTAssertEqual(store.agentSections(), collapsed)
     }
 
     func testFiltersNarrowTheAgents() async {

@@ -9,6 +9,8 @@ extension AgentItem {
         case "working": "Working"
         case "waiting": "Waiting for you"
         case "ended": "Session ended"
+        case _ where isWaitingChildren: "Waiting for sub-agents"
+        case _ where isParkedOnBackground: "Waiting for background tasks"
         default: "Idle"
         }
     }
@@ -18,7 +20,7 @@ extension AgentItem {
         case "working": .green
         case "waiting": .orange
         case "ended": .gray
-        default: .gray
+        default: isWaitingOnBackgroundWork ? .blue : .gray
         }
     }
 

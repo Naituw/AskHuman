@@ -224,6 +224,7 @@ public final class AppStore {
         }
     }
     public var agentFilter: AgentFilter = .all
+    public var expandedAgentFolds: Set<String> = []
     /// When the Agent of an Agent page last picked up the messages sent to it (by `AgentItem.id`).
     public private(set) var consumed: [String: Date] = [:]
     /// The session whose mark and title the editor is open on (docs/specs/session-marks.md §6), or `nil`.

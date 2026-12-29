@@ -11,6 +11,8 @@ public actor MockBackend: RemoteBackend {
         case demo
         /// Durable failed, incomplete, and interrupted results with native idle control.
         case agentResults
+        /// A supervising session and a historical tree with folded children.
+        case agentTree
         /// First launch: nothing paired.
         case empty
         /// Two paired online Macs with an empty inbox.
@@ -344,7 +346,7 @@ public actor MockBackend: RemoteBackend {
             .flatMap(Double.init).map(Date.init(timeIntervalSince1970:)) ?? now()
         var initial: EngineState
         switch scenario {
-        case .demo, .agentResults, .caughtUp, .quota, .single, .longs, .markdown, .strict, .optionWrap, .tall, .links, .gallery, .outdated, .bothSync,
+        case .demo, .agentResults, .agentTree, .caughtUp, .quota, .single, .longs, .markdown, .strict, .optionWrap, .tall, .links, .gallery, .outdated, .bothSync,
              .todoPick, .todoCollab, .away, .awayOn, .annotations, .htmlAnnotations, .inlineAssets, .notes, .notesPage, .notesPageMixedModes, .singleNotePage, .noteInterject, .noteOffInBackground, .noteWake, .noteOff, .notesOnly,
              .sessionPageMixed, .sessionPageNotesFirst, .sessionPageQuestionFirst, .sessionPageWebLimit, .sessionPageReading,
              .direct, .sessionHistory, .sessionNotes, .historyPictures, .previews, .find, .marks:
@@ -401,7 +403,8 @@ public actor MockBackend: RemoteBackend {
                 ), inbox: scenario == .marks ? MockData.naming(sessionsOf: inbox) : inbox,
                 push: .registered(expiresAt: date.addingTimeInterval(86_400 * 80)), historyRevision: 1,
                 traffic: traffic,
-                brokerHost: "broker.example.com", agents: MockData.agents(now: date),
+                brokerHost: "broker.example.com",
+                agents: scenario == .agentTree ? MockData.agentTreeAgents(now: date) : MockData.agents(now: date),
                 marks: scenario == .marks ? MockData.marks(now: date) : MarkBook()
             )
             entries = scenario == .marks ? MockData.naming(sessionsOf: MockData.history(now: date)) : MockData.history(now: date)

@@ -66,7 +66,7 @@ struct WatchCard: View {
             if let elapsed = elapsedSeconds {
                 Text("·").foregroundStyle(.secondary)
                 Label {
-                    ElapsedText(base: elapsed, since: watch?.receivedAt ?? .now, ticking: item.isWorking && live && watch?.closed == nil)
+                    ElapsedText(base: elapsed, since: watch?.receivedAt ?? .now, ticking: item.view.state == "working" && live && watch?.closed == nil)
                 } icon: {
                     Image(systemName: "timer")
                 }

@@ -5,7 +5,13 @@ import AHProtocol
 struct AgentRow: View {
     let row: AgentTreeRow
     private var item: AgentItem { row.item }
-    var indent: CGFloat { CGFloat(min(row.depth, 3)) * 14 }
+    private var guides: AgentTreeGuides {
+        AgentTreeGuides(
+            depth: row.depth, ancestorGuides: row.ancestorGuides, isLastSibling: row.isLastSibling,
+            isAdopted: row.isAdopted, elbowY: compact ? 20 : 22
+        )
+    }
+    var indent: CGFloat { guides.indent }
     let showMac: Bool
     var compact = false
     @Environment(AppStore.self) private var store
@@ -20,8 +26,8 @@ struct AgentRow: View {
         return switch item.view.state {
         case "working": .green
         case "waiting": .orange
-        case "idle": Color(.systemGray)
-        default: nil
+        case "ended": nil
+        default: item.isWaitingOnBackgroundWork ? .blue : Color(.systemGray)
         }
     }
 
@@ -140,32 +146,7 @@ struct AgentRow: View {
             }
         }
         .padding(.vertical, compact ? 2 : 4)
-        .padding(.leading, indent)
-        .overlay(alignment: .leading) {
-            if row.depth > 0 {
-                Canvas { context, size in
-                    let rail = GraphicsContext.Shading.color(.secondary.opacity(0.45))
-                    for (index, show) in row.ancestorGuides.prefix(2).enumerated() where show {
-                        let x = CGFloat(index) * 14 + 7
-                        var path = Path()
-                        path.move(to: CGPoint(x: x, y: 0))
-                        path.addLine(to: CGPoint(x: x, y: size.height))
-                        context.stroke(path, with: rail, lineWidth: 1)
-                    }
-                    let x = indent - 7
-                    let y: CGFloat = compact ? 20 : 22
-                    var edge = Path()
-                    edge.move(to: CGPoint(x: x, y: 0))
-                    edge.addLine(to: CGPoint(x: x, y: row.isLastSibling ? y : size.height))
-                    edge.move(to: CGPoint(x: x, y: y))
-                    edge.addLine(to: CGPoint(x: indent, y: y))
-                    context.stroke(edge, with: rail, style: StrokeStyle(lineWidth: 1, dash: row.isAdopted ? [3, 2] : []))
-                }
-                .frame(width: indent)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-            }
-        }
+        .modifier(guides)
         .accessibilityElement(children: .combine)
     }
 
@@ -174,5 +155,83 @@ struct AgentRow: View {
         var parts = [directory ?? (item.view.project.name.isEmpty ? item.view.kindLabel : item.view.project.name)]
         if showMac { parts.append(item.macName) }
         return parts.joined(separator: " · ")
+    }
+}
+
+struct AgentFoldDisclosureRow: View {
+    let row: AgentFoldRow
+    let compact: Bool
+    let action: () -> Void
+
+    private var guides: AgentTreeGuides {
+        AgentTreeGuides(depth: row.depth, ancestorGuides: row.ancestorGuides, isLastSibling: row.isLastSibling)
+    }
+    var indent: CGFloat { guides.indent }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: row.isExpanded ? "chevron.down" : "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 12)
+                Text(summary)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, 2)
+            .modifier(guides)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("agent-fold-\(row.parentId)")
+    }
+
+    private var summary: LocalizedStringKey {
+        if row.sectionId == "ended" || (row.sectionId == "idle" && row.endedCount == 0) {
+            return "\(row.totalCount) sub-sessions"
+        }
+        if row.endedCount == 0 { return "\(row.idleCount) idle sub-sessions" }
+        if row.idleCount == 0 { return "\(row.endedCount) ended sub-sessions" }
+        return "\(row.totalCount) sub-sessions (\(row.idleCount) idle, \(row.endedCount) ended)"
+    }
+}
+
+private struct AgentTreeGuides: ViewModifier {
+    let depth: Int
+    let ancestorGuides: [Bool]
+    let isLastSibling: Bool
+    var isAdopted = false
+    var elbowY: CGFloat?
+    var indent: CGFloat { CGFloat(min(depth, 3)) * 14 }
+
+    func body(content: Content) -> some View {
+        content.padding(.leading, indent).overlay(alignment: .leading) {
+            if depth > 0 {
+                Canvas { context, size in
+                    let rail = GraphicsContext.Shading.color(.secondary.opacity(0.45))
+                    for (index, show) in ancestorGuides.prefix(2).enumerated() where show {
+                        let x = CGFloat(index) * 14 + 7
+                        var path = Path()
+                        path.move(to: CGPoint(x: x, y: 0))
+                        path.addLine(to: CGPoint(x: x, y: size.height))
+                        context.stroke(path, with: rail, lineWidth: 1)
+                    }
+                    let x = indent - 7
+                    let y = elbowY ?? size.height / 2
+                    var edge = Path()
+                    edge.move(to: CGPoint(x: x, y: 0))
+                    edge.addLine(to: CGPoint(x: x, y: isLastSibling ? y : size.height))
+                    edge.move(to: CGPoint(x: x, y: y))
+                    edge.addLine(to: CGPoint(x: indent, y: y))
+                    context.stroke(edge, with: rail, style: StrokeStyle(lineWidth: 1, dash: isAdopted ? [3, 2] : []))
+                }
+                .frame(width: indent)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
     }
 }

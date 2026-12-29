@@ -365,6 +365,34 @@
         }
       }
     },
+    "%lld ended sub-sessions" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld ended sub-session"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld ended sub-sessions"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 个已结束子会话"
+          }
+        }
+      }
+    },
     "%lld files" : {
       "localizations" : {
         "en" : {
@@ -427,6 +455,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "找到 %lld 处"
+          }
+        }
+      }
+    },
+    "%lld idle sub-sessions" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld idle sub-session"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld idle sub-sessions"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 个已空闲子会话"
           }
         }
       }
@@ -839,6 +895,44 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已选待办 %lld 项"
+          }
+        }
+      }
+    },
+    "%lld sub-sessions" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld sub-session"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld sub-sessions"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 个子会话"
+          }
+        }
+      }
+    },
+    "%lld sub-sessions (%lld idle, %lld ended)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 个子会话（%lld 空闲，%lld 已结束）"
           }
         }
       }
@@ -9961,12 +10055,32 @@
         }
       }
     },
+    "Waiting for background tasks" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等待后台任务"
+          }
+        }
+      }
+    },
     "Waiting for parent" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "等待主 Agent 回复"
+          }
+        }
+      }
+    },
+    "Waiting for sub-agents" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等待子任务"
           }
         }
       }
