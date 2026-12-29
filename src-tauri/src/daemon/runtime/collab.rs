@@ -10266,5 +10266,173 @@ mod supervision_tests {
                 .approved_end
                 .is_none());
         }
+
+        #[tokio::test]
+        async fn antigravity_in_flight_askhuman_survives_task_stale_and_arms_auto_close() {
+            isolated!(antigravity_in_flight_askhuman_survives_task_stale_and_arms_auto_close);
+            let dir = tempfile::tempdir().unwrap();
+            let state = fixture(dir.path());
+            let home = dirs::home_dir().unwrap();
+            let agy_id = "33333333-3333-4333-8333-333333333333";
+            let orphan_id = "44444444-4444-4444-8444-444444444444";
+            let transcript = home
+                .join(".gemini/antigravity-cli/brain")
+                .join(agy_id)
+                .join(".system_generated/logs/transcript_full.jsonl");
+            std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+            std::fs::write(
+                &transcript,
+                format!(
+                    "{}\n{}\n",
+                    json!({"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE"}),
+                    json!({"step_index":4,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE"}),
+                ),
+            )
+            .unwrap();
+            let transcript_str = transcript.display().to_string();
+
+            // 1. Spawn Antigravity child and open turn 1 with prompt hash H1.
+            add_child(&state, AgentKind::Antigravity, agy_id, SID);
+            let turn_start = serde_json::from_value(json!({
+                "type": "agentEvent",
+                "agent": "antigravity",
+                "event": "turn-start",
+                "session_id": agy_id,
+                "prompt_sha256": "hash-overnight",
+                "transcript_path": transcript_str,
+            }))
+            .unwrap();
+            ipc_event(&state, turn_start).await;
+            let gen_after_start = state
+                .agents
+                .active_record(AgentKind::Antigravity, agy_id)
+                .unwrap()
+                .turn_gen;
+
+            // 2. Child submits a supervised `AskHuman --whats-next` and parks on `Stop(fullyIdle=false)`.
+            let mut whats_next = task(agy_id, true);
+            whats_next.agent_kind = Some("antigravity".into());
+            let (entry, _rx, supervised) = submit(&state, whats_next);
+            assert!(supervised);
+            let pause = serde_json::from_value(json!({
+                "type": "agentEvent",
+                "agent": "antigravity",
+                "event": "activity",
+                "session_id": agy_id,
+                "transcript_path": transcript_str,
+                "observation": {
+                    "deferredEnd": observed(TurnOutcome::Completed).result
+                },
+            }))
+            .unwrap();
+            ipc_event(&state, pause).await;
+            state.antigravity_trees.park_for_test(agy_id);
+            state.antigravity_trees.park_for_test(orphan_id);
+            assert!(state.antigravity_trees.is_paused(agy_id));
+            assert!(state.antigravity_trees.is_paused(orphan_id));
+
+            // 3. Simulate > TASK_STALE (2h) waiting overnight while daemon keepalive ticks run.
+            //    Also verify an ended independent session whose request stays registered does NOT
+            //    keep refreshing its paused tree state.
+            let ended_id = "55555555-5555-4555-8555-555555555555";
+            state
+                .agents
+                .upsert_working(AgentKind::Antigravity, ended_id, None, None);
+            let mut ended_task = task(ended_id, false);
+            ended_task.agent_kind = Some("antigravity".into());
+            let (ended_entry, _ended_rx, ended_sup) = submit(&state, ended_task);
+            assert!(!ended_sup);
+            state.antigravity_trees.park_for_test(ended_id);
+            let ended_evt = serde_json::from_value(json!({
+                "type": "agentEvent",
+                "agent": "antigravity",
+                "event": "session-end",
+                "session_id": ended_id,
+            }))
+            .unwrap();
+            ipc_event(&state, ended_evt).await;
+            assert!(!state
+                .agents
+                .has_active_session(AgentKind::Antigravity, ended_id));
+
+            let stale = crate::daemon::server_impl::antigravity_tree::TASK_STALE_FOR_TEST;
+            state
+                .antigravity_trees
+                .age_for_test(stale - Duration::from_secs(10));
+            crate::daemon::server_impl::refresh_in_flight_keepalive(&state);
+            state
+                .antigravity_trees
+                .age_for_test(Duration::from_secs(20));
+            crate::daemon::server_impl::antigravity_tree::sweep(&state);
+
+            // In-flight AskHuman keeps active paused + parked tasks alive; orphan and ended expire.
+            assert!(
+                state.antigravity_trees.is_paused(agy_id),
+                "in-flight AskHuman must keep Antigravity paused state alive past TASK_STALE"
+            );
+            assert!(state.antigravity_trees.parked_on_tasks(agy_id));
+            assert!(
+                !state.antigravity_trees.is_paused(orphan_id),
+                "orphaned paused state without an in-flight request must expire after TASK_STALE"
+            );
+            assert!(!state.antigravity_trees.parked_on_tasks(orphan_id));
+            assert!(
+                !state.antigravity_trees.is_paused(ended_id),
+                "ended session paused state must expire even if an independent request remains"
+            );
+            state.registry.remove(&ended_entry.request_id);
+
+            // 4. Supervisor approves end via reply, and request bookkeeping removes the entry.
+            let replied = answer(&state, &entry.request_id, json!({"approveEnd": true}));
+            assert_eq!(replied["ok"], true, "{replied}");
+            assert!(entry.coordinator.is_finalizing());
+            state.registry.remove(&entry.request_id);
+            assert!(!state
+                .registry
+                .in_flight_agent_session_ids()
+                .contains(&agy_id.to_string()));
+
+            // 5. Child wakes on `<SYSTEM_MESSAGE>`: PreInvocation(0) must keep turn_gen and approved_end.
+            let wakeup = serde_json::from_value(json!({
+                "type": "agentEvent",
+                "agent": "antigravity",
+                "event": "turn-start",
+                "session_id": agy_id,
+                "prompt_sha256": "hash-overnight",
+                "transcript_path": transcript_str,
+            }))
+            .unwrap();
+            ipc_event(&state, wakeup).await;
+            let mid = state
+                .agents
+                .active_record(AgentKind::Antigravity, agy_id)
+                .unwrap();
+            assert_eq!(mid.turn_gen, gen_after_start);
+            assert!(mid.approved_end.is_some());
+
+            // 6. Final `Stop(fullyIdle=true)` arms `due_at`.
+            let end = serde_json::from_value(json!({
+                "type": "agentEvent",
+                "agent": "antigravity",
+                "event": "turn-end",
+                "session_id": agy_id,
+                "transcript_path": transcript_str,
+                "observation": {
+                    "result": {"outcome": "completed", "at": 0}
+                },
+            }))
+            .unwrap();
+            ipc_event(&state, end).await;
+            let settled = state
+                .agents
+                .active_record(AgentKind::Antigravity, agy_id)
+                .unwrap();
+            assert_eq!(settled.state, AgentState::Idle);
+            let armed = settled
+                .approved_end
+                .expect("approved_end must survive >TASK_STALE wait and arm due_at");
+            assert_eq!(armed.turn_gen, gen_after_start);
+            assert_eq!(armed.due_at, Some(armed.completed_at.unwrap() + 600));
+        }
     }
 }

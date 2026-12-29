@@ -152,6 +152,28 @@ fn idle_exit_due(state: &Arc<ServerState>, timeout: Duration) -> bool {
             >= timeout
 }
 
+/// Refreshes active session liveness for callers waiting on in-flight AskHuman requests and
+/// parked Antigravity background tasks.
+pub(super) fn refresh_in_flight_keepalive(state: &ServerState) -> Vec<String> {
+    let waiting = state.registry.in_flight_agent_session_ids();
+    state
+        .agents
+        .refresh_by_pids(&state.registry.in_flight_agent_pids());
+    state.agents.refresh_by_session_ids(&waiting);
+    let active_agy_waiting: Vec<String> = waiting
+        .iter()
+        .filter(|sid| state.agents.has_active_session(AgentKind::Antigravity, sid))
+        .cloned()
+        .collect();
+    state
+        .antigravity_trees
+        .refresh_by_session_ids(&active_agy_waiting);
+    state
+        .agents
+        .refresh_by_session_ids(&state.antigravity_trees.parked_session_ids());
+    waiting
+}
+
 /// 「工作中」兜底超时秒数。默认 `WORKING_BACKSTOP_SECS`（30min），
 /// 可用 `ASKHUMAN_WORKING_BACKSTOP_SECS` 覆盖（便于实测自愈，无需真等 30 分钟）。
 fn working_backstop_secs() -> u64 {
@@ -1717,20 +1739,11 @@ async fn serve(
                 // 在途 AskHuman 豁免：先给「正等待人类回答」的 agent 刷新活动，使其不被兜底降级。
                 // pid 版覆盖有 pid 的 agent；session_id 版覆盖无 pid 的（Codex 共享 app-server /
                 // Claude 被 scrub），两者并列（spec D25/D26 + Q1 甲）。
-                state
-                    .agents
-                    .refresh_by_pids(&state.registry.in_flight_agent_pids());
-                state
-                    .agents
-                    .refresh_by_session_ids(&state.registry.in_flight_agent_session_ids());
-                state
-                    .agents
-                    .refresh_by_session_ids(&state.antigravity_trees.parked_session_ids());
+                let waiting = refresh_in_flight_keepalive(&state);
                 // Todo claims (docs/specs/todo-collaboration.md I4): a conversation that waits for a
                 // person's answer is alive however long that takes, so its leases keep running; one
                 // that ended without a word (killed, crashed) never lets go of its claims itself.
                 {
-                    let waiting = state.registry.in_flight_agent_session_ids();
                     let ended = state.agents.ended_session_ids();
                     let _ = tokio::task::spawn_blocking(move || {
                         crate::todos::renew_claims_of_sessions(&waiting);

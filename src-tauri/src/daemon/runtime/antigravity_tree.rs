@@ -51,6 +51,8 @@ const UNREAD_GRACE: Duration = Duration::from_secs(2 * 60);
 /// completion/cancellation messages and a final `Stop(fullyIdle == true)` clear tasks immediately;
 /// this only bounds an orphaned task whose host crashed before reporting its end.
 const TASK_STALE: Duration = Duration::from_secs(2 * 60 * 60);
+#[cfg(test)]
+pub(super) const TASK_STALE_FOR_TEST: Duration = TASK_STALE;
 /// Narrow grace window for out-of-order hook delivery when a sub-agent's final `Stop` reaches the
 /// daemon just before the root's `Stop(fullyIdle == false)` for the same turn.
 const CHILD_FINAL_RACE_GRACE: Duration = Duration::from_secs(5);
@@ -864,6 +866,23 @@ impl Trees {
             .insert(format!("{id}/task-1"), Instant::now());
     }
 
+    /// Backdates paused, task, and node timestamps to simulate elapsed wall time in tests.
+    #[cfg(test)]
+    pub(super) fn age_for_test(&self, delta: Duration) {
+        let mut inner = self.lock();
+        for at in inner.paused.values_mut() {
+            *at -= delta;
+        }
+        for tasks in inner.tasks.values_mut() {
+            for seen in tasks.values_mut() {
+                *seen -= delta;
+            }
+        }
+        for node in inner.nodes.values_mut() {
+            node.seen -= delta;
+        }
+    }
+
     /// Whether the conversation's last `Stop` left only background commands or timers running: its
     /// turn has not ended, but the model is not working either. It reads nothing that is queued
     /// for its next hook until one of those is done, while what is typed into its terminal is
@@ -880,6 +899,35 @@ impl Trees {
             .paused
             .get(id)
             .is_some_and(|at| at.elapsed() < TASK_STALE)
+    }
+
+    /// Keeps existing paused state, tracked background tasks, and tree liveness fresh for sessions
+    /// waiting on an in-flight `AskHuman` request so waits longer than `TASK_STALE` do not expire
+    /// `paused` before the wake-up `PreInvocation(0)` arrives. Never inserts new entries.
+    pub(super) fn refresh_by_session_ids(&self, session_ids: &[String]) -> bool {
+        if session_ids.is_empty() {
+            return false;
+        }
+        let now = Instant::now();
+        let mut inner = self.lock();
+        let mut hit = false;
+        for id in session_ids {
+            if let Some(at) = inner.paused.get_mut(id) {
+                *at = now;
+                hit = true;
+            }
+            if let Some(tasks) = inner.tasks.get_mut(id) {
+                for seen in tasks.values_mut() {
+                    *seen = now;
+                    hit = true;
+                }
+            }
+            if let Some(node) = inner.nodes.get_mut(id) {
+                node.seen = now;
+                hit = true;
+            }
+        }
+        hit
     }
 
     pub(super) fn parking_blocker(&self, id: &str) -> Option<&'static str> {
@@ -2196,6 +2244,41 @@ mod tests {
             false,
             Some(end(TurnOutcome::Completed))
         )));
+    }
+
+    #[test]
+    fn refresh_by_session_ids_keeps_in_flight_paused_alive_while_orphans_expire() {
+        let trees = Trees::default();
+        let orphan = "orphan-session";
+        trees.link(ROOT, CHILD);
+        trees.record(CHILD, Seen::Running);
+        trees.park_for_test(ROOT);
+        trees.park_for_test(orphan);
+
+        // Unpaused / unknown sessions are never inserted by refresh.
+        assert!(!trees.refresh_by_session_ids(&["never-paused".into()]));
+        assert!(!trees.is_paused("never-paused"));
+
+        // Age past TASK_STALE - 10s, refresh only ROOT, then advance another 20s and sweep.
+        trees.age_for_test(TASK_STALE - Duration::from_secs(10));
+        assert!(trees.refresh_by_session_ids(&[ROOT.into()]));
+        trees.age_for_test(Duration::from_secs(20));
+        trees.sweep();
+
+        assert!(trees.is_paused(ROOT));
+        assert!(trees.parked_on_tasks(ROOT));
+        assert!(!trees.is_paused(orphan));
+        assert!(!trees.parked_on_tasks(orphan));
+        // Refreshing ROOT must not keep a silent sub-agent child alive past STALE.
+        assert!(!trees.has_running_descendants(ROOT));
+
+        // Even past FORGET_AFTER, keeping ROOT refreshed retains its paused state and tasks.
+        trees.age_for_test(FORGET_AFTER - Duration::from_secs(10));
+        assert!(trees.refresh_by_session_ids(&[ROOT.into()]));
+        trees.age_for_test(Duration::from_secs(20));
+        trees.sweep();
+        assert!(trees.is_paused(ROOT));
+        assert!(trees.parked_on_tasks(ROOT));
     }
 }
 
