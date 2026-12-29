@@ -203,11 +203,19 @@ private struct AgentsList: View {
         .raised($loadingTooLong, after: 15, while: readiness == .loading)
     }
 
+    private static let treeSidebarInsets = EdgeInsets(
+        top: 0,
+        leading: SidebarRowMetrics.sidebar.leading,
+        bottom: 0,
+        trailing: SidebarRowMetrics.sidebar.trailing
+    )
+
     private func picked(_ entry: AgentSectionEntry) -> Bool {
         guard case .session(let row) = entry else { return false }
         return selection?.wrappedValue == row.id
     }
 
+    @ViewBuilder
     private func disclosure(_ row: AgentFoldRow, showsSeparator: Bool) -> some View {
         let isSidebar = selection != nil
         let content = AgentFoldDisclosureRow(row: row, compact: isSidebar) {
@@ -215,11 +223,17 @@ private struct AgentsList: View {
                 store.toggleAgentFold(row.parentId)
             }
         }
-        return content.pickedRow(
-            isSidebar ? false : nil, card: .sidebar,
-            insets: EdgeInsets(top: 7, leading: 24, bottom: 7, trailing: 24),
-            showsSeparator: showsSeparator, separatorLeadingOffset: content.indent + 18
-        )
+        if isSidebar {
+            content.pickedRow(
+                false, card: .sidebar,
+                insets: Self.treeSidebarInsets,
+                showsSeparator: showsSeparator, separatorLeadingOffset: content.indent + 18
+            )
+        } else {
+            content
+                .zeroVerticalListRowInsets()
+                .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + content.indent + 18 }
+        }
     }
 
     @ViewBuilder
@@ -230,6 +244,7 @@ private struct AgentsList: View {
             content.pickable(
                 picked: picked,
                 card: .sidebar,
+                insets: Self.treeSidebarInsets,
                 showsSeparator: showsSeparator,
                 separatorLeadingOffset: SidebarRowMetrics.agentSeparatorLeadingOffset + content.indent
             ) {
@@ -239,6 +254,8 @@ private struct AgentsList: View {
             .sessionMarkMenu(SessionMarkTarget(agent: item))
         } else {
             NavigationLink(value: item.id) { content }
+                .zeroVerticalListRowInsets()
+                .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + content.indent + 46 }
                 .accessibilityIdentifier("agent-row-\(item.agentKey)")
                 .sessionMarkMenu(SessionMarkTarget(agent: item))
         }
@@ -248,6 +265,19 @@ private struct AgentsList: View {
         switch store.agentFilter {
         case .all: ""
         case .mac(let id): store.macs.first { $0.id == id }?.name ?? ""
+        }
+    }
+}
+
+private extension View {
+    /// Removes only the vertical `List` row insets so tree guide rails span the full cell height
+    /// while keeping the system's horizontal insets in compact `.insetGrouped` lists.
+    @ViewBuilder
+    func zeroVerticalListRowInsets() -> some View {
+        if #available(iOS 26, *) {
+            listRowInsets(.vertical, 0)
+        } else {
+            listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
         }
     }
 }

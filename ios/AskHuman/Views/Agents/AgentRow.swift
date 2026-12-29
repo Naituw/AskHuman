@@ -5,10 +5,20 @@ import AHProtocol
 struct AgentRow: View {
     let row: AgentTreeRow
     private var item: AgentItem { row.item }
+    private var topPadding: CGFloat {
+        compact ? SidebarRowMetrics.sidebar.top + 2 : Self.groupedVerticalInset + 4
+    }
+    private var bottomPadding: CGFloat {
+        compact ? SidebarRowMetrics.sidebar.bottom + 2 : Self.groupedVerticalInset + 4
+    }
+    private static var groupedVerticalInset: CGFloat {
+        if #available(iOS 26, *) { return 15 }
+        return 11
+    }
     private var guides: AgentTreeGuides {
         AgentTreeGuides(
             depth: row.depth, ancestorGuides: row.ancestorGuides, isLastSibling: row.isLastSibling,
-            isAdopted: row.isAdopted, elbowY: compact ? 20 : 22
+            isAdopted: row.isAdopted, elbowY: topPadding + 18
         )
     }
     var indent: CGFloat { guides.indent }
@@ -145,7 +155,9 @@ struct AgentRow: View {
                 }
             }
         }
-        .padding(.vertical, compact ? 2 : 4)
+        .padding(.top, topPadding)
+        .padding(.bottom, bottomPadding)
+        .frame(maxHeight: .infinity, alignment: .top)
         .modifier(guides)
         .accessibilityElement(children: .combine)
     }
@@ -162,6 +174,7 @@ struct AgentFoldDisclosureRow: View {
     let row: AgentFoldRow
     let compact: Bool
     let action: () -> Void
+    @Environment(\.defaultMinListRowHeight) private var minRowHeight
 
     private var guides: AgentTreeGuides {
         AgentTreeGuides(depth: row.depth, ancestorGuides: row.ancestorGuides, isLastSibling: row.isLastSibling)
@@ -181,7 +194,8 @@ struct AgentFoldDisclosureRow: View {
                     .lineLimit(1)
                 Spacer(minLength: 0)
             }
-            .padding(.vertical, 2)
+            .padding(.vertical, compact ? 9 : 11)
+            .frame(minHeight: minRowHeight, maxHeight: .infinity)
             .modifier(guides)
             .contentShape(Rectangle())
         }
@@ -222,10 +236,16 @@ private struct AgentTreeGuides: ViewModifier {
                     let x = indent - 7
                     let y = elbowY ?? size.height / 2
                     var edge = Path()
-                    edge.move(to: CGPoint(x: x, y: 0))
-                    edge.addLine(to: CGPoint(x: x, y: isLastSibling ? y : size.height))
-                    edge.move(to: CGPoint(x: x, y: y))
-                    edge.addLine(to: CGPoint(x: indent, y: y))
+                    if isLastSibling {
+                        edge.move(to: CGPoint(x: x, y: 0))
+                        edge.addLine(to: CGPoint(x: x, y: y))
+                        edge.addLine(to: CGPoint(x: indent, y: y))
+                    } else {
+                        edge.move(to: CGPoint(x: x, y: 0))
+                        edge.addLine(to: CGPoint(x: x, y: size.height))
+                        edge.move(to: CGPoint(x: isAdopted ? x : x + 0.5, y: y))
+                        edge.addLine(to: CGPoint(x: indent, y: y))
+                    }
                     context.stroke(edge, with: rail, style: StrokeStyle(lineWidth: 1, dash: isAdopted ? [3, 2] : []))
                 }
                 .frame(width: indent)
