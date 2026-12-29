@@ -216,7 +216,7 @@ fn cli_reference_with_agent(
         "the Shell/Bash tool"
     };
     let wait_rule = if antigravity {
-        "- Start each request once and wait for the actual human result. If execution yields, keep retrieving the original request; do not relaunch or treat a task handle as an answer. When available, use run_command's TaskId with manage_task Action=status to retrieve complete stdout. If command execution is unavailable, report that the integration cannot run.".to_string()
+        "- Start each request once and wait for the actual human result. If execution yields or moves to a background task, wait for the host's completion notification rather than polling; do not relaunch or treat a task handle as an answer. When available, use run_command's TaskId with manage_task Action=status (or inspect the task log) only if the completion output is truncated or missing. If command execution is unavailable, report that the integration cannot run.".to_string()
     } else if agent == Some(AgentKind::Dsh) {
         // The bash tool of DeepSeek Harness names its per-call timeout `timeoutMs` and stops a
         // call that omits it after the default; a call below the day-long value is refused.
@@ -1164,6 +1164,10 @@ mod antigravity_prompt_tests {
         assert!(!prompt.contains("Shell/Bash"));
         assert!(!prompt.contains("86400000"));
         assert!(prompt.contains("actual human result"));
+        assert!(prompt.contains("completion notification"));
+        assert!(prompt.contains("rather than polling"));
+        assert!(prompt.contains("truncated"));
+        assert!(!prompt.contains("keep retrieving"));
         assert!(prompt.contains("TaskId"));
         assert!(prompt.contains("Action=status"));
         assert!(!prompt.contains("agy 1.2.9"));

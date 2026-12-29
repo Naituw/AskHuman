@@ -300,10 +300,11 @@ pub(crate) fn detach_ledger_for_root(profile_id: &str) -> Result<()> {
     }
 }
 
-/// The host view of an extra Antigravity root (`<gemini_root>/config/config.json`).
+/// The host view of an extra Antigravity root (`<gemini_root>/config/config.json` and
+/// `<gemini_root>/antigravity-cli/settings.json`).
 pub(crate) fn host_view_for_root(gemini_root: &Path) -> HostView {
     let root = super::agent_rules::physical_root(gemini_root.to_path_buf());
-    host_view_at(&root.join("config").join("config.json"))
+    host_view_in_root(&root)
 }
 
 /// Turn the lifecycle hooks on or off. Without a plugin there is nothing to carry them, so this
@@ -364,34 +365,42 @@ pub fn planned_files(request: Request) -> Vec<PathBuf> {
 
 /// What Antigravity's own configuration says about AskHuman.
 ///
-/// `config.json` holds the user's private settings. AskHuman only reads it, never writes it, and
-/// nothing depends on the answer: it feeds status hints.
+/// `config.json` (shared plugin switch and Antigravity App grants) and
+/// `antigravity-cli/settings.json` (`agy` CLI permissions) hold the user's own settings. AskHuman
+/// only reads them, never writes them, and nothing depends on the answer: it feeds status hints.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HostView {
     /// The user switched the plugin off inside Antigravity (`plugins.askhuman.enabled == false`),
     /// so its hooks and MCP server do not run.
     pub plugin_disabled: bool,
-    /// The user's "always allow" list covers AskHuman's MCP tool. The format is private, so a
-    /// grant AskHuman does not recognise only means the hint is shown.
+    /// AskHuman's MCP `ask` tool is allowed without an explicit blocker on the active Antigravity
+    /// surface(s): when `agy` CLI settings exist, CLI must allow it; otherwise App must allow it;
+    /// any explicit `deny`/`ask`/`strict` blocker on either surface forces `false`.
     pub mcp_allowed: bool,
+    /// Antigravity App's `config.json` covers AskHuman's MCP `ask` tool.
+    pub app_mcp_allowed: bool,
+    /// Antigravity App's `config.json` explicitly blocks or forces prompting via `deny` / `ask`.
+    pub app_mcp_blocked: bool,
+    /// `agy` CLI's `antigravity-cli/settings.json` covers AskHuman's MCP `ask` tool.
+    pub cli_mcp_allowed: bool,
+    /// `agy` CLI's `antigravity-cli/settings.json` explicitly blocks or forces prompting via
+    /// `permissions.deny`, `permissions.ask`, or `toolPermission: "strict"`.
+    pub cli_mcp_blocked: bool,
+    /// `antigravity-cli/settings.json` exists and parsed as a JSON object.
+    pub cli_settings_present: bool,
 }
 
 const HOST_CONFIG_MAX_BYTES: u64 = 4 << 20;
 
-/// The host view of the current user. A missing, unreadable or unparseable file reads as the
+/// The host view of the current user. Missing, unreadable or unparseable files read as the
 /// default: not disabled, no grant seen.
 pub fn host_view() -> HostView {
-    host_view_at(
-        &crate::paths::antigravity_config_dir_in(&crate::paths::integration_home())
-            .join("config.json"),
-    )
+    host_view_in_root(&crate::paths::integration_home().join(".gemini"))
 }
 
-fn host_view_at(path: &Path) -> HostView {
+fn read_host_json(path: &Path) -> Option<Value> {
     use std::io::Read;
-    let Ok(file) = std::fs::File::open(path) else {
-        return HostView::default();
-    };
+    let file = std::fs::File::open(path).ok()?;
     let mut bytes = Vec::new();
     if file
         .take(HOST_CONFIG_MAX_BYTES + 1)
@@ -399,22 +408,77 @@ fn host_view_at(path: &Path) -> HostView {
         .is_err()
         || bytes.len() as u64 > HOST_CONFIG_MAX_BYTES
     {
-        return HostView::default();
+        return None;
     }
-    let Ok(config) = serde_json::from_slice::<Value>(&bytes) else {
-        return HostView::default();
-    };
+    serde_json::from_slice::<Value>(&bytes).ok()
+}
+
+fn grant_matches_ask(grant: &str) -> bool {
     let server = format!("{PLUGIN_NAME}_mcp");
-    let allowed = |grant: &str| {
-        grant == "mcp(*)"
-            || grant == format!("mcp({server}/*)")
-            || grant == format!("mcp({server}/ask)")
-    };
+    grant == "mcp(*)"
+        || grant == format!("mcp({server}/*)")
+        || grant == format!("mcp({server}/ask)")
+}
+
+fn list_matches_ask(value: &Value) -> bool {
+    value.as_array().is_some_and(|grants| {
+        grants
+            .iter()
+            .filter_map(Value::as_str)
+            .any(grant_matches_ask)
+    })
+}
+
+/// Evaluates Antigravity's permission lists under Deny > Ask > Allow precedence, returning
+/// `(allowed, blocked)` where `blocked` means an explicit `deny` or `ask` rule overrides `allow`.
+fn grants_status(grants: &Value, default_allow: bool) -> (bool, bool) {
+    let blocked = list_matches_ask(&grants["deny"]) || list_matches_ask(&grants["ask"]);
+    let allowed = !blocked && (default_allow || list_matches_ask(&grants["allow"]));
+    (allowed, blocked)
+}
+
+fn host_view_in_root(gemini_root: &Path) -> HostView {
+    let app_config = read_host_json(&gemini_root.join("config").join("config.json"));
+    let cli_settings = read_host_json(&gemini_root.join("antigravity-cli").join("settings.json"));
+
+    let plugin_disabled = app_config
+        .as_ref()
+        .is_some_and(|config| config["plugins"][PLUGIN_NAME]["enabled"] == Value::Bool(false));
+    let (app_mcp_allowed, app_mcp_blocked) = app_config
+        .as_ref()
+        .map(|config| grants_status(&config["userSettings"]["globalPermissionGrants"], false))
+        .unwrap_or((false, false));
+    let cli_settings_present = cli_settings.as_ref().is_some_and(Value::is_object);
+    let (cli_mcp_allowed, cli_mcp_blocked) = cli_settings
+        .as_ref()
+        .filter(|settings| settings.is_object())
+        .map(|settings| {
+            let tool_permission = settings["toolPermission"].as_str();
+            if tool_permission == Some("strict") {
+                return (false, true);
+            }
+            grants_status(
+                &settings["permissions"],
+                tool_permission == Some("always-proceed"),
+            )
+        })
+        .unwrap_or((false, false));
+    let mcp_allowed = !app_mcp_blocked
+        && !cli_mcp_blocked
+        && if cli_settings_present {
+            cli_mcp_allowed
+        } else {
+            app_mcp_allowed
+        };
+
     HostView {
-        plugin_disabled: config["plugins"][PLUGIN_NAME]["enabled"] == Value::Bool(false),
-        mcp_allowed: config["userSettings"]["globalPermissionGrants"]["allow"]
-            .as_array()
-            .is_some_and(|grants| grants.iter().filter_map(Value::as_str).any(allowed)),
+        plugin_disabled,
+        mcp_allowed,
+        app_mcp_allowed,
+        app_mcp_blocked,
+        cli_mcp_allowed,
+        cli_mcp_blocked,
+        cli_settings_present,
     }
 }
 
@@ -475,6 +539,15 @@ fn render(manifest: Manifest, executable: &str, rules: &[u8]) -> Result<Files> {
                         "command": executable,
                         "args": ["mcp"],
                         "timeoutSeconds": super::mcp_config::ANTIGRAVITY_TOOL_TIMEOUT_SEC,
+                        "tools": {
+                            "ask": {
+                                "eager": true,
+                                "background": "off",
+                            },
+                            "show_last": {
+                                "eager": true,
+                            },
+                        },
                     }
                 }
             })),
@@ -1403,6 +1476,18 @@ mod tests {
         assert_eq!(server["command"], EXE);
         assert_eq!(server["args"], json!(["mcp"]));
         assert_eq!(server["timeoutSeconds"], 86_400);
+        assert_eq!(
+            server["tools"],
+            json!({
+                "ask": {
+                    "eager": true,
+                    "background": "off",
+                },
+                "show_last": {
+                    "eager": true,
+                },
+            })
+        );
 
         let hooks = fixture.json(HOOKS);
         let events = &hooks[PLUGIN_NAME];
@@ -1903,9 +1988,10 @@ mod tests {
 
     fn host(config: &str) -> HostView {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.json");
+        let path = dir.path().join("config").join("config.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, config).unwrap();
-        host_view_at(&path)
+        host_view_for_root(dir.path())
     }
 
     #[test]
@@ -1913,7 +1999,7 @@ mod tests {
         let neither = HostView::default();
         // Nothing to read: no file, unreadable content, the wrong shape, an unrelated plugin.
         assert_eq!(
-            host_view_at(Path::new("/nonexistent/askhuman/config.json")),
+            host_view_for_root(Path::new("/nonexistent/askhuman-gemini-root")),
             neither
         );
         for config in [
@@ -1939,7 +2025,7 @@ mod tests {
             host(r#"{"plugins":{"askhuman":{"enabled":false}}}"#),
             HostView {
                 plugin_disabled: true,
-                mcp_allowed: false
+                ..HostView::default()
             }
         );
         // Any grant that covers the plugin's MCP tool counts, wherever it sits in the list.
@@ -1951,7 +2037,12 @@ mod tests {
                 host(&config),
                 HostView {
                     plugin_disabled: false,
-                    mcp_allowed: true
+                    mcp_allowed: true,
+                    app_mcp_allowed: true,
+                    app_mcp_blocked: false,
+                    cli_mcp_allowed: false,
+                    cli_mcp_blocked: false,
+                    cli_settings_present: false,
                 },
                 "{grant}"
             );
@@ -1964,5 +2055,93 @@ mod tests {
         let config =
             format!(r#"{{"plugins":{{"askhuman":{{"enabled":false}}}},"pad":"{padding}"}}"#);
         assert_eq!(host(&config), HostView::default());
+    }
+
+    #[test]
+    fn host_view_for_root_reads_agy_cli_settings_and_enforces_precedence() {
+        let check = |app_json: Option<&str>, cli_json: Option<&str>| -> HostView {
+            let dir = tempfile::tempdir().unwrap();
+            if let Some(app) = app_json {
+                let path = dir.path().join("config").join("config.json");
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, app).unwrap();
+            }
+            if let Some(cli) = cli_json {
+                let path = dir.path().join("antigravity-cli").join("settings.json");
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, cli).unwrap();
+            }
+            host_view_for_root(dir.path())
+        };
+
+        for grant in ["mcp(*)", "mcp(askhuman_mcp/*)", "mcp(askhuman_mcp/ask)"] {
+            let cli = format!(r#"{{"permissions":{{"allow":["command(ls)","{grant}"]}}}}"#);
+            assert!(check(None, Some(&cli)).mcp_allowed, "{grant}");
+        }
+        assert!(check(None, Some(r#"{"toolPermission":"always-proceed"}"#)).mcp_allowed);
+        // Strict mode prompts even with an explicit allow rule and records a CLI blocker.
+        let strict = check(
+            None,
+            Some(r#"{"toolPermission":"strict","permissions":{"allow":["mcp(askhuman_mcp/*)"]}}"#),
+        );
+        assert!(!strict.mcp_allowed);
+        assert!(!strict.cli_mcp_allowed);
+        assert!(strict.cli_mcp_blocked);
+        // Deny and Ask override both Allow and always-proceed (Deny > Ask > Allow).
+        for blocker in [
+            r#"{"permissions":{"allow":["mcp(*)"],"deny":["mcp(askhuman_mcp/ask)"]}}"#,
+            r#"{"permissions":{"allow":["mcp(askhuman_mcp/*)"],"ask":["mcp(askhuman_mcp/*)"]}}"#,
+            r#"{"toolPermission":"always-proceed","permissions":{"deny":["mcp(*)"]}}"#,
+            r#"{"toolPermission":"always-proceed","permissions":{"ask":["mcp(askhuman_mcp/ask)"]}}"#,
+        ] {
+            let view = check(None, Some(blocker));
+            assert!(!view.mcp_allowed, "{blocker}");
+            assert!(view.cli_mcp_blocked, "{blocker}");
+        }
+        // App Deny and Ask override App Allow and stay surfaced even when CLI allows MCP.
+        let app_blocked = check(
+            Some(
+                r#"{"userSettings":{"globalPermissionGrants":{"allow":["mcp(askhuman_mcp/*)"],"deny":["mcp(askhuman_mcp/ask)"]}}}"#,
+            ),
+            Some(r#"{"permissions":{"allow":["mcp(askhuman_mcp/*)"]}}"#),
+        );
+        assert!(!app_blocked.mcp_allowed);
+        assert!(!app_blocked.app_mcp_allowed);
+        assert!(app_blocked.app_mcp_blocked);
+        assert!(app_blocked.cli_mcp_allowed);
+
+        // Unrelated or malformed CLI settings fail closed to no grant.
+        assert!(!check(None, Some("not json")).mcp_allowed);
+        assert!(
+            !check(
+                None,
+                Some(r#"{"permissions":{"allow":["mcp(askhuman_mcp/other)"]}}"#)
+            )
+            .mcp_allowed
+        );
+        // Plugin disabled comes from shared config.json even when CLI grants MCP.
+        let view = check(
+            Some(r#"{"plugins":{"askhuman":{"enabled":false}}}"#),
+            Some(r#"{"permissions":{"allow":["mcp(askhuman_mcp/*)"]}}"#),
+        );
+        assert!(view.plugin_disabled);
+        assert!(view.mcp_allowed);
+        assert!(!view.app_mcp_allowed);
+        assert!(view.cli_mcp_allowed);
+        assert!(view.cli_settings_present);
+
+        // App granted while agy CLI settings exist without a CLI grant keeps mcp_allowed false
+        // so Settings, agents, and doctor all consistently remind the user to authorize agy CLI.
+        let dual = check(
+            Some(
+                r#"{"userSettings":{"globalPermissionGrants":{"allow":["mcp(askhuman_mcp/*)"]}}}"#,
+            ),
+            Some(r#"{"toolPermission":"request-review"}"#),
+        );
+        assert!(!dual.mcp_allowed);
+        assert!(dual.app_mcp_allowed);
+        assert!(!dual.cli_mcp_allowed);
+        assert!(!dual.cli_mcp_blocked);
+        assert!(dual.cli_settings_present);
     }
 }

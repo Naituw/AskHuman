@@ -330,18 +330,11 @@ fn render_text(
             out.push_str(&line);
             out.push('\n');
             // The plugin can be switched off inside Antigravity; its hooks and MCP then never run.
-            if target == AgentTarget::Antigravity
-                && mode != agent_mode::Mode::None
-                && antigravity_plugin::host_view().plugin_disabled
-            {
-                out.push_str(&format!(
-                    "  ! antigravity {}\n",
-                    cfgio::t(
-                        lang,
-                        "plugin: switched off in Antigravity — hooks and MCP do not run",
-                        "插件：在 Antigravity 中已停用 —— hooks 与 MCP 不会运行",
-                    )
-                ));
+            if target == AgentTarget::Antigravity && mode != agent_mode::Mode::None {
+                let host = antigravity_plugin::host_view();
+                if let Some(note) = render_antigravity_host_text(mode, host, lang) {
+                    out.push_str(&note);
+                }
             }
         }
         let extra_profiles = agent_profiles::statuses_for_agent(target, mode);
@@ -381,6 +374,24 @@ fn render_text(
                         "插件在该 Antigravity 目录内已停用",
                     )
                 ));
+            } else if target == AgentTarget::Antigravity
+                && mode == agent_mode::Mode::Mcp
+                && p.mcp_grant == Some(false)
+            {
+                let profile_host =
+                    antigravity_plugin::host_view_for_root(std::path::Path::new(&p.root));
+                let settings_path = format!(
+                    "{}/antigravity-cli/settings.json",
+                    p.root.trim_end_matches(['/', '\\'])
+                );
+                if let Some(note) = super::agents_cmd::antigravity_mcp_grant_note_for_path(
+                    mode,
+                    profile_host,
+                    &settings_path,
+                    lang,
+                ) {
+                    out.push_str(&format!("  · {name} profile {}: {note}\n", p.label));
+                }
             }
         }
         let discovered = agent_profiles::discover_for_agent(kind);
@@ -721,13 +732,7 @@ fn render_json(
                 "mcp": { "installed": mcp_config::is_installed(target), "needsUpdate": mcp_config::needs_update(target) },
                 // Antigravity only: what the host's own settings say about the plugin.
                 "host": (target == AgentTarget::Antigravity && mode != agent_mode::Mode::None)
-                    .then(|| {
-                        let host = antigravity_plugin::host_view();
-                        serde_json::json!({
-                            "pluginDisabled": host.plugin_disabled,
-                            "mcpAllowed": host.mcp_allowed,
-                        })
-                    }),
+                    .then(|| render_antigravity_host_json(antigravity_plugin::host_view())),
                 "permission": permission,
                 "lifecycle": {
                     "enabled": lc.enabled,
@@ -774,6 +779,40 @@ fn render_json(
     }))
     .map_err(|e| e.to_string())?;
     Ok((output, had_errors))
+}
+
+fn render_antigravity_host_text(
+    mode: agent_mode::Mode,
+    host: antigravity_plugin::HostView,
+    lang: Lang,
+) -> Option<String> {
+    if mode == agent_mode::Mode::None {
+        return None;
+    }
+    if host.plugin_disabled {
+        return Some(format!(
+            "  ! antigravity {}\n",
+            cfgio::t(
+                lang,
+                "plugin: switched off in Antigravity — hooks and MCP do not run",
+                "插件：在 Antigravity 中已停用 —— hooks 与 MCP 不会运行",
+            )
+        ));
+    }
+    super::agents_cmd::antigravity_mcp_grant_note(mode, host, lang)
+        .map(|note| format!("  · antigravity {note}\n"))
+}
+
+fn render_antigravity_host_json(host: antigravity_plugin::HostView) -> serde_json::Value {
+    serde_json::json!({
+        "pluginDisabled": host.plugin_disabled,
+        "mcpAllowed": host.mcp_allowed,
+        "appMcpAllowed": host.app_mcp_allowed,
+        "appMcpBlocked": host.app_mcp_blocked,
+        "cliMcpAllowed": host.cli_mcp_allowed,
+        "cliMcpBlocked": host.cli_mcp_blocked,
+        "cliSettingsPresent": host.cli_settings_present,
+    })
 }
 
 #[cfg(test)]
@@ -835,6 +874,77 @@ mod tests {
         assert!(row.get("mode").is_none());
         assert!(row.get("rules").is_none());
         assert!(row.get("mcp").is_none());
+    }
+
+    #[test]
+    fn antigravity_host_rendering_surfaces_agy_cli_grant_status_in_text_and_json() {
+        use antigravity_plugin::HostView;
+        let disabled = render_antigravity_host_text(
+            agent_mode::Mode::Mcp,
+            HostView {
+                plugin_disabled: true,
+                ..HostView::default()
+            },
+            Lang::En,
+        )
+        .unwrap();
+        assert!(disabled.starts_with("  ! antigravity "));
+
+        let missing =
+            render_antigravity_host_text(agent_mode::Mode::Mcp, HostView::default(), Lang::En)
+                .unwrap();
+        assert!(missing.starts_with("  · antigravity "));
+        assert!(missing.contains("~/.gemini/antigravity-cli/settings.json"));
+
+        let cli_only_missing = render_antigravity_host_text(
+            agent_mode::Mode::Mcp,
+            HostView {
+                mcp_allowed: false,
+                app_mcp_allowed: true,
+                cli_mcp_allowed: false,
+                cli_settings_present: true,
+                ..HostView::default()
+            },
+            Lang::En,
+        )
+        .unwrap();
+        assert!(cli_only_missing.starts_with("  · antigravity agy CLI"));
+
+        assert_eq!(
+            render_antigravity_host_text(
+                agent_mode::Mode::Mcp,
+                HostView {
+                    mcp_allowed: true,
+                    cli_mcp_allowed: true,
+                    cli_settings_present: true,
+                    ..HostView::default()
+                },
+                Lang::En,
+            ),
+            None
+        );
+
+        let host_json = render_antigravity_host_json(HostView {
+            plugin_disabled: false,
+            mcp_allowed: true,
+            app_mcp_allowed: false,
+            app_mcp_blocked: false,
+            cli_mcp_allowed: true,
+            cli_mcp_blocked: false,
+            cli_settings_present: true,
+        });
+        assert_eq!(
+            host_json,
+            serde_json::json!({
+                "pluginDisabled": false,
+                "mcpAllowed": true,
+                "appMcpAllowed": false,
+                "appMcpBlocked": false,
+                "cliMcpAllowed": true,
+                "cliMcpBlocked": false,
+                "cliSettingsPresent": true,
+            })
+        );
     }
 }
 

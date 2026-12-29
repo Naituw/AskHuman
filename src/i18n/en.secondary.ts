@@ -388,11 +388,13 @@ export default {
       manualLifecycleHint:
         "Manual integration has no lifecycle tracking (Agent status, interject, task launch).",
       antigravityScope:
-        "AskHuman installs as one Antigravity plugin (rules, MCP and lifecycle hooks) that the app and agy share, and that can be switched off as a whole inside Antigravity. The app's default sandbox keeps the CLI variant from reaching AskHuman, so MCP is recommended.",
+        "AskHuman installs as one Antigravity plugin (rules, MCP and lifecycle hooks) that the app and agy share, and that can be switched off as a whole inside Antigravity. The app's default sandbox keeps the CLI variant from reaching AskHuman, and agy's run_command backgrounds blocking calls after 10s, so MCP is recommended.",
       antigravityPluginDisabled:
         "The plugin is switched off in Antigravity, so its hooks and MCP server do not run. Switch it on in Antigravity.",
       antigravityGrantHint:
-        "The Antigravity app asks once for permission on the first call. Choose \"Always allow\" (or add mcp(askhuman_mcp/*) in its permission settings).",
+        "The first MCP call asks for permission: in the Antigravity app choose \"Always allow\" (or add askhuman_mcp/* under Settings → Permissions → MCP tools); in agy CLI run /permissions or add \"mcp(askhuman_mcp/*)\" to permissions.allow in ~/.gemini/antigravity-cli/settings.json (explicit deny/ask rules or toolPermission: \"strict\" still take precedence).",
+      antigravityProfileGrantHint:
+        "The first MCP call asks for permission: in the Antigravity app choose \"Always allow\" (or add askhuman_mcp/* under Settings → Permissions → MCP tools); in agy CLI run /permissions or add \"mcp(askhuman_mcp/*)\" to permissions.allow in {settingsPath} (explicit deny/ask rules or toolPermission: \"strict\" still take precedence).",
       retryStatus: "Retry reading status",
       /** The fold under an Agent card's header: the remaining rows (rules, hooks, permissions, lifecycle…) live here. */
       details: "Details",

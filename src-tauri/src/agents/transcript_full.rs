@@ -2283,6 +2283,31 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_eager_askhuman_mcp_tool_renders_like_lazy_call_mcp_tool() {
+        use std::io::Write;
+        let step = serde_json::json!({
+            "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+            "created_at": "2026-12-29T06:00:00Z",
+            "tool_calls": [
+                {"name": "mcp_askhuman_mcp_ask", "args": {"message": "Proceed?", "toolSummary": "Ask human"}},
+                {"name": "mcp_askhuman_mcp_show_last", "args": {"count": 1}}
+            ],
+        });
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        writeln!(file, "{step}").unwrap();
+        let doc = load_path(AgentKind::Antigravity, file.path()).unwrap();
+        let tools: Vec<_> = doc
+            .events
+            .iter()
+            .filter_map(|ev| match ev {
+                TranscriptEvent::ToolCall { args_summary, .. } => Some(args_summary.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tools, ["askhuman_mcp/ask", "askhuman_mcp/show_last"]);
+    }
+
+    #[test]
     fn an_antigravity_thought_longer_than_the_limit_keeps_its_latest_words() {
         let long = format!(
             "{} and the last thing it decided",

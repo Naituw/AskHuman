@@ -532,6 +532,78 @@ fn mode_cmd(args: &[String], lang: Lang) -> Result<(), String> {
     }
 }
 
+/// Permission guidance for Antigravity MCP mode based on the host's own read-only config files.
+pub(super) fn antigravity_mcp_grant_note(
+    mode: agent_mode::Mode,
+    host: antigravity_plugin::HostView,
+    lang: Lang,
+) -> Option<String> {
+    antigravity_mcp_grant_note_for_path(mode, host, "~/.gemini/antigravity-cli/settings.json", lang)
+}
+
+pub(super) fn antigravity_mcp_grant_note_for_path(
+    mode: agent_mode::Mode,
+    host: antigravity_plugin::HostView,
+    cli_settings_path: &str,
+    lang: Lang,
+) -> Option<String> {
+    if mode != agent_mode::Mode::Mcp || host.plugin_disabled {
+        return None;
+    }
+    if host.app_mcp_blocked && host.cli_mcp_blocked {
+        return Some(cfgio::t(
+            lang,
+            &format!(
+                "askhuman_mcp is blocked or forced to prompt in both Antigravity App permission settings and {cli_settings_path} (deny/ask rules or toolPermission: \"strict\" override allow rules); relax those rules to avoid prompts."
+            ),
+            &format!(
+                "Antigravity App 权限设置与 {cli_settings_path} 中存在阻止或强制询问 askhuman_mcp 的规则（deny/ask 或 toolPermission: \"strict\" 优先级高于 allow），请先放宽或移除对应规则。"
+            ),
+        ));
+    }
+    if host.cli_mcp_blocked {
+        return Some(cfgio::t(
+            lang,
+            &format!(
+                "agy CLI ({cli_settings_path}) blocks or forces prompting for askhuman_mcp (permissions.deny/ask or toolPermission: \"strict\" overrides allow rules); relax that setting or run /permissions."
+            ),
+            &format!(
+                "agy CLI（{cli_settings_path}）中存在阻止或强制询问 askhuman_mcp 的设置（permissions.deny/ask 或 toolPermission: \"strict\" 优先级高于 allow）；请先调整该配置或运行 /permissions。"
+            ),
+        ));
+    }
+    if host.app_mcp_blocked {
+        return Some(cfgio::t(
+            lang,
+            "Antigravity App permission settings block or force prompting for askhuman_mcp (deny/ask rules override allow rules); remove or relax that rule under Settings → Permissions → MCP tools.",
+            "Antigravity App 权限设置中存在阻止或强制询问 askhuman_mcp 的规则（deny/ask 优先级高于 allow）；请在 Settings → Permissions → MCP tools 中移除或放宽该规则。",
+        ));
+    }
+    if host.app_mcp_allowed && host.cli_settings_present && !host.cli_mcp_allowed {
+        return Some(cfgio::t(
+            lang,
+            &format!(
+                "agy CLI ({cli_settings_path}) does not allow askhuman_mcp yet: run /permissions or add \"mcp(askhuman_mcp/*)\" to permissions.allow."
+            ),
+            &format!(
+                "agy CLI（{cli_settings_path}）尚未放行 askhuman_mcp：请运行 /permissions，或在 permissions.allow 中添加 \"mcp(askhuman_mcp/*)\"。"
+            ),
+        ));
+    }
+    if !host.mcp_allowed {
+        return Some(cfgio::t(
+            lang,
+            &format!(
+                "first MCP call asks for permission: in the Antigravity app choose \"Always allow\" (or add askhuman_mcp/* under Settings → Permissions → MCP tools); in agy CLI run /permissions or add \"mcp(askhuman_mcp/*)\" to permissions.allow in {cli_settings_path}."
+            ),
+            &format!(
+                "首次 MCP 调用会请求授权：在 Antigravity App 中选择「始终允许」（或在 Settings → Permissions → MCP tools 中添加 askhuman_mcp/*）；在 agy CLI 中运行 /permissions，或在 {cli_settings_path} 的 permissions.allow 中添加 \"mcp(askhuman_mcp/*)\"。"
+            ),
+        ));
+    }
+    None
+}
+
 /// What Antigravity's own settings say about the plugin, for the lines a person reads after a
 /// mode query or change. Silent for every other agent.
 fn print_antigravity_notes(target: AgentTarget, mode: agent_mode::Mode, lang: Lang) {
@@ -545,12 +617,8 @@ fn print_antigravity_notes(target: AgentTarget, mode: agent_mode::Mode, lang: La
             "  ! The plugin is switched off in Antigravity, so its hooks and MCP server do not run. Switch it on there.",
             "  ! 插件在 Antigravity 中已停用，它的 hooks 与 MCP server 不会运行。请在 Antigravity 里重新启用。",
         ));
-    } else if mode == agent_mode::Mode::Mcp && !host.mcp_allowed {
-        print_line(&cfgio::t(
-            lang,
-            "  Note: the first call in the Antigravity app asks once for permission. Choose \"Always allow\" (or add mcp(askhuman_mcp/*) in its permission settings).",
-            "  提示：Antigravity App 里第一次调用会询问一次权限，请选「始终允许」（或在其权限设置里添加 mcp(askhuman_mcp/*)）。",
-        ));
+    } else if let Some(note) = antigravity_mcp_grant_note(mode, host, lang) {
+        print_line(&format!("  {}{note}", cfgio::t(lang, "Note: ", "提示：")));
     }
 }
 
@@ -1152,6 +1220,25 @@ fn print_profiles_summary(
                     "      ! Plugin is switched off in this Antigravity profile.",
                     "      ! 此 Antigravity 目录内插件已被停用。",
                 ));
+            } else if target == AgentTarget::Antigravity
+                && mode == agent_mode::Mode::Mcp
+                && p.enabled
+                && p.mcp_grant == Some(false)
+            {
+                let profile_host =
+                    antigravity_plugin::host_view_for_root(std::path::Path::new(&p.root));
+                let settings_path = format!(
+                    "{}/antigravity-cli/settings.json",
+                    p.root.trim_end_matches(['/', '\\'])
+                );
+                if let Some(note) =
+                    antigravity_mcp_grant_note_for_path(mode, profile_host, &settings_path, lang)
+                {
+                    print_line(&format!(
+                        "      {}{note}",
+                        cfgio::t(lang, "Note: ", "提示：")
+                    ));
+                }
             }
         }
     }
@@ -1748,6 +1835,123 @@ mod antigravity_aggregate_tests {
                 "antigravity".to_string(),
                 "Antigravity state unavailable".to_string()
             )]
+        );
+    }
+
+    #[test]
+    fn antigravity_mcp_grant_note_covers_app_and_agy_cli_states() {
+        use antigravity_plugin::HostView;
+        // No grant anywhere: guide both App (unwrapped UI syntax) and agy CLI (wrapped JSON).
+        let both = antigravity_mcp_grant_note(agent_mode::Mode::Mcp, HostView::default(), Lang::En)
+            .expect("missing grant should emit guidance");
+        assert!(both.contains("Always allow"));
+        assert!(both.contains("add askhuman_mcp/* under Settings"));
+        assert!(both.contains("~/.gemini/antigravity-cli/settings.json"));
+        assert!(both.contains("\"mcp(askhuman_mcp/*)\""));
+        assert!(both.contains("/permissions"));
+
+        // App granted, agy settings absent: no noise.
+        assert_eq!(
+            antigravity_mcp_grant_note(
+                agent_mode::Mode::Mcp,
+                HostView {
+                    mcp_allowed: true,
+                    app_mcp_allowed: true,
+                    ..HostView::default()
+                },
+                Lang::En
+            ),
+            None
+        );
+
+        // App granted, agy settings present without CLI grant: targeted agy hint.
+        let cli_only = antigravity_mcp_grant_note(
+            agent_mode::Mode::Mcp,
+            HostView {
+                mcp_allowed: false,
+                app_mcp_allowed: true,
+                cli_mcp_allowed: false,
+                cli_settings_present: true,
+                ..HostView::default()
+            },
+            Lang::Zh,
+        )
+        .expect("missing agy CLI grant should emit targeted hint");
+        assert!(cli_only.contains("~/.gemini/antigravity-cli/settings.json"));
+        assert!(cli_only.contains("/permissions"));
+
+        // Explicit CLI blocker (deny/ask/strict) explains why adding allow is not enough.
+        let cli_blocked = antigravity_mcp_grant_note(
+            agent_mode::Mode::Mcp,
+            HostView {
+                mcp_allowed: false,
+                cli_mcp_blocked: true,
+                cli_settings_present: true,
+                ..HostView::default()
+            },
+            Lang::En,
+        )
+        .expect("CLI blocker should emit blocker note");
+        assert!(cli_blocked.contains("strict"));
+        assert!(cli_blocked.contains("overrides allow"));
+
+        // Explicit App blocker stays reported even when CLI allows MCP.
+        let app_blocked = antigravity_mcp_grant_note(
+            agent_mode::Mode::Mcp,
+            HostView {
+                mcp_allowed: false,
+                app_mcp_blocked: true,
+                cli_mcp_allowed: true,
+                cli_settings_present: true,
+                ..HostView::default()
+            },
+            Lang::En,
+        )
+        .expect("App blocker should emit blocker note");
+        assert!(app_blocked.contains("Antigravity App"));
+        assert!(app_blocked.contains("override allow"));
+
+        // Custom profile path points to that profile's own settings.json.
+        let profile_note = antigravity_mcp_grant_note_for_path(
+            agent_mode::Mode::Mcp,
+            HostView::default(),
+            "/tmp/custom-ag/antigravity-cli/settings.json",
+            Lang::En,
+        )
+        .unwrap();
+        assert!(profile_note.contains("/tmp/custom-ag/antigravity-cli/settings.json"));
+        assert!(!profile_note.contains("~/.gemini/antigravity-cli/settings.json"));
+
+        // CLI granted without blockers: silent.
+        assert_eq!(
+            antigravity_mcp_grant_note(
+                agent_mode::Mode::Mcp,
+                HostView {
+                    mcp_allowed: true,
+                    cli_mcp_allowed: true,
+                    cli_settings_present: true,
+                    ..HostView::default()
+                },
+                Lang::En
+            ),
+            None
+        );
+
+        // Non-MCP mode or disabled plugin: silent.
+        assert_eq!(
+            antigravity_mcp_grant_note(agent_mode::Mode::Cli, HostView::default(), Lang::En),
+            None
+        );
+        assert_eq!(
+            antigravity_mcp_grant_note(
+                agent_mode::Mode::Mcp,
+                HostView {
+                    plugin_disabled: true,
+                    ..HostView::default()
+                },
+                Lang::En
+            ),
+            None
         );
     }
 }

@@ -97,7 +97,9 @@ function stateLabel(state: ExtraProfileStatus["state"]): string {
         t("settings.integration.antigravityPluginDisabled")
       }}</span>
       <span v-else-if="profile.enabled && profile.mcpGrant === false" class="sx-line">{{
-        t("settings.integration.antigravityGrantHint")
+        t("settings.integration.antigravityProfileGrantHint", {
+          settingsPath: `${(profile.displayRoot || profile.root).replace(/[\\/]+$/, "")}/antigravity-cli/settings.json`,
+        })
       }}</span>
     </template>
     <button

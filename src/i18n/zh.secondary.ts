@@ -387,11 +387,13 @@ export default {
       manualLifecycleHint:
         "手动集成不含生命周期追踪（Agent 状态、插话、任务启动）。",
       antigravityScope:
-        "AskHuman 以 Antigravity 插件的形式安装（规则、MCP 与生命周期 Hook），由 App 与 agy 共用，可在 Antigravity 中整体停用。App 默认沙箱内的 CLI 方式无法访问 AskHuman，推荐使用 MCP。",
+        "AskHuman 以 Antigravity 插件的形式安装（规则、MCP 与生命周期 Hook），由 App 与 agy 共用，可在 Antigravity 中整体停用。App 默认沙箱内的 CLI 方式无法访问 AskHuman，且 agy 的 run_command 会在 10 秒后将阻塞调用转入后台，推荐使用 MCP。",
       antigravityPluginDisabled:
         "该插件在 Antigravity 中已停用，其 Hook 与 MCP 不会运行。请在 Antigravity 中重新启用。",
       antigravityGrantHint:
-        "Antigravity App 首次调用时会请求授权，请选择「始终允许」（或在其权限设置中添加 mcp(askhuman_mcp/*)）。",
+        "首次 MCP 调用会请求授权：在 Antigravity App 中选择「始终允许」（或在 Settings → Permissions → MCP tools 中添加 askhuman_mcp/*）；在 agy CLI 中运行 /permissions，或在 ~/.gemini/antigravity-cli/settings.json 的 permissions.allow 中添加 \"mcp(askhuman_mcp/*)\"（显式 deny/ask 规则或 toolPermission: \"strict\" 优先级更高）。",
+      antigravityProfileGrantHint:
+        "首次 MCP 调用会请求授权：在 Antigravity App 中选择「始终允许」（或在 Settings → Permissions → MCP tools 中添加 askhuman_mcp/*）；在 agy CLI 中运行 /permissions，或在 {settingsPath} 的 permissions.allow 中添加 \"mcp(askhuman_mcp/*)\"（显式 deny/ask 规则或 toolPermission: \"strict\" 优先级更高）。",
       retryStatus: "重新读取状态",
       /** Agent 卡标题行下的折叠入口：其余各行（规则、Hook、权限、生命周期等）收在这里。 */
       details: "详情",

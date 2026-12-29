@@ -8,7 +8,7 @@ Open **Settings → Agents → Antigravity** and select one of three mutually ex
 | Mode | Result |
 | --- | --- |
 | **MCP** (recommended) | Installs the plugin: the rules, the MCP server (`askhuman_mcp`) and the hooks. Works in the app and in `agy`. |
-| **CLI** | Installs the plugin: the rules (telling the agent to call the AskHuman command line) and the hooks, without MCP. The app's default sandbox may block command-line calls, so it is not the recommended mode. |
+| **CLI** | Installs the plugin: the rules (telling the agent to call the AskHuman command line) and the hooks, without MCP. The app's default sandbox may block command-line calls, and `agy`'s `run_command` moves blocking calls to background tasks after 10s, so it is not the recommended mode. |
 | **None** | Removes the plugin AskHuman manages and cleans up the shared rule and the `mcpServers.askhuman` entry that earlier versions left behind. |
 
 You can use the same modes from the CLI:
@@ -36,10 +36,14 @@ Antigravity hot-loads a plugin placed there with no registration, and `agy plugi
 - **Switching the plugin off inside Antigravity**: Antigravity records that in its own configuration. AskHuman only reads it and shows "the plugin is switched off in Antigravity" in Settings, `AskHuman agents` and `AskHuman doctor`; it never changes Antigravity's configuration.
 - **Only AskHuman's own files**: plugin files are rewritten only when their content changes, and a file you edited counts as a conflict and stays as it is. Rewriting files does not restart a running MCP server or interrupt a pending question, but a changed `mcp_config.json` only reaches a server that starts afterwards, so restart Antigravity for that.
 
-## First-use permission (MCP mode, app)
+## First-use permission (MCP mode, app and `agy`)
 
-In the Antigravity app, MCP tools default to "ask": the first AskHuman call shows a native prompt, so choose "Always allow", or add `mcp(askhuman_mcp/*)` in the app's permission settings by hand.
-While AskHuman has not seen that grant, Settings and `AskHuman agents` remind you of this step. AskHuman only reads the grant and never writes it.
+MCP tools default to "ask" in Antigravity:
+
+- **Antigravity app**: the first AskHuman call shows a native prompt—choose "Always allow", or add `askhuman_mcp/*` under **Settings → Permissions → MCP tools** (stored by the app as `mcp(askhuman_mcp/*)` in `~/.gemini/config/config.json`).
+- **`agy` CLI**: run `/permissions` interactively, or add `"mcp(askhuman_mcp/*)"` to `permissions.allow` in `~/.gemini/antigravity-cli/settings.json` (precedence is `Deny > Ask > Allow`, and `toolPermission: "strict"` still prompts).
+
+AskHuman reads both stores read-only (never writes them) and reminds you in Settings, `AskHuman agents`, and `AskHuman doctor` until a grant is seen.
 
 ## CLI mode and the rules
 
@@ -51,7 +55,7 @@ AskHuman "Please confirm the next step"
 
 AskHuman automatically identifies the Antigravity family from host-injected environment markers (`ANTIGRAVITY_CONVERSATION_ID` / `ANTIGRAVITY_AGENT`), with `agy` process-tree fallback for metadata commands such as `todo`, `away`, and `--show-last`, so no extra prefix flag is needed (the CLI still accepts `--caller-agent antigravity` for backward compatibility with older generated rules). If another agent runs inside a terminal that inherited Antigravity variables, the other agent's markers still take precedence.
 
-CLI mode does not install a timeout Hook. Waiting depends on the command tool exposed by the selected Antigravity client. An asynchronous yield or background-task transition is not a human answer. The generated prompt includes conditional guidance for `run_command` and `manage_task` only when a host provides those tools; it does not assume that IDE or extension tools have the same names, task IDs, parameters, or timeout controls.
+CLI mode does not install a timeout Hook. Waiting depends on the command tool exposed by the selected Antigravity client: in `agy`, `run_command` caps synchronous waiting at 10 seconds and transitions longer blocking `AskHuman` calls to background tasks, delivering the reply via a completion notification (an asynchronous yield or background-task transition is not a human answer). The generated prompt tells the agent to wait for the host's completion notification rather than polling, and to inspect the task log or—when provided by the host—`manage_task Action=status` only if completion output is truncated or missing; it does not assume that IDE or extension tools share the same names, task IDs, parameters, or timeout controls. Use MCP mode for synchronous foreground waits without extra backgrounding turns.
 
 ## MCP mode
 
@@ -63,13 +67,22 @@ The plugin's `mcp_config.json`:
     "mcp": {
       "command": "/absolute/path/to/AskHuman",
       "args": ["mcp"],
-      "timeoutSeconds": 86400
+      "timeoutSeconds": 86400,
+      "tools": {
+        "ask": {
+          "eager": true,
+          "background": "off"
+        },
+        "show_last": {
+          "eager": true
+        }
+      }
     }
   }
 }
 ```
 
-The host names it `askhuman_mcp`. `timeoutSeconds` is a configuration budget for the AskHuman server and also applies to connection and tool-list operations. It does not mean AskHuman has verified a real 24-hour human wait.
+The host names it `askhuman_mcp`. `timeoutSeconds` is a configuration budget for the AskHuman server and also applies to connection and tool-list operations. It does not mean AskHuman has verified a real 24-hour human wait. Marking `ask` with `eager: true` and `background: "off"` and `show_last` with `eager: true` registers the two high-frequency tools upfront for direct synchronous foreground calls while keeping less-frequent tools lazy-loaded.
 
 The plugin directory is AskHuman-managed content. Symlinks, hard links and files owned by another user are not supported: AskHuman reports a conflict and leaves them as they are. See [linked configuration and declarative management](../specs/antigravity.md#31-链接与声明式配置管理).
 

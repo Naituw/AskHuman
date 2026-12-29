@@ -567,6 +567,22 @@ pub(crate) fn is_askhuman_command(command: &str) -> bool {
     false
 }
 
+/// Parses an Antigravity eager MCP tool name for AskHuman (`mcp_askhuman_mcp_<tool>` or
+/// `mcp_askhuman_<tool>`) into `(<server>, <tool>)`.
+fn parse_antigravity_askhuman_mcp_tool(name: &str) -> Option<(&str, &str)> {
+    for prefix in ["mcp_askhuman_mcp_", "mcp_askhuman_"] {
+        if name.len() >= prefix.len()
+            && name.is_char_boundary(prefix.len())
+            && name[..prefix.len()].eq_ignore_ascii_case(prefix)
+        {
+            let server = &name[4..prefix.len() - 1];
+            let tool = &name[prefix.len()..];
+            return (!tool.is_empty()).then_some((server, tool));
+        }
+    }
+    None
+}
+
 pub(crate) fn is_askhuman_tool_call(name: &str, args: Option<&Value>) -> bool {
     match name {
         "run_command" => args
@@ -577,7 +593,7 @@ pub(crate) fn is_askhuman_tool_call(name: &str, args: Option<&Value>) -> bool {
             .and_then(|value| value.get("ServerName"))
             .and_then(Value::as_str)
             .is_some_and(|server| server.to_ascii_lowercase().contains("askhuman")),
-        _ => false,
+        _ => parse_antigravity_askhuman_mcp_tool(name).is_some(),
     }
 }
 
@@ -798,19 +814,27 @@ pub(crate) fn classify_antigravity_tool(name: &str, args: Option<&Value>) -> Too
                 object: None,
             }
         }
-        _ => ToolDisplay {
-            label: ToolLabel::Other(name.to_string()),
-            object: text(&[
-                "Query",
-                "Pattern",
-                "SearchPath",
-                "Url",
-                "Prompt",
-                "toolSummary",
-                "Description",
-            ])
-            .map(|object| truncate(object, MAX_TOOL_OBJECT_CHARS)),
-        },
+        _ => {
+            if let Some((server, tool)) = parse_antigravity_askhuman_mcp_tool(name) {
+                return ToolDisplay {
+                    label: ToolLabel::Other(format!("{server}/{tool}")),
+                    object: None,
+                };
+            }
+            ToolDisplay {
+                label: ToolLabel::Other(name.to_string()),
+                object: text(&[
+                    "Query",
+                    "Pattern",
+                    "SearchPath",
+                    "Url",
+                    "Prompt",
+                    "toolSummary",
+                    "Description",
+                ])
+                .map(|object| truncate(object, MAX_TOOL_OBJECT_CHARS)),
+            }
+        }
     }
 }
 
@@ -1661,6 +1685,85 @@ mod tests {
         assert_eq!(write.label, ToolLabel::Write);
         assert_eq!(write.object.as_deref(), Some("lib.rs"));
         assert_eq!(classify_antigravity_tool("run_command", None).object, None);
+    }
+
+    #[test]
+    fn eager_antigravity_mcp_askhuman_tools_are_classified_and_excluded_from_progress() {
+        assert!(is_askhuman_tool_call("mcp_askhuman_mcp_ask", None));
+        assert!(is_askhuman_tool_call("mcp_askhuman_mcp_show_last", None));
+        assert!(is_askhuman_tool_call("mcp_askhuman_ask", None));
+        assert!(!is_askhuman_tool_call("mcp_askhuman_mcp_", None));
+        assert!(!is_askhuman_tool_call("mcp_other_mcp_ask", None));
+
+        let eager_ask = classify_antigravity_tool(
+            "mcp_askhuman_mcp_ask",
+            Some(&serde_json::json!({"message": "Continue?", "toolSummary": "Ask human"})),
+        );
+        assert_eq!(
+            eager_ask.label,
+            ToolLabel::Other("askhuman_mcp/ask".to_string())
+        );
+        assert_eq!(eager_ask.object, None);
+
+        let eager_show_last = classify_antigravity_tool("mcp_askhuman_mcp_show_last", None);
+        assert_eq!(
+            eager_show_last.label,
+            ToolLabel::Other("askhuman_mcp/show_last".to_string())
+        );
+        assert_eq!(eager_show_last.object, None);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("steps.jsonl");
+        fs::write(
+            &path,
+            r#"{"step_index":1,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"read_file"}]}
+{"step_index":2,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"mcp_askhuman_mcp_ask"},{"name":"mcp_askhuman_mcp_show_last"}]}
+"#,
+        )
+        .unwrap();
+        let progress = antigravity_transcript_progress(&path).unwrap();
+        assert_eq!(progress.latest_non_askhuman_tool_step, Some(1));
+
+        // Watch filter excludes eager AskHuman MCP calls from running background tasks while
+        // preserving ordinary non-AskHuman background work.
+        const CONV: &str = "354afe4f-702b-42f8-a1cf-590ed4334ecc";
+        let ask_task = format!("{CONV}/task-90");
+        let build_task = format!("{CONV}/task-91");
+        let lines = vec![
+            serde_json::json!({
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "",
+                "tool_calls": [
+                    {"name": "mcp_askhuman_mcp_ask", "args": {"message": "Proceed?"}},
+                    {"name": "run_command", "args": {"CommandLine": "cargo test", "toolSummary": "Run tests"}}
+                ]
+            })
+            .to_string(),
+            serde_json::json!({
+                "type": "GENERIC",
+                "status": "RUNNING",
+                "content": format!("Created At: 2026-12-29T06:00:00Z\n{ANTIGRAVITY_BG_TASK_STARTED}{ask_task}\nTask Description: ask")
+            })
+            .to_string(),
+            serde_json::json!({
+                "type": "GENERIC",
+                "status": "RUNNING",
+                "content": format!("Created At: 2026-12-29T06:00:01Z\n{ANTIGRAVITY_BG_TASK_STARTED}{build_task}\nTask Description: cargo test")
+            })
+            .to_string(),
+            serde_json::json!({
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "Waiting.",
+                "tool_calls": []
+            })
+            .to_string(),
+        ];
+        let active = analyze_with_turn_state(AgentKind::Antigravity, &lines, false).unwrap();
+        assert_eq!(active.steps.len(), 1);
+        assert_eq!(active.steps[0].tool.label, ToolLabel::Run);
+        assert_eq!(active.steps[0].state, StepState::Running);
     }
 
     #[test]

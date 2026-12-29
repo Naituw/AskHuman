@@ -70,6 +70,29 @@ describe("AgentProfilesSection", () => {
     expect(item.text()).toContain("rules/AGENTS.md was changed outside AskHuman");
     expect(item.text()).toContain("Forget without deleting");
 
+    // When an enabled extra Antigravity profile lacks an MCP grant, its hint points to that
+    // profile's own antigravity-cli/settings.json rather than ~/.gemini.
+    const grantWrapper = mount(AgentProfilesSection, {
+      props: {
+        agent: "antigravity",
+        profiles: [
+          {
+            ...profiles[0],
+            state: "synced",
+            error: null,
+            displayRoot: "~/alt-gemini",
+            mcpGrant: false,
+          },
+        ],
+        discovered: [],
+        busy: false,
+      },
+      global: { plugins: [i18n] },
+    });
+    const grantText = grantWrapper.get('[data-testid="extra-profile-antigravity-1234"]').text();
+    expect(grantText).toContain("~/alt-gemini/antigravity-cli/settings.json");
+    expect(grantText).not.toContain("~/.gemini/antigravity-cli/settings.json");
+
     const detachBtn = item.findAll("button").find((b) => b.text().includes("Forget without deleting"))!;
     await detachBtn.trigger("click");
     expect(wrapper.emitted("remove")?.[0]).toEqual(["antigravity-1234", true]);

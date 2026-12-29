@@ -8,7 +8,7 @@ AskHuman 可在 macOS、Linux 与 Windows 上集成 Antigravity，形式是**一
 | 模式 | 行为 |
 | --- | --- |
 | **MCP**（推荐） | 安装插件：规则、MCP server（`askhuman_mcp`）与 hooks。App 与 `agy` 都能用。 |
-| **CLI** | 安装插件：规则（让 Agent 调用 AskHuman 命令行）与 hooks，不含 MCP。Antigravity App 的默认沙箱可能挡住命令行调用，所以不作为推荐。 |
+| **CLI** | 安装插件：规则（让 Agent 调用 AskHuman 命令行）与 hooks，不含 MCP。Antigravity App 的默认沙箱可能挡住命令行调用，且 `agy` 的 `run_command` 会在 10 秒后将阻塞调用转入后台，所以不作为推荐。 |
 | **未集成** | 移除 AskHuman 托管的插件，并清理更早版本留下的共享规则与 `mcpServers.askhuman` 条目。 |
 
 也可以从命令行切换：
@@ -36,10 +36,14 @@ AskHuman agents update antigravity
 - **在 Antigravity 里停用插件**：Antigravity 会把停用写进自己的配置。AskHuman 只读检测它，并在设置页、`AskHuman agents`、`AskHuman doctor` 里提示「插件已在 Antigravity 中停用」；它不会改动 Antigravity 的配置。
 - **只改 AskHuman 自己的文件**：插件文件只在内容变化时重写；用户改过的文件视为冲突，保持原样。重写文件不会重启运行中的 MCP server，也不会打断在途的提问；但 `mcp_config.json` 的改动要等 Antigravity 重启才作用于已运行的 server。
 
-## 首次授权（MCP 模式，App）
+## 首次授权（MCP 模式，App 与 `agy`）
 
-Antigravity App 里 MCP 工具默认「询问」：第一次调用 AskHuman 时会弹出原生提示，请选「始终允许」；也可以在 App 的权限设置里手工加 `mcp(askhuman_mcp/*)`。
-在 AskHuman 还没看到这条授权时，设置页与 `AskHuman agents` 会提示这一步。AskHuman 只读地查看这条授权，不写入。
+Antigravity 中 MCP 工具默认「询问」：
+
+- **Antigravity App**：第一次调用 AskHuman 时会弹出原生提示，请选「始终允许」；也可以在 App 的 **Settings → Permissions → MCP tools** 里添加 `askhuman_mcp/*`（App 会将其保存为 `~/.gemini/config/config.json` 中的 `mcp(askhuman_mcp/*)`）。
+- **`agy` CLI**：在交互界面运行 `/permissions` 放行，或在 `~/.gemini/antigravity-cli/settings.json` 的 `permissions.allow` 中添加 `"mcp(askhuman_mcp/*)"`（权限优先级为 `Deny > Ask > Allow`，`toolPermission: "strict"` 下仍会询问）。
+
+AskHuman 只读检查这两处配置（绝不写入），未检测到放行时在设置页、`AskHuman agents` 与 `AskHuman doctor` 中提示这一步。
 
 ## CLI 模式与规则
 
@@ -51,7 +55,7 @@ AskHuman "请确认下一步"
 
 AskHuman 会自动从宿主注入的环境标记（`ANTIGRAVITY_CONVERSATION_ID` / `ANTIGRAVITY_AGENT`）识别 Antigravity 家族（`todo` / `away` / `--show-last` 等元数据命令另带 `agy` 进程树回退），无需额外前缀参数（为兼容旧版规则，CLI 仍继续接受 `--caller-agent antigravity`）。如果其它 Agent 的会话在继承了 Antigravity 环境变量的终端里运行，其它 Agent 家族标记仍优先，不会误判。
 
-CLI 模式不安装超时 Hook。等待能力取决于所选 Antigravity 客户端提供的命令工具；异步让出或转入后台不代表人类已回答。生成的提示词只在宿主确实提供 `run_command` 与 `manage_task` 时给出条件性指引，不会假定 IDE 或扩展使用相同的工具名、任务 ID、参数或超时控制。
+CLI 模式不安装超时 Hook。等待能力取决于所选 Antigravity 客户端提供的命令工具：在 `agy` 中，`run_command` 的同步等待上限为 10 秒，超时后阻塞中的 `AskHuman` 会自动转入后台任务并在人类回答后通过完成通知唤醒会话（异步让出或转入后台不代表人类已回答）。生成的提示词要求等待宿主完成通知而非轮询，仅在完成输出被截断或缺失时才回查任务日志或（在宿主提供时）`manage_task Action=status`；不会假定 IDE 或扩展使用相同的工具名、任务 ID、参数或超时控制。需要前台同步阻塞且避免多余推理轮时，请使用 MCP 模式。
 
 ## MCP 模式
 
@@ -63,13 +67,22 @@ CLI 模式不安装超时 Hook。等待能力取决于所选 Antigravity 客户�
     "mcp": {
       "command": "/absolute/path/to/AskHuman",
       "args": ["mcp"],
-      "timeoutSeconds": 86400
+      "timeoutSeconds": 86400,
+      "tools": {
+        "ask": {
+          "eager": true,
+          "background": "off"
+        },
+        "show_last": {
+          "eager": true
+        }
+      }
     }
   }
 }
 ```
 
-宿主把它命名为 `askhuman_mcp`。`timeoutSeconds` 是 AskHuman server 的配置预算，也会影响连接与工具列表操作；它不代表 AskHuman 已验证过真实 24 小时的人类等待。
+宿主把它命名为 `askhuman_mcp`。`timeoutSeconds` 是 AskHuman server 的配置预算，也会影响连接与工具列表操作；它不代表 AskHuman 已验证过真实 24 小时的人类等待。`tools.ask` 声明 `eager: true` 与 `background: "off"`、`tools.show_last` 声明 `eager: true`，让高频提问与恢复工具可直接单轮前台同步调用，避免懒加载探索轮与 10 秒转后台，其余工具保持按需懒加载以节省上下文 token。
 
 插件目录是 AskHuman 托管内容，不支持符号链接、硬链接或非当前用户的文件，遇到时会报告冲突并保持原样；详见 [链接与声明式配置管理](../specs/antigravity.md#31-链接与声明式配置管理)。
 
