@@ -15,9 +15,12 @@
 //! * every descendant has reported its own final `Stop`, and
 //! * no message between two conversations of the tree is still unread (the root is woken by it).
 //!
-//! A `Stop` hook that wants to confirm the end is held at a gate until then, and told to ask, or
-//! not to when the root will wake up again anyway. A live update carries the tree and transcript offsets
-//! across handoff so the next scan resumes where the previous daemon stopped.
+//! `Stop(fullyIdle == false)` never holds the synchronous `Stop` hook: `gate` always skips
+//! non-final stops immediately so terminal typing, LS RPC steers, and supervised inbox wakes are
+//! never blocked while sub-agents run. If a root still finishes before its last child without a
+//! follow-up `Stop(fullyIdle == true)`, `settle` ends the root's turn once all descendants finish.
+//! A live update carries the tree and transcript offsets across handoff so the next scan resumes
+//! where the previous daemon stopped.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
@@ -27,17 +30,10 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::oneshot;
 
 use super::{broadcast_agents_state, now_ms, ServerState};
 use crate::agents::result::{Observation, TurnResult};
 use crate::agents::{AgentKind, LifecycleEvent};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum StopGateOutcome {
-    Release,
-    Skip,
-}
 
 /// A conversation that reported nothing for this long no longer counts as running: the host died
 /// or the conversation was dropped, and nothing will say so. The registry gives up on a silent
@@ -53,6 +49,11 @@ const UNREAD_GRACE: Duration = Duration::from_secs(2 * 60);
 const TASK_STALE: Duration = Duration::from_secs(2 * 60 * 60);
 #[cfg(test)]
 pub(super) const TASK_STALE_FOR_TEST: Duration = TASK_STALE;
+/// How long we wait for `agy` to inject `Subagent <id> has gone idle` after a sub-agent finishes
+/// without having called `send_message` to its parent in its final work cycle. On `agy 1.6.5`
+/// this wakeup arrives within ~0-0.5s; bounding it ensures older hosts that never emit a system
+/// idle notice still settle cleanly on the next sweep.
+const IDLE_NOTICE_GRACE: Duration = Duration::from_secs(15);
 /// Narrow grace window for out-of-order hook delivery when a sub-agent's final `Stop` reaches the
 /// daemon just before the root's `Stop(fullyIdle == false)` for the same turn.
 const CHILD_FINAL_RACE_GRACE: Duration = Duration::from_secs(5);
@@ -84,17 +85,18 @@ pub(super) struct Recorded {
     /// Generation of the root node when this event was recorded, used by `follow_up` to avoid
     /// arming a stale `Waiting` after a newer `Running`/`Final` event already arrived.
     pub generation: u64,
+    /// Per-daemon monotonic event sequence assigned to this event, preventing a stale first-link
+    /// `follow_up` from replaying an obsolete `Waiting` after a newer steer arrived.
+    pub seq: u64,
 }
 
 /// The answer to a `Stop` hook that wants to confirm the end.
 pub(super) enum Gate {
     /// Ask the human now.
     Card,
-    /// Do not ask: a sub-agent's own end, a pause for background work, or a root that will be woken
-    /// again by a message it has not read.
+    /// Do not ask: a sub-agent's own end, any non-final pause (`fullyIdle == false`), or a root
+    /// that will be woken again by a message it has not read.
     Skip,
-    /// A sub-agent is still running: wait for the answer.
-    Hold(oneshot::Receiver<StopGateOutcome>),
 }
 
 struct Node {
@@ -114,8 +116,9 @@ struct Node {
     generation: u64,
     /// A root's last `Stop` left sub-agent work running: how its turn ends once that work is done.
     end: Option<TurnResult>,
-    /// `Stop` hooks waiting at the gate for the tree to go idle.
-    holds: Vec<oneshot::Sender<StopGateOutcome>>,
+    /// Whether this descendant's post-finish system idle notice was already observed by its parent
+    /// (via the parent running again or reading the `Subagent <id> has gone idle` step).
+    idle_notice_cleared: bool,
 }
 
 impl Node {
@@ -127,17 +130,8 @@ impl Node {
             last_running: None,
             generation: 0,
             end: None,
-            holds: Vec::new(),
+            idle_notice_cleared: false,
         }
-    }
-
-    /// Ends every waiting hook with `outcome`; returns how many were still listening.
-    fn release(&mut self, outcome: impl Fn() -> StopGateOutcome) -> usize {
-        self.holds
-            .drain(..)
-            .map(|hold| hold.send(outcome()).is_ok())
-            .filter(|listening| *listening)
-            .count()
     }
 }
 
@@ -170,6 +164,22 @@ struct Inner {
     /// conversation, in a tree or not: it is what the conversation did last that matters, and the
     /// next thing it does (a turn, a tool, a final `Stop`) ends the pause.
     paused: HashMap<String, Instant>,
+    /// Conversations whose transcript has been scanned → recipients of `send_message` in their
+    /// last tool-call step (cleared when any non-`send_message` tool or incoming message follows).
+    /// Presence distinguishes real transcripts from synthetic unit tests without transcript files.
+    tails: HashMap<String, Vec<String>>,
+    /// Monotonic in-memory sequence for ordering concurrent `record` / `follow_up` calls.
+    seq: u64,
+    /// Latest event sequence recorded for each conversation id.
+    last_event_seq: HashMap<String, u64>,
+    /// Root conversations whose owning session ended (retired). Prevents an in-flight transcript
+    /// scan from creating phantom `running: true` descendants after retirement; cleared if the
+    /// same conversation id starts running again.
+    retired: HashSet<String>,
+    /// Conversations whose transcript ended with an incoming tree wakeup (`SYSTEM_MESSAGE` from a
+    /// tree member or `sender=system` sub-agent idle notice) while still `paused`, awaiting their
+    /// `PreInvocation` (`Seen::Running`). Bounded by `IDLE_NOTICE_GRACE`.
+    wakeup_pending_at: HashMap<String, Instant>,
     /// Monotonic virtual clock offset used by tests to advance time forward without subtracting
     /// from `Instant::now()` (which can underflow on freshly booted Linux or Windows VMs).
     #[cfg(test)]
@@ -228,6 +238,19 @@ impl Inner {
         });
         self.paused
             .retain(|id, at| keep(id) && now.duration_since(*at) < TASK_STALE);
+        self.tails.retain(|id, _| {
+            keep(id) && (self.nodes.contains_key(id) || self.early_finals.contains_key(id))
+        });
+        self.last_event_seq.retain(|id, _| {
+            keep(id)
+                && (self.nodes.contains_key(id)
+                    || self.paused.contains_key(id)
+                    || self.tasks.contains_key(id)
+                    || self.early_finals.contains_key(id))
+        });
+        self.retired.retain(|id| keep(id));
+        self.wakeup_pending_at
+            .retain(|id, at| keep(id) && now.saturating_duration_since(*at) < IDLE_NOTICE_GRACE);
     }
 
     /// Every conversation below `of`, at any depth.
@@ -260,11 +283,46 @@ impl Inner {
         })
     }
 
-    /// Whether any message between two conversations of the tree is still unread.
+    /// Whether any finished descendant ended without sending a final `send_message` to its parent
+    /// in its last work cycle, so `agy` is about to wake that parent with a system idle notice.
+    fn pending_idle_notice(&self, root: &str) -> bool {
+        let now = self.now();
+        self.descendants(root).into_iter().any(|child| {
+            let Some(parent) = self.parent.get(&child) else {
+                return false;
+            };
+            let Some(node) = self.nodes.get(&child) else {
+                return false;
+            };
+            if node.running || node.idle_notice_cleared {
+                return false;
+            }
+            let Some(last_notified) = self.tails.get(&child) else {
+                return false;
+            };
+            if last_notified.iter().any(|recipient| recipient == parent) {
+                return false;
+            }
+            node.ended_at
+                .is_some_and(|ended| now.saturating_duration_since(ended) < IDLE_NOTICE_GRACE)
+        })
+    }
+
+    /// Whether any message between two conversations of the tree is still unread (including a
+    /// silent sub-agent finish whose system idle notification is about to wake its parent, or a
+    /// tree `SYSTEM_MESSAGE` written to a paused root's transcript before its `PreInvocation`).
     fn unread(&self, root: &str) -> bool {
+        let now = self.now();
+        if self.pending_idle_notice(root)
+            || self
+                .wakeup_pending_at
+                .get(root)
+                .is_some_and(|at| now.saturating_duration_since(*at) < IDLE_NOTICE_GRACE)
+        {
+            return true;
+        }
         let mut members = self.descendants(root);
         members.push(root.to_string());
-        let now = self.now();
         self.sent.iter().any(|((from, to), sent)| {
             members.contains(from)
                 && members.contains(to)
@@ -310,6 +368,26 @@ impl Inner {
         }
     }
 
+    /// Why `root` is not currently parked for live steer / supervised inbox wakeup. Unlike
+    /// [`Self::parking_blocker`], running built-in sub-agents keep the root wakeable as
+    /// `EffectiveState::Parked` because `Stop(fullyIdle == false)` no longer holds the hook.
+    fn wake_parking_blocker(&self, root: &str) -> Option<&'static str> {
+        let now = self.now();
+        if self
+            .paused
+            .get(root)
+            .is_none_or(|at| now.saturating_duration_since(*at) >= TASK_STALE)
+        {
+            Some("working")
+        } else if self.unread(root) {
+            Some("pausedUnreadTreeMessage")
+        } else if !self.running_tasks(root) && !self.running_descendants(root) {
+            Some("pausedNoTrackedWork")
+        } else {
+            None
+        }
+    }
+
     /// Whether a descendant of `root` reported a final `Stop` within [`CHILD_FINAL_RACE_GRACE`]
     /// during `root`'s current turn. Covers the narrow hook-reordering race where a child's final
     /// `Stop` reaches the daemon right before the root's `Stop(fullyIdle == false)`.
@@ -336,34 +414,122 @@ impl Inner {
                 || self.child_just_finished(root))
     }
 
-    /// The end of `root`'s turn, if everything it waited for is done. Hooks held at the gate are
-    /// answered first: they ask the human (or are told not to), and the registry's turn then ends
-    /// the way their decision says.
-    fn settle(&mut self, root: &str) -> Option<TurnResult> {
-        let running = self.running_descendants(root);
-        let unread = self.unread(root);
-        let tasks = self.running_tasks(root);
-        let node = self.nodes.get_mut(root)?;
-        if !node.holds.is_empty() {
-            if running {
-                return None;
-            }
-            let outcome = || {
-                if unread || tasks {
-                    StopGateOutcome::Skip
-                } else {
-                    StopGateOutcome::Release
+    /// Marks finished direct children of `parent` as having had any pending system idle notice
+    /// observed, once `parent` runs again or finishes its own turn.
+    fn clear_child_idle_notices(&mut self, parent: &str) {
+        let children: Vec<String> = self
+            .parent
+            .iter()
+            .filter_map(|(child, p)| (p == parent).then_some(child.clone()))
+            .collect();
+        for child in children {
+            if let Some(node) = self.nodes.get_mut(&child) {
+                if !node.running {
+                    node.idle_notice_cleared = true;
                 }
-            };
-            if node.release(outcome) > 0 {
-                node.end = None;
-                return None;
             }
         }
-        if running || unread || tasks {
+    }
+
+    fn record_inner(&mut self, id: &str, seen: Seen, seq: u64) -> Recorded {
+        let now = self.now();
+        if seen == Seen::Final {
+            self.tasks.remove(id);
+        }
+        match &seen {
+            Seen::Waiting(_) => {
+                self.retired.remove(id);
+                self.paused.insert(id.to_string(), now);
+            }
+            Seen::Running => {
+                self.retired.remove(id);
+                self.paused.remove(id);
+                self.wakeup_pending_at.remove(id);
+                self.clear_child_idle_notices(id);
+            }
+            Seen::Final => {
+                self.paused.remove(id);
+                self.wakeup_pending_at.remove(id);
+                self.clear_child_idle_notices(id);
+            }
+        }
+        let child = self.parent.contains_key(id);
+        if !child {
+            match seen {
+                Seen::Final => {
+                    self.early_finals.insert(id.to_string(), now);
+                }
+                Seen::Running => {
+                    self.early_finals.remove(id);
+                }
+                Seen::Waiting(_) => {}
+            }
+        }
+        if !child && !self.nodes.contains_key(id) {
+            return Recorded {
+                seq,
+                ..Recorded::default()
+            };
+        }
+        let root = self.root_of(id);
+        let generation = if child {
+            let Some(node) = self.nodes.get_mut(id) else {
+                return Recorded {
+                    seq,
+                    ..Recorded::default()
+                };
+            };
+            node.seen = now;
+            node.running = seen != Seen::Final;
+            node.ended_at = (seen == Seen::Final).then_some(now);
+            node.idle_notice_cleared = false;
+            self.nodes.get(&root).map_or(0, |root| root.generation)
+        } else {
+            let wait_for_subagents =
+                matches!(seen, Seen::Waiting(_)) && self.waiting_on_subagents(id);
+            let Some(node) = self.nodes.get_mut(id) else {
+                return Recorded {
+                    seq,
+                    ..Recorded::default()
+                };
+            };
+            node.seen = now;
+            match seen {
+                Seen::Waiting(end) => {
+                    // Only arm a deferred turn end when this `Stop(fullyIdle == false)` is waiting
+                    // on sub-agent work. A pause for a background command or timer leaves `end`
+                    // empty so `settle()` keeps the session working.
+                    node.end = wait_for_subagents.then_some(end);
+                }
+                // A root that works again has nothing left to wait for.
+                Seen::Running => {
+                    node.last_running = Some(now);
+                    node.generation = node.generation.wrapping_add(1);
+                    node.end = None;
+                }
+                Seen::Final => {
+                    node.generation = node.generation.wrapping_add(1);
+                    node.end = None;
+                }
+            }
+            node.generation
+        };
+        Recorded {
+            child,
+            root: Some(root),
+            generation,
+            seq,
+        }
+    }
+
+    /// The end of `root`'s turn, if everything it waited for is done.
+    fn settle(&mut self, root: &str) -> Option<TurnResult> {
+        if self.running_descendants(root) || self.unread(root) || self.running_tasks(root) {
             return None;
         }
-        node.end.take()
+        let end = self.nodes.get_mut(root)?.end.take()?;
+        self.paused.remove(root);
+        Some(end)
     }
 }
 
@@ -378,6 +544,8 @@ pub(super) struct AntigravityTreeCheckpoint {
     read: Vec<(String, String, u32)>,
     paused: HashMap<String, u64>,
     tasks: HashMap<String, HashMap<String, u64>>,
+    #[serde(default)]
+    tails: HashMap<String, Vec<String>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -387,6 +555,8 @@ struct NodeCheckpoint {
     ended_at_ms: Option<u64>,
     last_running_ms: Option<u64>,
     end: Option<TurnResult>,
+    #[serde(default)]
+    idle_notice_cleared: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -438,6 +608,7 @@ impl Trees {
                             ended_at_ms: node.ended_at.map(timestamp),
                             last_running_ms: node.last_running.map(timestamp),
                             end: node.end.clone(),
+                            idle_notice_cleared: node.idle_notice_cleared,
                         },
                     )
                 })
@@ -449,6 +620,10 @@ impl Trees {
                     inner.nodes.contains_key(*id)
                         || inner.tasks.contains_key(*id)
                         || inner.paused.contains_key(*id)
+                        || inner.early_finals.contains_key(*id)
+                        || inner.tails.contains_key(*id)
+                        || inner.sent.keys().any(|(from, _)| from == *id)
+                        || inner.read.keys().any(|(reader, _)| reader == *id)
                 })
                 .map(|(id, &offset)| (id.clone(), offset))
                 .collect(),
@@ -476,6 +651,7 @@ impl Trees {
                 .iter()
                 .map(|(id, tasks)| (id.clone(), timestamps(tasks)))
                 .collect(),
+            tails: inner.tails.clone(),
         }
     }
 
@@ -505,6 +681,7 @@ impl Trees {
                             ended_at: node.ended_at_ms.map(instant),
                             last_running: node.last_running_ms.map(instant),
                             end: node.end,
+                            idle_notice_cleared: node.idle_notice_cleared,
                             ..Node::with_seen(node.running, instant(node.seen_at_ms))
                         },
                     )
@@ -539,6 +716,11 @@ impl Trees {
                 .into_iter()
                 .map(|(id, tasks)| (id, instants(tasks)))
                 .collect(),
+            tails: checkpoint.tails,
+            seq: 0,
+            last_event_seq: HashMap::new(),
+            retired: HashSet::new(),
+            wakeup_pending_at: HashMap::new(),
             #[cfg(test)]
             clock_offset: Duration::ZERO,
         };
@@ -594,10 +776,16 @@ impl Trees {
             .nodes
             .entry(parent.to_string())
             .or_insert_with(|| Node::with_seen(false, now));
+        let root_retired = inner.retired.contains(&inner.root_of(parent));
         let child_node = if let Some(ended_at) = inner.early_finals.remove(child) {
             Node {
                 ended_at: Some(ended_at),
                 ..Node::with_seen(false, ended_at)
+            }
+        } else if root_retired {
+            Node {
+                idle_notice_cleared: true,
+                ..Node::with_seen(false, now)
             }
         } else {
             match step_age(created_at, SystemTime::now()) {
@@ -619,23 +807,108 @@ impl Trees {
         ids
     }
 
+    /// Descendants of `id` partitioned into currently running vs historical (completed/stale),
+    /// so bounded discovery scans can prioritize live conversations ahead of historical ones.
+    fn descendants_by_running(&self, id: &str) -> (Vec<String>, Vec<String>) {
+        let inner = self.lock();
+        let now = inner.now();
+        let mut running = Vec::new();
+        let mut historical = Vec::new();
+        for child in inner.descendants(id) {
+            let is_running = inner.nodes.get(&child).is_some_and(|node| {
+                node.running && now.saturating_duration_since(node.seen) < STALE
+            });
+            if is_running {
+                running.push(child);
+            } else {
+                historical.push(child);
+            }
+        }
+        (running, historical)
+    }
+
     fn offset(&self, id: &str) -> u64 {
         self.lock().offsets.get(id).copied().unwrap_or(0)
+    }
+
+    /// Commits a transcript scan only if `id`'s offset has not advanced since `expected_from`,
+    /// preventing concurrent scans from double-counting messages or tasks.
+    fn apply_cas(
+        &self,
+        id: &str,
+        expected_from: u64,
+        found: Found,
+        offset: u64,
+        restarted: bool,
+    ) -> Result<Vec<String>, ()> {
+        let inner = self.lock();
+        let current = inner.offsets.get(id).copied().unwrap_or(0);
+        if current != expected_from {
+            return Err(());
+        }
+        Ok(self.apply_locked(inner, id, found, offset, restarted))
+    }
+
+    #[cfg(test)]
+    fn apply(&self, id: &str, found: Found, offset: u64, restarted: bool) -> Vec<String> {
+        let inner = self.lock();
+        self.apply_locked(inner, id, found, offset, restarted)
     }
 
     /// Takes in what a pass over `id`'s transcript found; returns the conversations it linked.
     /// `restarted` means the file was shorter than the last offset (replaced): what this
     /// conversation had sent, read, or started is counted again from the start.
-    fn apply(&self, id: &str, found: Found, offset: u64, restarted: bool) -> Vec<String> {
-        let mut inner = self.lock();
+    fn apply_locked(
+        &self,
+        mut inner: std::sync::MutexGuard<'_, Inner>,
+        id: &str,
+        found: Found,
+        offset: u64,
+        restarted: bool,
+    ) -> Vec<String> {
         inner.offsets.insert(id.to_string(), offset);
         if restarted {
             inner.sent.retain(|(from, _), _| from != id);
             inner.read.retain(|(reader, _), _| reader != id);
             inner.tasks.remove(id);
+            inner.tails.remove(id);
+            inner.wakeup_pending_at.remove(id);
         }
         let now = inner.now();
         let now_sys = SystemTime::now();
+        if let Some(recipients) = found.last_notified {
+            inner.tails.insert(id.to_string(), recipients);
+        } else if found.saw_steps {
+            inner.tails.entry(id.to_string()).or_default();
+        }
+        // If the latest step in a paused conversation's transcript is an incoming tree wakeup
+        // (`SYSTEM_MESSAGE` from a sub-agent or `sender=system` idle notice) with no subsequent
+        // `PLANNER_RESPONSE`, hold settlement until its `PreInvocation` (`Seen::Running`) arrives.
+        match found.tail_is_tree_wakeup {
+            Some(true) if inner.paused.contains_key(id) => {
+                inner.wakeup_pending_at.insert(id.to_string(), now);
+            }
+            Some(false) => {
+                inner.wakeup_pending_at.remove(id);
+            }
+            _ => {}
+        }
+        // Only clear a child's pending idle notice from transcript text when the parent is NOT
+        // paused: a paused parent must wait for its own `PreInvocation` (`Seen::Running`) so a
+        // child follow-up that sees the written notice first cannot prematurely settle the root.
+        if !inner.paused.contains_key(id) {
+            for child_id in found.idle_notices_read {
+                if inner
+                    .parent
+                    .get(&child_id)
+                    .is_some_and(|parent| parent == id)
+                {
+                    if let Some(node) = inner.nodes.get_mut(&child_id) {
+                        node.idle_notice_cleared = true;
+                    }
+                }
+            }
+        }
         for (recipient, at) in found.sent {
             let age = step_age(at, now_sys);
             let sent_at = match age {
@@ -703,76 +976,58 @@ impl Trees {
     /// Records an event without creating a tree for an unlinked conversation.
     pub fn record(&self, id: &str, seen: Seen) -> Recorded {
         let mut inner = self.lock();
-        let now = inner.now();
-        if seen == Seen::Final {
-            inner.tasks.remove(id);
+        inner.seq = inner.seq.wrapping_add(1);
+        let seq = inner.seq;
+        inner.last_event_seq.insert(id.to_string(), seq);
+        inner.record_inner(id, seen, seq)
+    }
+
+    fn is_latest_seq(&self, id: &str, seq: u64) -> bool {
+        self.lock().last_event_seq.get(id) == Some(&seq)
+    }
+
+    /// Replays an unlinked event onto a freshly discovered tree node only if no newer event has
+    /// been recorded for `id` while transcript scanning yielded.
+    fn record_first_link_if_latest(&self, id: &str, seen: Seen, seq: u64) -> Option<Recorded> {
+        let mut inner = self.lock();
+        if inner.last_event_seq.get(id) != Some(&seq) {
+            return None;
         }
-        match &seen {
-            Seen::Waiting(_) => {
-                inner.paused.insert(id.to_string(), now);
-            }
-            Seen::Running | Seen::Final => {
-                inner.paused.remove(id);
-            }
+        Some(inner.record_inner(id, seen, seq))
+    }
+
+    /// Retires stale paused, background-task, and running-descendant state when an owning
+    /// Antigravity root session ends (process death, PID rotation, TTL expiry, SessionEnd, or
+    /// explicit force-close), while preserving parent links so stray late sub-agent hooks remain
+    /// folded and invalidating any in-flight first-link `follow_up` sequences.
+    pub(super) fn retire(&self, id: &str) {
+        let mut inner = self.lock();
+        if inner.parent.contains_key(id) {
+            return;
         }
-        let child = inner.parent.contains_key(id);
-        if !child {
-            match seen {
-                Seen::Final => {
-                    inner.early_finals.insert(id.to_string(), now);
-                }
-                Seen::Running => {
-                    inner.early_finals.remove(id);
-                }
-                Seen::Waiting(_) => {}
-            }
+        inner.seq = inner.seq.wrapping_add(1);
+        let seq = inner.seq;
+        inner.last_event_seq.insert(id.to_string(), seq);
+        inner.retired.insert(id.to_string());
+        inner.paused.remove(id);
+        inner.wakeup_pending_at.remove(id);
+        inner.tasks.remove(id);
+        let descendants = inner.descendants(id);
+        if let Some(node) = inner.nodes.get_mut(id) {
+            node.end = None;
+            node.running = false;
+            node.generation = node.generation.wrapping_add(1);
         }
-        if !child && !inner.nodes.contains_key(id) {
-            return Recorded::default();
-        }
-        let root = inner.root_of(id);
-        let generation = if child {
-            let Some(node) = inner.nodes.get_mut(id) else {
-                return Recorded::default();
-            };
-            node.seen = now;
-            node.running = seen != Seen::Final;
-            node.ended_at = (seen == Seen::Final).then_some(now);
-            inner.nodes.get(&root).map_or(0, |root| root.generation)
-        } else {
-            let wait_for_subagents =
-                matches!(seen, Seen::Waiting(_)) && inner.waiting_on_subagents(id);
-            let Some(node) = inner.nodes.get_mut(id) else {
-                return Recorded::default();
-            };
-            node.seen = now;
-            match seen {
-                Seen::Waiting(end) => {
-                    // Only arm a deferred turn end when this `Stop(fullyIdle == false)` is waiting
-                    // on sub-agent work. A pause for a background command or timer leaves `end`
-                    // empty so `settle()` keeps the session working.
-                    node.end = wait_for_subagents.then_some(end);
-                }
-                // A root that works again has nothing left to wait for, and a hook still held at the
-                // gate is for a Stop that no longer is the last word.
-                Seen::Running => {
-                    node.last_running = Some(now);
-                    node.generation = node.generation.wrapping_add(1);
-                    node.end = None;
-                    node.release(|| StopGateOutcome::Skip);
-                }
-                Seen::Final => {
-                    node.generation = node.generation.wrapping_add(1);
-                    node.end = None;
-                    node.release(|| StopGateOutcome::Skip);
-                }
+        for child in descendants {
+            inner.last_event_seq.insert(child.clone(), seq);
+            inner.paused.remove(&child);
+            inner.wakeup_pending_at.remove(&child);
+            inner.tasks.remove(&child);
+            if let Some(node) = inner.nodes.get_mut(&child) {
+                node.running = false;
+                node.end = None;
+                node.idle_notice_cleared = true;
             }
-            node.generation
-        };
-        Recorded {
-            child,
-            root: Some(root),
-            generation,
         }
     }
 
@@ -794,7 +1049,6 @@ impl Trees {
         };
         if has_tasks {
             node.end = None;
-            node.release(|| StopGateOutcome::Skip);
         } else if wait_for_subagents {
             node.end = Some(end.clone());
         } else {
@@ -807,40 +1061,18 @@ impl Trees {
         self.lock().settle(root)
     }
 
-    /// What a `Stop` hook that wants to confirm the end is told. `end` is how the turn ends when
-    /// the `Stop` left work running (`final_stop` is false).
-    pub fn gate(&self, id: &str, final_stop: bool, end: Option<TurnResult>) -> Gate {
-        let mut inner = self.lock();
-        if inner.parent.contains_key(id) {
+    /// What a `Stop` hook that wants to confirm the end is told. Only a genuine final `Stop`
+    /// (`fullyIdle == true`) for a root with no unread inter-agent message may raise a card;
+    /// sub-agents and all non-final stops (`fullyIdle == false`) skip immediately without holding.
+    pub fn gate(&self, id: &str, final_stop: bool) -> Gate {
+        let inner = self.lock();
+        if inner.parent.contains_key(id) || !final_stop {
             return Gate::Skip;
         }
-        if !inner.nodes.contains_key(id) {
-            // No sub-agent: a final Stop is the end, and a Stop that left work running is a pause
-            // for background work that is not the human's to confirm.
-            return if final_stop { Gate::Card } else { Gate::Skip };
-        }
-        if inner.unread(id) {
+        if inner.nodes.contains_key(id) && inner.unread(id) {
             return Gate::Skip;
         }
-        if final_stop {
-            return Gate::Card;
-        }
-        if inner.running_tasks(id) {
-            return Gate::Skip;
-        }
-        if inner.running_descendants(id) {
-            let (hold, wait) = oneshot::channel();
-            let Some(node) = inner.nodes.get_mut(id) else {
-                return Gate::Skip;
-            };
-            node.end = end;
-            node.holds.push(hold);
-            return Gate::Hold(wait);
-        }
-        if inner.child_just_finished(id) {
-            return Gate::Card;
-        }
-        Gate::Skip
+        Gate::Card
     }
 
     /// Settles what time alone has decided (a sub-agent that went silent), and forgets trees nobody
@@ -850,9 +1082,7 @@ impl Trees {
         let roots: Vec<String> = inner
             .nodes
             .iter()
-            .filter(|(id, node)| {
-                !inner.parent.contains_key(*id) && (node.end.is_some() || !node.holds.is_empty())
-            })
+            .filter(|(id, node)| !inner.parent.contains_key(*id) && node.end.is_some())
             .map(|(id, _)| id.clone())
             .collect();
         let ended = roots
@@ -890,11 +1120,18 @@ impl Trees {
     }
 
     /// Whether the conversation's last `Stop` left only background commands or timers running: its
-    /// turn has not ended, but the model is not working either. It reads nothing that is queued
-    /// for its next hook until one of those is done, while what is typed into its terminal is
-    /// read at once and starts a turn.
+    /// turn has not ended, but the model is not working either. Used for `ParkedOnBackground`
+    /// quiescence and backstop keepalive; see [`Self::parked_for_wakeup`] for live steer / inbox
+    /// wake routing.
     pub fn parked_on_tasks(&self, id: &str) -> bool {
         self.parking_blocker(id).is_none()
+    }
+
+    /// Whether the conversation's last `Stop(fullyIdle == false)` paused waiting on background
+    /// tasks and/or running built-in sub-agents with no unread inter-agent message, so incoming
+    /// steers and supervised inbox wakes should target `EffectiveState::Parked` immediately.
+    pub fn parked_for_wakeup(&self, id: &str) -> bool {
+        self.wake_parking_blocker(id).is_none()
     }
 
     /// Whether `id`'s last report was a non-final `Stop(fullyIdle == false)` that left background
@@ -937,9 +1174,21 @@ impl Trees {
         hit
     }
 
+    #[cfg(test)]
     pub(super) fn parking_blocker(&self, id: &str) -> Option<&'static str> {
         let inner = self.lock();
         inner.parking_blocker(&inner.root_of(id))
+    }
+
+    #[cfg(not(test))]
+    fn parking_blocker(&self, id: &str) -> Option<&'static str> {
+        let inner = self.lock();
+        inner.parking_blocker(&inner.root_of(id))
+    }
+
+    pub(super) fn wake_parking_blocker(&self, id: &str) -> Option<&'static str> {
+        let inner = self.lock();
+        inner.wake_parking_blocker(&inner.root_of(id))
     }
 
     pub(super) fn parked_session_ids(&self) -> Vec<String> {
@@ -968,6 +1217,17 @@ pub(super) struct Found {
     pub tasks_active: Vec<String>,
     /// Background tasks that finished, were canceled, or fired a one-shot timer.
     pub tasks_ended: Vec<String>,
+    /// Whether this pass parsed at least one completed step from a real transcript.
+    pub saw_steps: bool,
+    /// Recipients notified by a trailing `send_message`-only planner step, or `Some([])` when
+    /// subsequent non-`send_message` tool work or a new incoming message occurred afterward.
+    pub last_notified: Option<Vec<String>>,
+    /// Sub-agent IDs announced via `sender=system` `"Subagent <uuid> has gone idle"`.
+    pub idle_notices_read: Vec<String>,
+    /// Whether the last turn-boundary step scanned was an incoming tree `SYSTEM_MESSAGE` (an
+    /// inter-agent message or a `sender=system` sub-agent idle notice) without a subsequent
+    /// `PLANNER_RESPONSE` or `USER_INPUT`.
+    pub tail_is_tree_wakeup: Option<bool>,
 }
 
 #[cfg(test)]
@@ -1007,7 +1267,9 @@ fn created_by(step: &Value) -> Option<String> {
 }
 
 /// Parses `[Message] ` headers from a `SYSTEM_MESSAGE`: bare UUID senders are inter-agent messages
-/// read by this conversation, while `<uuid>/task-<id>` senders are background task notifications.
+/// read by this conversation, `<uuid>/task-<id>` senders are background task notifications, and
+/// `sender=system` `"Subagent <uuid> has gone idle"` records that the parent read a child's
+/// automatic idle notice.
 fn parse_system_messages(content: &str, found: &mut Found) {
     for message in antigravity_parse_system_messages(content) {
         match message {
@@ -1016,13 +1278,35 @@ fn parse_system_messages(content: &str, found: &mut Found) {
             AntigravitySystemMessage::TaskEnded(task_id) => found.tasks_ended.push(task_id),
         }
     }
+    for line in content.lines() {
+        let Some(rest) = line.strip_prefix(MESSAGE) else {
+            continue;
+        };
+        if !rest.contains(" sender=system ") {
+            continue;
+        }
+        let Some(after) = rest.split(" content=Subagent ").nth(1) else {
+            continue;
+        };
+        let Some(uuid_token) = after
+            .strip_suffix(" has gone idle")
+            .or_else(|| after.split_once(" has gone idle").map(|(head, _)| head))
+        else {
+            continue;
+        };
+        if let Some(child_id) = normalized(uuid_token) {
+            found.idle_notices_read.push(child_id);
+        }
+    }
 }
 
 fn scan_line(line: &str, found: &mut Found) {
     if !(line.contains(CREATED)
         || line.contains(BG_TASK_STARTED)
         || line.contains("send_message")
-        || line.contains(MESSAGE))
+        || line.contains(MESSAGE)
+        || line.contains("\"PLANNER_RESPONSE\"")
+        || line.contains("\"USER_INPUT\""))
     {
         return;
     }
@@ -1044,6 +1328,7 @@ fn scan_line(line: &str, found: &mut Found) {
     if status != Some("DONE") {
         return;
     }
+    found.saw_steps = true;
     match step.get("type").and_then(Value::as_str) {
         Some("GENERIC") => {
             if let Some(child) = created_by(&step) {
@@ -1051,20 +1336,41 @@ fn scan_line(line: &str, found: &mut Found) {
             }
         }
         Some("PLANNER_RESPONSE") => {
+            found.tail_is_tree_wakeup = Some(false);
             let calls = step.get("tool_calls").and_then(Value::as_array);
+            let mut sent_recipients = Vec::new();
+            let mut has_other_tool = false;
             for call in calls.into_iter().flatten() {
                 if call.get("name").and_then(Value::as_str) == Some("send_message") {
                     if let Some(recipient) = call["args"]["Recipient"].as_str().and_then(normalized)
                     {
-                        found.sent.push((recipient, step_at));
+                        found.sent.push((recipient.clone(), step_at));
+                        sent_recipients.push(recipient);
                     }
+                } else {
+                    has_other_tool = true;
                 }
+            }
+            if has_other_tool {
+                found.last_notified = Some(Vec::new());
+            } else if !sent_recipients.is_empty() {
+                found.last_notified = Some(sent_recipients);
             }
         }
         Some("SYSTEM_MESSAGE") => {
+            found.last_notified = Some(Vec::new());
             if let Some(content) = step.get("content").and_then(Value::as_str) {
+                let prev_reads = found.read.len();
+                let prev_idle = found.idle_notices_read.len();
                 parse_system_messages(content, found);
+                if found.read.len() > prev_reads || found.idle_notices_read.len() > prev_idle {
+                    found.tail_is_tree_wakeup = Some(true);
+                }
             }
+        }
+        Some("USER_INPUT") => {
+            found.last_notified = Some(Vec::new());
+            found.tail_is_tree_wakeup = Some(false);
         }
         _ => {}
     }
@@ -1103,26 +1409,45 @@ fn scan_file(path: &Path, from: u64) -> (Found, u64, bool) {
     (found, start + consumed as u64, restarted)
 }
 
+/// Reads what `id`'s transcript gained since the last look using offset CAS so concurrent scans
+/// never double-count messages or tasks. Returns any newly linked sub-agent IDs.
+async fn refresh_one(state: &Arc<ServerState>, id: &str) -> Vec<String> {
+    let Some(path) = state.antigravity_trees.transcript(id) else {
+        return Vec::new();
+    };
+    for _ in 0..4 {
+        let from = state.antigravity_trees.offset(id);
+        let scan_path = path.clone();
+        let Ok((found, offset, restarted)) =
+            tokio::task::spawn_blocking(move || scan_file(&scan_path, from)).await
+        else {
+            return Vec::new();
+        };
+        match state
+            .antigravity_trees
+            .apply_cas(id, from, found, offset, restarted)
+        {
+            Ok(linked) => {
+                for child in &linked {
+                    if state.agents.forget_session(AgentKind::Antigravity, child) {
+                        state.agents.persist();
+                        broadcast_agents_state(state);
+                    }
+                }
+                return linked;
+            }
+            Err(()) => continue,
+        }
+    }
+    Vec::new()
+}
+
 /// Reads what the transcripts of `ids` gained since the last look. A conversation found to be a
 /// sub-agent stops being a session of its own: its record, which a hook of its own may already
 /// have created, is dropped.
 async fn refresh(state: &Arc<ServerState>, ids: Vec<String>) {
     for id in ids {
-        let Some(path) = state.antigravity_trees.transcript(&id) else {
-            continue;
-        };
-        let from = state.antigravity_trees.offset(&id);
-        let Ok((found, offset, restarted)) =
-            tokio::task::spawn_blocking(move || scan_file(&path, from)).await
-        else {
-            continue;
-        };
-        for child in state.antigravity_trees.apply(&id, found, offset, restarted) {
-            if state.agents.forget_session(AgentKind::Antigravity, &child) {
-                state.agents.persist();
-                broadcast_agents_state(state);
-            }
-        }
+        let _ = refresh_one(state, &id).await;
     }
 }
 
@@ -1133,6 +1458,7 @@ pub(super) struct Folded {
     seen: Seen,
     root: Option<String>,
     generation: u64,
+    seq: u64,
     /// A child's final Stop can unblock its root in `record`, before the scan.
     parked_before_final: Option<bool>,
     /// The event may have named a sub-agent (a session start has no transcript yet).
@@ -1157,7 +1483,7 @@ pub(super) fn record(
         _ => return None,
     };
     let parked_before_final =
-        (seen == Seen::Final).then(|| state.antigravity_trees.parked_on_tasks(id));
+        (seen == Seen::Final).then(|| state.antigravity_trees.parked_for_wakeup(id));
     let recorded = state.antigravity_trees.record(id, seen.clone());
     if let (true, Some(root)) = (recorded.child, recorded.root.as_deref()) {
         state
@@ -1169,6 +1495,7 @@ pub(super) fn record(
         seen,
         root: recorded.root,
         generation: recorded.generation,
+        seq: recorded.seq,
         parked_before_final,
         scan: event != LifecycleEvent::SessionStart,
     })
@@ -1182,13 +1509,24 @@ pub(super) async fn follow_up(state: &Arc<ServerState>, id: &str, folded: Folded
     let mut child = folded.child;
     let was_parked = folded
         .parked_before_final
-        .unwrap_or_else(|| state.antigravity_trees.parked_on_tasks(id));
+        .unwrap_or_else(|| state.antigravity_trees.parked_for_wakeup(id));
     if folded.scan {
+        // Abort before scanning if a newer event or retirement superseded an unlinked event, so
+        // a delayed follow-up cannot discover and link phantom running descendants after close.
+        if root.is_none() && !state.antigravity_trees.is_latest_seq(id, folded.seq) {
+            return;
+        }
         refresh(state, vec![id.to_string()]).await;
         // The event itself may be what made the conversation a root: a `Stop` can be the first
-        // thing to show its sub-agents.
+        // thing to show its sub-agents. Replay only if no newer event arrived while scanning.
         if root.is_none() && state.antigravity_trees.in_tree(id) {
-            let recorded = state.antigravity_trees.record(id, folded.seen.clone());
+            let Some(recorded) = state.antigravity_trees.record_first_link_if_latest(
+                id,
+                folded.seen.clone(),
+                folded.seq,
+            ) else {
+                return;
+            };
             root = recorded.root;
             generation = recorded.generation;
             child = recorded.child;
@@ -1218,21 +1556,61 @@ pub(super) async fn follow_up(state: &Arc<ServerState>, id: &str, folded: Folded
 }
 
 /// Answers a `Stop` hook that wants to confirm the end of `id`'s turn.
-pub(super) async fn gate(
-    state: &Arc<ServerState>,
-    id: &str,
-    event: LifecycleEvent,
-    observation: Option<&Observation>,
-) -> Gate {
+pub(super) async fn gate(state: &Arc<ServerState>, id: &str, event: LifecycleEvent) -> Gate {
+    if event != LifecycleEvent::TurnEnd {
+        return Gate::Skip;
+    }
+    // Scan active Antigravity roots first, then running folded descendants, and only then
+    // historical descendants so accumulated finished sub-agents in another tree cannot exhaust
+    // the scan budget before an active root or live parent is checked.
+    if !state.antigravity_trees.is_child(id) {
+        let active_roots: Vec<String> = state
+            .agents
+            .active_session_ids()
+            .into_iter()
+            .filter(|sid| sid != id && state.agents.has_active_session(AgentKind::Antigravity, sid))
+            .collect();
+        let mut seen = HashSet::new();
+        let mut queue = std::collections::VecDeque::new();
+        let mut running_desc = Vec::new();
+        let mut historical_desc = Vec::new();
+        for sid in active_roots {
+            if seen.insert(sid.clone()) {
+                queue.push_back(sid.clone());
+            }
+            let (running, historical) = state.antigravity_trees.descendants_by_running(&sid);
+            running_desc.extend(running);
+            historical_desc.extend(historical);
+        }
+        for sid in running_desc.into_iter().chain(historical_desc) {
+            if sid != id && seen.insert(sid.clone()) {
+                queue.push_back(sid);
+            }
+        }
+        let mut scanned = 0usize;
+        while let Some(candidate) = queue.pop_front() {
+            if scanned >= 64 || state.antigravity_trees.is_child(id) {
+                break;
+            }
+            scanned += 1;
+            for child in refresh_one(state, &candidate).await {
+                if child != id && seen.insert(child.clone()) {
+                    // Newly linked children are fresh and should be explored ahead of historical ones.
+                    queue.push_front(child);
+                }
+            }
+        }
+        if !state.antigravity_trees.is_child(id) {
+            let _ = refresh_one(state, id).await;
+        }
+    }
+    if state.antigravity_trees.is_child(id) {
+        return Gate::Skip;
+    }
     // What the conversation created so far, then what the whole tree sent and read.
-    refresh(state, vec![id.to_string()]).await;
     refresh(state, state.antigravity_trees.tree_of(id)).await;
     super::inbox::refresh_note_modes(state);
-    state.antigravity_trees.gate(
-        id,
-        event == LifecycleEvent::TurnEnd,
-        observation.and_then(|o| o.deferred_end.clone()),
-    )
+    state.antigravity_trees.gate(id, true)
 }
 
 /// Ends what time alone has decided; called with the registry's own periodic sweeps.
@@ -1247,7 +1625,7 @@ fn end_turn(state: &Arc<ServerState>, root: &str, end: TurnResult) {
         result: Some(end),
         ..Observation::default()
     };
-    super::agent_control::apply(
+    super::agent_control::apply_if_active(
         state,
         AgentKind::Antigravity,
         root,
@@ -1469,38 +1847,42 @@ mod tests {
     #[test]
     fn events_outside_every_tree_are_left_alone() {
         let trees = Trees::default();
-        assert_eq!(trees.record(ROOT, Seen::Running), Recorded::default());
-        assert_eq!(trees.record(ROOT, Seen::Final), Recorded::default());
+        let first = trees.record(ROOT, Seen::Running);
+        assert!(!first.child && first.root.is_none() && first.generation == 0 && first.seq > 0);
+        let second = trees.record(ROOT, Seen::Final);
+        assert!(!second.child && second.root.is_none() && second.seq > first.seq);
         assert!(trees.settle(ROOT).is_none());
     }
 
     #[test]
-    fn a_child_that_finished_before_linking_does_not_hold_the_parent() {
+    fn a_child_that_finished_before_linking_links_as_idle_and_allows_settlement() {
         let trees = Trees::default();
-        assert_eq!(trees.record(CHILD, Seen::Final), Recorded::default());
+        let recorded = trees.record(CHILD, Seen::Final);
+        assert!(!recorded.child && recorded.root.is_none());
         assert!(trees.link_at(ROOT, CHILD, Some(SystemTime::now())));
         assert!(!trees.has_running_descendants(ROOT));
-        assert!(matches!(
-            trees.gate(ROOT, false, Some(end(TurnOutcome::Completed))),
-            Gate::Card
-        ));
+        assert!(is_skip(&trees.gate(ROOT, false)));
+        assert!(is_card(&trees.gate(ROOT, true)));
+        trees.record(ROOT, Seen::Waiting(end(TurnOutcome::Completed)));
+        assert!(trees.settle(ROOT).is_some());
+        assert!(!trees.is_paused(ROOT));
     }
 
     #[test]
-    fn a_child_that_resumed_before_linking_holds_the_parent() {
+    fn a_child_that_resumed_before_linking_stays_running_without_holding_the_gate() {
         let trees = Trees::default();
         trees.record(CHILD, Seen::Final);
         trees.record(CHILD, Seen::Running);
         assert!(trees.link_at(ROOT, CHILD, Some(SystemTime::now())));
         assert!(trees.has_running_descendants(ROOT));
-        assert!(matches!(
-            trees.gate(ROOT, false, Some(end(TurnOutcome::Completed))),
-            Gate::Hold(_)
-        ));
+        assert!(is_skip(&trees.gate(ROOT, false)));
+        trees.record(ROOT, Seen::Waiting(end(TurnOutcome::Completed)));
+        assert!(trees.settle(ROOT).is_none());
+        assert!(trees.parked_for_wakeup(ROOT));
     }
 
     #[test]
-    fn nested_fast_child_that_owned_subtree_does_not_hold_grandparent() {
+    fn nested_fast_child_that_owned_subtree_links_as_idle_under_grandparent() {
         const GRANDCHILD: &str = "grandchild";
         let trees = Trees::default();
         assert!(trees.link_at(CHILD, GRANDCHILD, Some(SystemTime::now())));
@@ -1508,10 +1890,8 @@ mod tests {
         trees.record(CHILD, Seen::Final);
         assert!(trees.link_at(ROOT, CHILD, Some(SystemTime::now())));
         assert!(!trees.has_running_descendants(ROOT));
-        assert!(matches!(
-            trees.gate(ROOT, false, Some(end(TurnOutcome::Completed))),
-            Gate::Card
-        ));
+        assert!(is_skip(&trees.gate(ROOT, false)));
+        assert!(is_card(&trees.gate(ROOT, true)));
     }
 
     /// A root that stopped with work left, and its sub-agent.
@@ -1528,14 +1908,9 @@ mod tests {
         // The sub-agent has not said a word yet, and the root still waits.
         assert!(trees.settle(ROOT).is_none());
         let recorded = trees.record(CHILD, Seen::Running);
-        assert_eq!(
-            recorded,
-            Recorded {
-                child: true,
-                root: Some(ROOT.into()),
-                generation: 0,
-            }
-        );
+        assert!(recorded.child);
+        assert_eq!(recorded.root.as_deref(), Some(ROOT));
+        assert_eq!(recorded.generation, 0);
         assert!(trees.settle(ROOT).is_none());
         trees.record(CHILD, Seen::Waiting(end(TurnOutcome::Completed)));
         assert!(
@@ -1673,79 +2048,35 @@ mod tests {
     #[test]
     fn a_conversation_without_sub_agents_asks_only_when_it_is_really_done() {
         let trees = Trees::default();
-        assert!(is_card(&trees.gate(ROOT, true, None)));
+        assert!(is_card(&trees.gate(ROOT, true)));
         // A Stop that left a background task running is not an end to confirm.
-        assert!(is_skip(&trees.gate(
-            ROOT,
-            false,
-            Some(end(TurnOutcome::Completed))
-        )));
+        assert!(is_skip(&trees.gate(ROOT, false)));
     }
 
     #[test]
     fn a_sub_agent_never_raises_a_card() {
         let trees = waiting_tree();
-        assert!(is_skip(&trees.gate(CHILD, true, None)));
-        assert!(is_skip(&trees.gate(CHILD, false, None)));
+        assert!(is_skip(&trees.gate(CHILD, true)));
+        assert!(is_skip(&trees.gate(CHILD, false)));
     }
 
     #[test]
-    fn a_root_with_a_running_sub_agent_waits_and_is_then_told_to_ask() {
+    fn a_root_with_a_running_sub_agent_skips_the_gate_and_settles_on_child_end() {
         let trees = waiting_tree();
         trees.record(CHILD, Seen::Running);
-        let Gate::Hold(mut wait) = trees.gate(ROOT, false, Some(end(TurnOutcome::Completed)))
-        else {
-            panic!("a sub-agent is still running");
-        };
-        assert!(wait.try_recv().is_err(), "nothing to say yet");
+        assert!(is_skip(&trees.gate(ROOT, false)));
+        assert!(trees.is_paused(ROOT));
+        assert!(trees.parked_for_wakeup(ROOT));
+        assert!(!trees.parked_on_tasks(ROOT));
+        assert!(trees.settle(ROOT).is_none());
         trees.record(CHILD, Seen::Final);
-        // The root did not settle: the hook that was waiting asks the human, and decides.
+        assert_eq!(
+            trees.settle(ROOT).map(|result| result.outcome),
+            Some(TurnOutcome::Completed)
+        );
+        assert!(!trees.is_paused(ROOT));
+        assert!(!trees.parked_for_wakeup(ROOT));
         assert!(trees.settle(ROOT).is_none());
-        assert!(matches!(wait.try_recv(), Ok(StopGateOutcome::Release)));
-        // Nothing is left to settle behind the card's back.
-        assert!(trees.settle(ROOT).is_none());
-    }
-
-    #[test]
-    fn a_waiting_hook_is_told_not_to_ask_when_a_message_still_wakes_the_root() {
-        let trees = waiting_tree();
-        trees.record(CHILD, Seen::Running);
-        let Gate::Hold(mut wait) = trees.gate(ROOT, false, Some(end(TurnOutcome::Completed)))
-        else {
-            panic!("a sub-agent is still running");
-        };
-        // The sub-agent sent its result and finished while the root sat in the hook.
-        trees.apply(CHILD, found(&[], &[ROOT], &[]), 10, false);
-        trees.record(CHILD, Seen::Final);
-        assert!(trees.settle(ROOT).is_none());
-        assert!(matches!(wait.try_recv(), Ok(StopGateOutcome::Skip)));
-        // The root's own end is not settled yet: it wakes for the message first.
-        assert!(trees.settle(ROOT).is_none());
-    }
-
-    #[test]
-    fn a_waiting_hook_is_released_when_the_root_works_again() {
-        let trees = waiting_tree();
-        trees.record(CHILD, Seen::Running);
-        let Gate::Hold(mut wait) = trees.gate(ROOT, false, Some(end(TurnOutcome::Completed)))
-        else {
-            panic!("a sub-agent is still running");
-        };
-        trees.record(ROOT, Seen::Running);
-        assert!(matches!(wait.try_recv(), Ok(StopGateOutcome::Skip)));
-    }
-
-    #[test]
-    fn a_hook_that_gave_up_waiting_does_not_hold_the_turn() {
-        let trees = waiting_tree();
-        trees.record(CHILD, Seen::Running);
-        let Gate::Hold(wait) = trees.gate(ROOT, false, Some(end(TurnOutcome::Completed))) else {
-            panic!("a sub-agent is still running");
-        };
-        // The hook was killed: nobody listens any more.
-        drop(wait);
-        trees.record(CHILD, Seen::Final);
-        assert!(trees.settle(ROOT).is_some(), "the turn ends without a card");
     }
 
     #[test]
@@ -1753,20 +2084,17 @@ mod tests {
         let trees = waiting_tree();
         trees.record(CHILD, Seen::Final);
         trees.apply(CHILD, found(&[], &[ROOT], &[]), 10, false);
-        assert!(is_skip(&trees.gate(ROOT, true, None)));
+        assert!(is_skip(&trees.gate(ROOT, true)));
         trees.apply(ROOT, found(&[], &[], &[CHILD]), 10, false);
-        assert!(is_card(&trees.gate(ROOT, true, None)));
+        assert!(is_card(&trees.gate(ROOT, true)));
     }
 
     #[test]
-    fn an_idle_tree_asks_at_once() {
+    fn a_nonfinal_stop_with_idle_tree_skips_and_only_final_stop_asks() {
         let trees = waiting_tree();
         trees.record(CHILD, Seen::Final);
-        assert!(is_card(&trees.gate(
-            ROOT,
-            false,
-            Some(end(TurnOutcome::Completed))
-        )));
+        assert!(is_skip(&trees.gate(ROOT, false)));
+        assert!(is_card(&trees.gate(ROOT, true)));
     }
 
     #[test]
@@ -1857,11 +2185,7 @@ mod tests {
         // sub-agent must neither settle the turn nor trigger Stop confirmation.
         trees.record(ROOT, Seen::Waiting(end(TurnOutcome::Completed)));
         assert!(trees.settle(ROOT).is_none());
-        assert!(is_skip(&trees.gate(
-            ROOT,
-            false,
-            Some(end(TurnOutcome::Completed))
-        )));
+        assert!(is_skip(&trees.gate(ROOT, false)));
     }
 
     #[test]
@@ -1875,11 +2199,7 @@ mod tests {
         trees.apply(ROOT, started, 10, false);
 
         // With a background task running, the gate skips instead of holding or confirming.
-        assert!(is_skip(&trees.gate(
-            ROOT,
-            false,
-            Some(end(TurnOutcome::Completed))
-        )));
+        assert!(is_skip(&trees.gate(ROOT, false)));
         trees.record(ROOT, Seen::Waiting(end(TurnOutcome::Completed)));
         trees.record(CHILD, Seen::Final);
         assert!(
@@ -1969,7 +2289,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn follow_up_respects_activity_backoff_until_a_child_unblocks_the_root() {
+    async fn follow_up_respects_activity_backoff_until_unread_message_unblocks_the_root() {
         let dir = tempfile::tempdir().unwrap();
         let state = supervisor_with_queued_inbox(dir.path());
         refresh(&state, vec![ROOT.into()]).await;
@@ -1984,10 +2304,29 @@ mod tests {
         assert!(routing.lock().unwrap().in_flight.is_empty());
         assert_eq!(routing.lock().unwrap().retries[&sup].next_at, next_at);
 
+        // Linking a running sub-agent keeps the paused root wakeable while parked_on_tasks stays false.
         state.antigravity_trees.link(ROOT, GRANDCHILD);
         assert!(!state.antigravity_trees.parked_on_tasks(ROOT));
+        assert!(state.antigravity_trees.parked_for_wakeup(ROOT));
         let child = record(&state, GRANDCHILD, LifecycleEvent::TurnEnd, None).unwrap();
         follow_up(&state, GRANDCHILD, child).await;
+        assert!(routing.lock().unwrap().in_flight.is_empty());
+        assert_eq!(routing.lock().unwrap().retries[&sup].next_at, next_at);
+
+        // An unread tree message blocks wakeup; clearing it via transcript scan wakes immediately.
+        state
+            .antigravity_trees
+            .apply(GRANDCHILD, found(&[], &[ROOT], &[]), 10, false);
+        assert!(!state.antigravity_trees.parked_for_wakeup(ROOT));
+        assert_eq!(
+            state.antigravity_trees.wake_parking_blocker(ROOT),
+            Some("pausedUnreadTreeMessage")
+        );
+        let child_msg = record(&state, GRANDCHILD, LifecycleEvent::TurnEnd, None).unwrap();
+        state
+            .antigravity_trees
+            .apply(ROOT, found(&[], &[], &[GRANDCHILD]), 10, false);
+        follow_up(&state, GRANDCHILD, child_msg).await;
         assert!(routing.lock().unwrap().in_flight.contains(&sup));
         state.collab_notify.notified().await;
         assert_eq!(routing.lock().unwrap().retries[&sup].attempts, 2);
@@ -2037,15 +2376,43 @@ mod tests {
 
     #[test]
     fn checkpoint_preserves_early_finals_and_accepts_older_snapshots() {
+        let dir = tempfile::tempdir().unwrap();
+        let child_log = dir.path().join(format!(
+            ".gemini/antigravity-cli/brain/{CHILD}/.system_generated/logs/transcript_full.jsonl"
+        ));
+        std::fs::create_dir_all(child_log.parent().unwrap()).unwrap();
+        let sent_step = serde_json::json!({
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "content": "",
+            "tool_calls": [{"name": "send_message", "args": {"Recipient": ROOT, "Message": "hi"}}],
+        });
+        std::fs::write(&child_log, format!("{sent_step}\n")).unwrap();
+
         let original = Trees::default();
+        original.look_in(dir.path());
+        let (found_child, offset, restarted) = scan_file(&child_log, 0);
+        assert!(offset > 0 && !restarted);
+        original.apply(CHILD, found_child, offset, restarted);
         original.record(CHILD, Seen::Final);
         let mut snapshot = serde_json::to_value(original.checkpoint()).unwrap();
         let restored = Trees::default();
         restored.restore(serde_json::from_value(snapshot.clone()).unwrap());
+        assert_eq!(restored.offset(CHILD), offset);
         assert!(restored.link(ROOT, CHILD));
         assert!(!restored.has_running_descendants(ROOT));
+        // Rescanning from the preserved offset must not double-count the child's send_message.
+        let (rescan, offset2, restarted2) = scan_file(&child_log, restored.offset(CHILD));
+        assert_eq!(offset2, offset);
+        restored.apply(CHILD, rescan, offset2, restarted2);
+        restored.apply(ROOT, found(&[], &[], &[CHILD]), 10, false);
+        assert!(
+            !restored.lock().unread(ROOT),
+            "one read must cover the single pre-handoff send_message"
+        );
 
         snapshot.as_object_mut().unwrap().remove("early_finals");
+        snapshot.as_object_mut().unwrap().remove("tails");
         let legacy = Trees::default();
         legacy.restore(serde_json::from_value(snapshot).unwrap());
         assert!(legacy.link(ROOT, CHILD));
@@ -2186,28 +2553,12 @@ mod tests {
         trees.apply(ROOT, found, 10, false);
         trees.record(ROOT, Seen::Waiting(end(TurnOutcome::Completed)));
         assert!(!trees.parked_on_tasks(ROOT));
+        assert!(trees.parked_for_wakeup(ROOT));
         // Once the sub-agent is done only the task is left. A sub-agent is parked as its root is.
         trees.record(CHILD, Seen::Final);
         assert!(trees.parked_on_tasks(ROOT));
         assert!(trees.parked_on_tasks(CHILD));
-    }
-
-    #[test]
-    fn a_held_gate_skips_if_a_background_task_is_still_running_when_the_subagent_ends() {
-        let trees = waiting_tree();
-        trees.record(CHILD, Seen::Running);
-        let Gate::Hold(mut wait) = trees.gate(ROOT, false, Some(end(TurnOutcome::Completed)))
-        else {
-            panic!("a sub-agent is still running");
-        };
-        let mut started = Found::default();
-        started
-            .tasks_started
-            .push((format!("{ROOT}/task-42"), None));
-        trees.apply(ROOT, started, 10, false);
-        trees.record(CHILD, Seen::Final);
-        assert!(trees.settle(ROOT).is_none());
-        assert!(matches!(wait.try_recv(), Ok(StopGateOutcome::Skip)));
+        assert!(trees.parked_for_wakeup(ROOT));
     }
 
     #[test]
@@ -2231,26 +2582,24 @@ mod tests {
     }
 
     #[test]
-    fn out_of_order_child_stop_only_applies_within_grace_and_same_turn() {
+    fn out_of_order_child_stop_settles_only_within_grace_and_same_turn() {
         let trees = Trees::default();
         trees.link(ROOT, CHILD);
         trees.record(ROOT, Seen::Running);
         trees.record(CHILD, Seen::Final);
-        // Within grace in the same turn: the gate confirms.
-        assert!(is_card(&trees.gate(
-            ROOT,
-            false,
-            Some(end(TurnOutcome::Completed))
-        )));
+        // Non-final Stop always skips the confirmation gate even within grace.
+        assert!(is_skip(&trees.gate(ROOT, false)));
+        // Within grace in the same turn: Waiting arms deferred settlement to idle.
+        trees.record(ROOT, Seen::Waiting(end(TurnOutcome::Completed)));
+        assert!(trees.settle(ROOT).is_some());
+        assert!(!trees.is_paused(ROOT));
         // Once the grace window has elapsed, a later `fullyIdle == false` is treated as a
         // background task pause, not as that finished sub-agent.
         trees.lock().nodes.get_mut(CHILD).unwrap().ended_at =
             Some(Instant::now() - CHILD_FINAL_RACE_GRACE - Duration::from_secs(1));
-        assert!(is_skip(&trees.gate(
-            ROOT,
-            false,
-            Some(end(TurnOutcome::Completed))
-        )));
+        trees.record(ROOT, Seen::Waiting(end(TurnOutcome::Completed)));
+        assert!(trees.settle(ROOT).is_none());
+        assert!(is_skip(&trees.gate(ROOT, false)));
     }
 
     #[test]
@@ -2286,6 +2635,241 @@ mod tests {
         trees.sweep();
         assert!(trees.is_paused(ROOT));
         assert!(trees.parked_on_tasks(ROOT));
+    }
+
+    #[test]
+    fn nonfinal_stop_with_running_subagent_skips_instead_of_holding() {
+        let trees = waiting_tree();
+        trees.record(CHILD, Seen::Running);
+        assert!(is_skip(&trees.gate(ROOT, false)));
+    }
+
+    #[tokio::test]
+    async fn follow_up_wakes_queued_inbox_when_stop_discovers_running_subagent() {
+        use super::super::collab::observe_lifecycle;
+        use crate::agents::collab::supervision::INBOX_TAG;
+        use AgentKind::{Antigravity, Pi};
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        state.config.lock().unwrap().agent_collaboration.enabled = true;
+        state.antigravity_trees.look_in(dir.path());
+        let path = dir.path().join(format!(
+            ".gemini/antigravity-cli/brain/{ROOT}/.system_generated/logs/transcript_full.jsonl"
+        ));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let created = serde_json::json!({
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": format!("{CREATED}\n{}", serde_json::json!({"conversationId": CHILD}))
+        });
+        std::fs::write(&path, format!("{created}\n")).unwrap();
+
+        state.agents.upsert_working(Antigravity, ROOT, None, None);
+        state.agents.upsert_working(Pi, GRANDCHILD, None, None);
+        state
+            .agents
+            .set_supervisor(Pi, GRANDCHILD, Antigravity, ROOT)
+            .unwrap();
+        assert!(observe_lifecycle(
+            &state,
+            Pi,
+            GRANDCHILD,
+            LifecycleEvent::TurnEnd,
+            false
+        ));
+        assert!(state.interject.has_tagged_notice(ROOT, INBOX_TAG));
+
+        let folded = nonfinal_stop(&state);
+        assert!(folded.root.is_none());
+        let routing = &state.collab_supervision.routing;
+        assert!(routing.lock().unwrap().in_flight.is_empty());
+
+        follow_up(&state, ROOT, folded).await;
+        assert!(state.antigravity_trees.has_running_descendants(ROOT));
+        assert!(!state.antigravity_trees.parked_on_tasks(ROOT));
+        let sup = (AgentKind::Antigravity, ROOT.to_owned());
+        assert!(routing.lock().unwrap().in_flight.contains(&sup));
+        state.collab_notify.notified().await;
+        assert_eq!(routing.lock().unwrap().retries[&sup].attempts, 1);
+    }
+
+    #[test]
+    fn silent_child_finish_holds_settlement_until_parent_wakes_or_grace_expires() {
+        let trees = Trees::default();
+        trees.link(ROOT, CHILD);
+        trees.record(ROOT, Seen::Running);
+        trees.record(ROOT, Seen::Waiting(end(TurnOutcome::Completed)));
+
+        // Case B child ran a tool and ended silently without calling send_message.
+        let mut child_found = Found::default();
+        let work_step = serde_json::json!({
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "content": "",
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "sleep 3"}}],
+        });
+        let reply_step = serde_json::json!({
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "content": "SILENT_END",
+        });
+        scan_line(&work_step.to_string(), &mut child_found);
+        scan_line(&reply_step.to_string(), &mut child_found);
+        trees.apply(CHILD, child_found, 100, false);
+        trees.record(CHILD, Seen::Final);
+
+        // Must NOT settle immediately while agy's automatic `Subagent has gone idle` is arriving.
+        assert!(trees.settle(ROOT).is_none());
+        assert!(trees.is_paused(ROOT));
+        assert_eq!(
+            trees.wake_parking_blocker(ROOT),
+            Some("pausedUnreadTreeMessage")
+        );
+
+        // Older hosts that never emit a system idle notice still settle after IDLE_NOTICE_GRACE.
+        trees.age_for_test(IDLE_NOTICE_GRACE + Duration::from_secs(1));
+        assert_eq!(
+            trees.settle(ROOT).map(|r| r.outcome),
+            Some(TurnOutcome::Completed)
+        );
+        assert!(!trees.is_paused(ROOT));
+    }
+
+    #[test]
+    fn fast_root_after_child_send_message_settles_immediately() {
+        let trees = Trees::default();
+        trees.link(ROOT, CHILD);
+        trees.record(ROOT, Seen::Running);
+
+        // A_fast_root child called send_message as its final tool, then streamed prose.
+        let mut child_found = Found::default();
+        let send_step = serde_json::json!({
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "content": "",
+            "tool_calls": [{"name": "send_message", "args": {"Recipient": ROOT, "Message": "PING"}}],
+        });
+        let prose_step = serde_json::json!({
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "content": "Long final summary...",
+        });
+        scan_line(&send_step.to_string(), &mut child_found);
+        scan_line(&prose_step.to_string(), &mut child_found);
+        trees.apply(CHILD, child_found, 100, false);
+        // Root already read the child's message and paused before child finished streaming.
+        trees.apply(ROOT, found(&[], &[], &[CHILD]), 100, false);
+        trees.record(ROOT, Seen::Waiting(end(TurnOutcome::Completed)));
+        trees.record(CHILD, Seen::Final);
+
+        assert_eq!(
+            trees.settle(ROOT).map(|r| r.outcome),
+            Some(TurnOutcome::Completed)
+        );
+        assert!(!trees.is_paused(ROOT));
+    }
+
+    #[tokio::test]
+    async fn stale_first_link_follow_up_does_not_overwrite_newer_steer() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        state.antigravity_trees.look_in(dir.path());
+        let path = dir.path().join(format!(
+            ".gemini/antigravity-cli/brain/{ROOT}/.system_generated/logs/transcript_full.jsonl"
+        ));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let created = serde_json::json!({
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": format!("{CREATED}\n{}", serde_json::json!({"conversationId": CHILD}))
+        });
+        std::fs::write(&path, format!("{created}\n")).unwrap();
+
+        // Capture an unlinked Waiting event before its follow-up scans the transcript.
+        let stale_folded = nonfinal_stop(&state);
+        assert!(stale_folded.root.is_none());
+
+        // A newer steer arrives, clears paused, and links the child first.
+        let steer_folded = record(&state, ROOT, LifecycleEvent::TurnStart, None).unwrap();
+        follow_up(&state, ROOT, steer_folded).await;
+        assert!(state.antigravity_trees.in_tree(ROOT));
+        assert!(!state.antigravity_trees.is_paused(ROOT));
+
+        // Resuming the older Waiting follow-up must NOT re-pause the active turn or arm end.
+        follow_up(&state, ROOT, stale_folded).await;
+        assert!(!state.antigravity_trees.is_paused(ROOT));
+        assert!(!state.antigravity_trees.parked_for_wakeup(ROOT));
+        state.antigravity_trees.record(CHILD, Seen::Final);
+        assert!(state.antigravity_trees.settle(ROOT).is_none());
+    }
+
+    #[test]
+    fn concurrent_transcript_scans_of_same_offset_do_not_double_count_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let child_log = dir.path().join("child.jsonl");
+        let sent_step = serde_json::json!({
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "content": "",
+            "tool_calls": [{"name": "send_message", "args": {"Recipient": ROOT, "Message": "hi"}}],
+        });
+        std::fs::write(&child_log, format!("{sent_step}\n")).unwrap();
+
+        let trees = Trees::default();
+        trees.link(ROOT, CHILD);
+        let from = trees.offset(CHILD);
+        // Simulate two concurrent scans observing the same starting offset before either commits.
+        let (found_a, offset_a, restarted_a) = scan_file(&child_log, from);
+        let (found_b, offset_b, restarted_b) = scan_file(&child_log, from);
+        assert!(trees
+            .apply_cas(CHILD, from, found_a, offset_a, restarted_a)
+            .is_ok());
+        assert!(trees
+            .apply_cas(CHILD, from, found_b, offset_b, restarted_b)
+            .is_err());
+
+        // One ROOT read must cover the single message (sent == 1, read == 1 -> no phantom unread).
+        trees.apply(ROOT, found(&[], &[], &[CHILD]), 10, false);
+        assert!(!trees.lock().unread(ROOT));
+    }
+
+    #[tokio::test]
+    async fn retirement_between_first_link_record_and_follow_up_blocks_stale_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        state.antigravity_trees.look_in(dir.path());
+        let path = dir.path().join(format!(
+            ".gemini/antigravity-cli/brain/{ROOT}/.system_generated/logs/transcript_full.jsonl"
+        ));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let created = serde_json::json!({
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": format!("{CREATED}\n{}", serde_json::json!({"conversationId": CHILD}))
+        });
+        std::fs::write(&path, format!("{created}\n")).unwrap();
+
+        let stale_folded = nonfinal_stop(&state);
+        assert!(stale_folded.root.is_none());
+
+        // Owning session ends and retires before the earlier follow-up finishes scanning.
+        state.antigravity_trees.retire(ROOT);
+        assert!(!state.antigravity_trees.is_paused(ROOT));
+
+        follow_up(&state, ROOT, stale_folded).await;
+        assert!(!state.antigravity_trees.is_paused(ROOT));
+        assert!(!state.antigravity_trees.parked_for_wakeup(ROOT));
+        assert!(!state.antigravity_trees.has_running_descendants(ROOT));
+        assert!(state.antigravity_trees.settle(ROOT).is_none());
+
+        // Even if a scan was already in flight when retire() ran, linking under a retired root
+        // must never create a phantom running descendant.
+        let (found_created, offset, restarted) = scan_file(&path, 0);
+        let _ = state
+            .antigravity_trees
+            .apply_cas(ROOT, 0, found_created, offset, restarted);
+        assert!(!state.antigravity_trees.has_running_descendants(ROOT));
     }
 }
 

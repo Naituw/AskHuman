@@ -215,9 +215,8 @@ fn run_inner(args: &[String]) -> Option<Value> {
         return None;
     }
     if kind == AgentKind::Antigravity {
-        // A sub-agent's own Stop, or a pause for work that is still running, ends nothing the human
-        // is waiting for; the daemon knows which one this is and may first hold the hook until the
-        // sub-agents are done (spec D17).
+        // A sub-agent's own Stop, or any non-final Stop (`fullyIdle == false`), skips immediately
+        // without holding so the synchronous Stop hook never blocks steering or inbox wakes.
         match super::antigravity_hook::gate(&input) {
             super::antigravity_hook::Gate::Skip => {
                 report_turn_end(kind, session_id, cwd, &input);

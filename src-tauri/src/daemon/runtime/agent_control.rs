@@ -641,10 +641,13 @@ pub(super) fn effective_state(state: &ServerState, rec: &Value) -> EffectiveStat
         .as_str()
         .filter(|id| !id.is_empty())
         .is_some_and(|id| state.registry.ask(id).is_none_or(|entry| !entry.held));
+    let lifecycle = rec["state"].as_str().unwrap_or_default();
     EffectiveState::resolve(
-        rec["state"].as_str().unwrap_or_default(),
+        lifecycle,
         state.registry.waiting_for_session(sid) || waiting_request,
-        rec["kind"] == "antigravity" && state.antigravity_trees.parked_on_tasks(sid),
+        lifecycle != "ended"
+            && rec["kind"] == "antigravity"
+            && state.antigravity_trees.parked_for_wakeup(sid),
     )
 }
 
@@ -1776,7 +1779,9 @@ fn terminal_owner(
     let effective = EffectiveState::resolve(
         lifecycle,
         state.registry.waiting_for_session(sid),
-        kind == AgentKind::Antigravity && state.antigravity_trees.parked_on_tasks(sid),
+        owner.state != AgentState::Ended
+            && kind == AgentKind::Antigravity
+            && state.antigravity_trees.parked_for_wakeup(sid),
     );
     match mode {
         DeliveryMode::Idle => {
@@ -2114,6 +2119,32 @@ pub(super) fn apply(
     observation: Observation,
     cwd: Option<String>,
 ) {
+    apply_inner(state, kind, sid, event, observation, cwd, false);
+}
+
+/// Applies a deferred lifecycle transition only if the session is still active inside the
+/// `routing` lock, preventing an asynchronous settlement from racing explicit force-close or
+/// `SessionEnd` and reviving an ended record.
+pub(super) fn apply_if_active(
+    state: &Arc<ServerState>,
+    kind: AgentKind,
+    sid: &str,
+    event: LifecycleEvent,
+    observation: Observation,
+    cwd: Option<String>,
+) {
+    apply_inner(state, kind, sid, event, observation, cwd, true);
+}
+
+fn apply_inner(
+    state: &Arc<ServerState>,
+    kind: AgentKind,
+    sid: &str,
+    event: LifecycleEvent,
+    observation: Observation,
+    cwd: Option<String>,
+    require_active: bool,
+) {
     let started_control = state
         .agent_controls
         .started(
@@ -2134,6 +2165,9 @@ pub(super) fn apply(
         .is_some_and(|r| r.outcome.needs_attention());
     let (applied, turn_end_outcome) = {
         let mut routing = state.collab_supervision.routing.lock().unwrap();
+        if require_active && !state.agents.has_active_session(kind, sid) {
+            return;
+        }
         let applied =
             state
                 .agents
@@ -3510,6 +3544,153 @@ pub(super) mod tests {
         )
         .await;
         assert_eq!(rejected, DeliveryOutcome::rejected("nativeUnavailable"));
+        assert_eq!(state.interject.pending_count(sid), 0);
+    }
+
+    #[tokio::test]
+    async fn antigravity_paused_on_running_subagent_is_parked_and_steers_via_next_invocation() {
+        use crate::agents::messenger::DeliveryTier::NativeProtocol;
+        use crate::agents::result::{TurnOutcome, TurnResult};
+        use AgentKind::Antigravity;
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        let sid = "subagent-parked-root";
+        state.agents.apply_event(
+            Antigravity,
+            LifecycleEvent::TurnStart,
+            sid,
+            Some(4242),
+            None,
+            0,
+        );
+        state.agents.set_transcript_path(
+            Antigravity,
+            sid,
+            "/example/antigravity-cli/brain/subagent-parked-root/log".into(),
+        );
+        state.antigravity_trees.link(sid, "builtin-sub-1");
+        state.antigravity_trees.record(
+            sid,
+            super::super::antigravity_tree::Seen::Waiting(TurnResult {
+                notify: None,
+                id: String::new(),
+                outcome: TurnOutcome::Completed,
+                source: Some("hook".into()),
+                turn_id: None,
+                reason: None,
+                summary: None,
+                at: 0,
+            }),
+        );
+
+        let snap = state.agents.snapshot();
+        let rec = session_record(&snap, Antigravity, sid).unwrap();
+        assert_eq!(effective_state(&state, rec), EffectiveState::Parked);
+
+        let steer = MessageRequest::new(
+            Antigravity,
+            sid,
+            Sender::human("console"),
+            "steer while subagent runs",
+            vec![],
+        );
+        let chat = Chat::native(NativeDelivery::Delivered);
+        let gate = state.agent_controls.send_gate.lock().await;
+        let outcome = deliver_checked(
+            &state,
+            &steer,
+            &chat,
+            Some(EffectiveState::Parked),
+            ExpectedTurn::default(),
+            gate,
+        )
+        .await;
+        assert_eq!(
+            outcome,
+            DeliveryOutcome::Delivered {
+                woke: false,
+                tier: NativeProtocol,
+                transport: "antigravityLs",
+                started_control: None,
+            }
+        );
+        assert_eq!(
+            chat.calls.lock().unwrap().as_slice(),
+            [(
+                Call::Antigravity(
+                    DeliveryStrategy::NextInvocation,
+                    SurfaceHint::Cli,
+                    Some(4242),
+                ),
+                "steer while subagent runs".to_string(),
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn ended_antigravity_cli_with_running_subagent_never_accepts_lossless_hook_fallback() {
+        use crate::agents::result::{TurnOutcome, TurnResult};
+        use AgentKind::Antigravity;
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        let sid = "ended-subagent-cli";
+        state.agents.apply_event(
+            Antigravity,
+            LifecycleEvent::TurnStart,
+            sid,
+            Some(4242),
+            None,
+            0,
+        );
+        state.agents.set_transcript_path(
+            Antigravity,
+            sid,
+            "/example/antigravity-cli/brain/ended-subagent-cli/log".into(),
+        );
+        state.antigravity_trees.link(sid, "builtin-sub-1");
+        state.antigravity_trees.record(
+            sid,
+            super::super::antigravity_tree::Seen::Waiting(TurnResult {
+                notify: None,
+                id: String::new(),
+                outcome: TurnOutcome::Completed,
+                source: Some("hook".into()),
+                turn_id: None,
+                reason: None,
+                summary: None,
+                at: 0,
+            }),
+        );
+        assert!(state.antigravity_trees.parked_for_wakeup(sid));
+
+        // Process dies and transitions to ended while stale tree state still exists.
+        state.agents.apply_event(
+            Antigravity,
+            LifecycleEvent::SessionEnd,
+            sid,
+            Some(4242),
+            None,
+            0,
+        );
+        let snap = state.agents.snapshot();
+        let rec = session_record(&snap, Antigravity, sid).unwrap();
+        assert_eq!(effective_state(&state, rec), EffectiveState::Ended);
+
+        let msg = MessageRequest::new(
+            Antigravity,
+            sid,
+            Sender::human("console"),
+            "late message to dead cli",
+            vec![],
+        );
+        let chat = Chat::native(NativeDelivery::NotSent("nativeUnavailable"));
+        let outcome = deliver(&state, &msg, &chat).await;
+        assert!(
+            matches!(outcome, DeliveryOutcome::Rejected { .. }),
+            "ended CLI must not enqueue a lossless hook message: {outcome:?}"
+        );
         assert_eq!(state.interject.pending_count(sid), 0);
     }
 

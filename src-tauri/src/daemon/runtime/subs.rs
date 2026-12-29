@@ -1,4 +1,4 @@
-//! GUI, tray and agent subscriptions, legacy composer streams and Antigravity Stop gates.
+//! GUI, tray and agent subscriptions, and legacy composer streams.
 
 use super::*;
 use crate::agents::messenger::{MessageRequest, QueueMode, Sender};
@@ -519,30 +519,6 @@ pub(super) async fn handle_interject_composer(
             }
             _ => {}
         }
-    }
-    state.active.fetch_add(1, Ordering::SeqCst);
-}
-
-/// An Antigravity Stop waits only for its child tasks or the hook disconnecting.
-pub(super) async fn handle_stop_gate_hold(
-    mut reader: Reader,
-    mut w: Writer,
-    state: &Arc<ServerState>,
-    rx: tokio::sync::oneshot::Receiver<antigravity_tree::StopGateOutcome>,
-) {
-    use crate::ipc::InterjectAction;
-    state.active.fetch_sub(1, Ordering::SeqCst);
-    tokio::select! {
-        outcome = rx => {
-            let action = match outcome {
-                Ok(antigravity_tree::StopGateOutcome::Skip) => InterjectAction::Skip,
-                _ => InterjectAction::Release,
-            };
-            let _ = ipc::write_msg(&mut w, &ServerMsg::InterjectDecision {
-                control:None, action, text:String::new(), attachments:vec![], interjections:vec![]
-            }).await;
-        }
-        _ = wait_cli_eof(&mut reader) => {}
     }
     state.active.fetch_add(1, Ordering::SeqCst);
 }

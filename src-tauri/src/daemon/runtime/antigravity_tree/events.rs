@@ -6,12 +6,10 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncWriteExt, BufReader, DuplexStream};
 
-use super::super::subs::handle_stop_gate_hold;
 use super::super::{control_loop, test_state, Control, Reader, ServerState, Writer};
 use crate::agents::antigravity_hook::{wire, Ask, HookEvent};
 use crate::agents::AgentKind;
@@ -109,15 +107,6 @@ struct Hook {
     writer: DuplexStream,
 }
 
-impl Hook {
-    async fn frame(&mut self) -> (InterjectAction, String) {
-        match tokio::time::timeout(Duration::from_secs(5), self.reader.read::<ServerMsg>()).await {
-            Ok(Ok(Some(ServerMsg::InterjectDecision { action, text, .. }))) => (action, text),
-            _ => panic!("the daemon did not send a decision"),
-        }
-    }
-}
-
 fn connection() -> (Reader, Writer, Hook) {
     let (hook_out, daemon_in) = tokio::io::duplex(1 << 20);
     let (daemon_out, hook_in) = tokio::io::duplex(1 << 20);
@@ -150,28 +139,6 @@ async fn call(state: &Arc<ServerState>, msg: ClientMsg) -> Vec<(InterjectAction,
         }
     }
     frames
-}
-
-/// A hook the daemon holds: it has been told to wait and the connection stays open.
-struct Held {
-    hook: Hook,
-    task: tokio::task::JoinHandle<()>,
-}
-
-async fn call_held(state: &Arc<ServerState>, msg: ClientMsg) -> Held {
-    let (mut reader, mut writer, mut hook) = connection();
-    ipc::write_msg(&mut hook.writer, &msg).await.unwrap();
-    let Control::StopGateHold(rx) = control_loop(&mut reader, &mut writer, state).await else {
-        panic!("the daemon did not hold the hook");
-    };
-    assert_eq!(hook.frame().await.0, InterjectAction::Hold);
-    // `handle_conn` has counted the connection; the hold hands the count back while it waits.
-    state
-        .active
-        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let state = state.clone();
-    let task = tokio::spawn(async move { handle_stop_gate_hold(reader, writer, &state, rx).await });
-    Held { hook, task }
 }
 
 #[tokio::test]
@@ -232,23 +199,774 @@ async fn a_root_that_wakes_up_again_is_not_ended_by_its_sub_agent() {
 }
 
 #[tokio::test]
-async fn a_stop_waits_at_the_gate_until_the_last_sub_agent_has_ended() {
+async fn a_nonfinal_stop_with_running_sub_agent_skips_the_gate_and_settles_on_child_end() {
     let world = world();
     world.state.antigravity_trees.link(ROOT, CHILD);
     call(&world.state, world.start(ROOT)).await;
     call(&world.state, world.invocation(ROOT, 0, Ask::Nothing)).await;
     call(&world.state, world.invocation(CHILD, 0, Ask::Nothing)).await;
 
-    // The root stopped with the sub-agent still working: the hook is told to wait.
-    let mut held = call_held(&world.state, world.stop(ROOT, false, Ask::StopGate)).await;
-    // The sub-agent ends: the waiting hook is told to go ahead and ask.
-    call(&world.state, world.stop(CHILD, true, Ask::Nothing)).await;
-    assert_eq!(held.hook.frame().await.0, InterjectAction::Release);
-    held.task.await.unwrap();
-    // The hook reports the end itself once the human has decided; until then the root works.
+    // The root stops while the sub-agent is still working: the gate skips immediately without holding.
+    let gate = call(&world.state, world.stop(ROOT, false, Ask::StopGate)).await;
+    assert_eq!(gate, [(InterjectAction::Skip, String::new())]);
+    call(&world.state, world.stop(ROOT, false, Ask::Nothing)).await;
     assert_eq!(world.sessions(), [world.session(ROOT, "working")]);
+    assert!(world.state.antigravity_trees.parked_for_wakeup(ROOT));
+    assert!(!world.state.antigravity_trees.parked_on_tasks(ROOT));
+
+    // When the child finishes without waking the root again, settle transitions the root to idle.
+    call(&world.state, world.stop(CHILD, true, Ask::Nothing)).await;
+    assert_eq!(world.sessions(), [world.session(ROOT, "idle")]);
+    assert!(!world.state.antigravity_trees.is_paused(ROOT));
+    assert!(!world.state.antigravity_trees.parked_for_wakeup(ROOT));
+}
+
+#[tokio::test]
+async fn steered_root_while_subagent_runs_runs_new_turn_and_confirms_final_stop() {
+    let world = world();
+    world.state.antigravity_trees.link(ROOT, CHILD);
+    call(&world.state, world.start(ROOT)).await;
+    call(&world.state, world.invocation(ROOT, 0, Ask::Nothing)).await;
+    call(&world.state, world.invocation(CHILD, 0, Ask::Nothing)).await;
+
+    // Root pauses while the sub-agent runs: gate skips and root becomes wakeable.
+    assert_eq!(
+        call(&world.state, world.stop(ROOT, false, Ask::StopGate)).await,
+        [(InterjectAction::Skip, String::new())]
+    );
+    call(&world.state, world.stop(ROOT, false, Ask::Nothing)).await;
+    assert!(world.state.antigravity_trees.parked_for_wakeup(ROOT));
+
+    // A live steer wakes the root while the sub-agent is still running.
+    let steer_input = payload(
+        world.home.path(),
+        ROOT,
+        "PreInvocation",
+        json!({"invocationNum": 0, "lastUserInput": "steer now"}),
+    );
+    call(
+        &world.state,
+        wire(HookEvent::PreInvocation, &steer_input, Ask::Nothing),
+    )
+    .await;
+    assert!(!world.state.antigravity_trees.is_paused(ROOT));
+    assert!(!world.state.antigravity_trees.parked_for_wakeup(ROOT));
+
+    // Root replies to the steer and pauses again while the sub-agent still runs.
+    assert_eq!(
+        call(&world.state, world.stop(ROOT, false, Ask::StopGate)).await,
+        [(InterjectAction::Skip, String::new())]
+    );
+    call(&world.state, world.stop(ROOT, false, Ask::Nothing)).await;
+    assert_eq!(world.sessions(), [world.session(ROOT, "working")]);
+    assert!(world.state.antigravity_trees.parked_for_wakeup(ROOT));
+
+    // Sub-agent finishes and wakes root, which then reaches its genuine final Stop.
+    call(&world.state, world.stop(CHILD, true, Ask::Nothing)).await;
+    let wake_input = payload(
+        world.home.path(),
+        ROOT,
+        "PreInvocation",
+        json!({"invocationNum": 0, "lastUserInput": "steer now"}),
+    );
+    call(
+        &world.state,
+        wire(HookEvent::PreInvocation, &wake_input, Ask::Nothing),
+    )
+    .await;
+    assert_eq!(
+        call(&world.state, world.stop(ROOT, true, Ask::StopGate)).await,
+        [(InterjectAction::None, String::new())]
+    );
     call(&world.state, world.stop(ROOT, true, Ask::Nothing)).await;
     assert_eq!(world.sessions(), [world.session(ROOT, "idle")]);
+}
+
+#[tokio::test]
+async fn subagent_system_wakeup_keeps_turn_gen_while_user_steer_advances_it() {
+    let world = world();
+    let log = transcript(world.home.path(), ROOT);
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    world.state.antigravity_trees.link(ROOT, CHILD);
+
+    call(&world.state, world.start(ROOT)).await;
+    call(&world.state, world.invocation(ROOT, 0, Ask::Nothing)).await;
+    call(&world.state, world.invocation(CHILD, 0, Ask::Nothing)).await;
+    let turn_gen_initial = world
+        .state
+        .agents
+        .active_record(AgentKind::Antigravity, ROOT)
+        .unwrap()
+        .turn_gen;
+
+    // Root pauses while the sub-agent runs, then wakes on a SYSTEM_MESSAGE from the sub-agent.
+    call(&world.state, world.stop(ROOT, false, Ask::Nothing)).await;
+    std::fs::write(
+        &log,
+        format!(
+            "{}\n",
+            json!({
+                "type": "SYSTEM_MESSAGE",
+                "status": "DONE",
+                "content": format!("<SYSTEM_MESSAGE>\n[Message] timestamp=t sender={CHILD} priority=P content=done\n</SYSTEM_MESSAGE>")
+            })
+        ),
+    )
+    .unwrap();
+    call(&world.state, world.invocation(ROOT, 0, Ask::Nothing)).await;
+    assert_eq!(
+        world
+            .state
+            .agents
+            .active_record(AgentKind::Antigravity, ROOT)
+            .unwrap()
+            .turn_gen,
+        turn_gen_initial,
+        "sub-agent SYSTEM_MESSAGE wakeup must stay within the same logical turn"
+    );
+
+    // Pausing again and waking on a real USER_INPUT steer must start a fresh turn.
+    call(&world.state, world.stop(ROOT, false, Ask::Nothing)).await;
+    std::fs::write(
+        &log,
+        format!(
+            "{}\n",
+            json!({"type": "USER_INPUT", "status": "DONE", "content": "steer now"})
+        ),
+    )
+    .unwrap();
+    let steer_input = payload(
+        world.home.path(),
+        ROOT,
+        "PreInvocation",
+        json!({"invocationNum": 0, "lastUserInput": "steer now"}),
+    );
+    call(
+        &world.state,
+        wire(HookEvent::PreInvocation, &steer_input, Ask::Nothing),
+    )
+    .await;
+    assert!(
+        world
+            .state
+            .agents
+            .active_record(AgentKind::Antigravity, ROOT)
+            .unwrap()
+            .turn_gen
+            > turn_gen_initial,
+        "a real USER_INPUT steer while paused on a sub-agent must advance turn_gen"
+    );
+}
+
+#[tokio::test]
+async fn silent_child_case_b_preserves_approved_end_and_notifies_supervisor_once() {
+    let world = world();
+    world
+        .state
+        .config
+        .lock()
+        .unwrap()
+        .agent_collaboration
+        .enabled = true;
+    let root_log = transcript(world.home.path(), ROOT);
+    let child_log = transcript(world.home.path(), CHILD);
+    std::fs::create_dir_all(root_log.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(child_log.parent().unwrap()).unwrap();
+    std::fs::write(
+        &root_log,
+        format!(
+            "{}\n",
+            json!({
+                "type": "GENERIC",
+                "status": "DONE",
+                "content": format!("Created the following subagent:\n{}", json!({"conversationId": CHILD}))
+            })
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        &child_log,
+        format!(
+            "{}\n{}\n",
+            json!({
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "",
+                "tool_calls": [{"name": "run_command", "args": {"CommandLine": "sleep 3"}}]
+            }),
+            json!({
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "SILENT_END"
+            })
+        ),
+    )
+    .unwrap();
+
+    // Register a supervisor supervising ROOT so completion notices and approved_end are exercised.
+    world
+        .state
+        .agents
+        .upsert_working(AgentKind::Claude, OTHER, None, Some("/work/project".into()));
+    call(&world.state, world.start(ROOT)).await;
+    call(&world.state, world.invocation(ROOT, 0, Ask::Nothing)).await;
+    world
+        .state
+        .agents
+        .set_supervisor(AgentKind::Antigravity, ROOT, AgentKind::Claude, OTHER)
+        .unwrap();
+    let initial_turn_gen = world
+        .state
+        .agents
+        .active_record(AgentKind::Antigravity, ROOT)
+        .unwrap()
+        .turn_gen;
+    assert!(world
+        .state
+        .agents
+        .approve_end(AgentKind::Antigravity, ROOT, super::super::now_secs(), None)
+        .is_some());
+
+    // Child starts, root pauses waiting on child, then child finishes silently (Case B).
+    call(&world.state, world.start(CHILD)).await;
+    call(&world.state, world.invocation(CHILD, 0, Ask::Nothing)).await;
+    call(&world.state, world.stop(ROOT, false, Ask::Nothing)).await;
+    call(&world.state, world.stop(CHILD, true, Ask::Nothing)).await;
+
+    // During the ~300ms window before agy injects `Subagent has gone idle`, ROOT must stay
+    // working and paused with zero premature completion notices.
+    assert_eq!(
+        world.sessions(),
+        [
+            world.session(ROOT, "working"),
+            world.session(OTHER, "working"),
+        ]
+    );
+    assert!(world.state.antigravity_trees.is_paused(ROOT));
+    assert!(world
+        .state
+        .collab_supervision
+        .notices(&(AgentKind::Claude, OTHER.into()))
+        .is_empty());
+
+    // agy 1.6.5 injects `sender=system Subagent <CHILD> has gone idle` and wakes ROOT.
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&root_log)
+        .and_then(|mut f| {
+            use std::io::Write;
+            writeln!(
+                f,
+                "{}",
+                json!({
+                    "type": "SYSTEM_MESSAGE",
+                    "status": "DONE",
+                    "content": format!(
+                        "<SYSTEM_MESSAGE>\n[Message] timestamp=t sender=system priority=P content=Subagent {CHILD} has gone idle. This was the subagent's most recent response: SILENT_END\n</SYSTEM_MESSAGE>"
+                    )
+                })
+            )
+        })
+        .unwrap();
+    call(&world.state, world.invocation(ROOT, 0, Ask::Nothing)).await;
+    let rec_after_wake = world
+        .state
+        .agents
+        .active_record(AgentKind::Antigravity, ROOT)
+        .unwrap();
+    assert_eq!(rec_after_wake.turn_gen, initial_turn_gen);
+    assert!(
+        rec_after_wake.approved_end.is_some(),
+        "approved_end must survive silent sub-agent system wakeup"
+    );
+
+    // Genuine final Stop completes once, notifies supervisor once, and accepts approved_end.
+    assert_eq!(
+        call(&world.state, world.stop(ROOT, true, Ask::StopGate)).await,
+        [(InterjectAction::None, String::new())]
+    );
+    call(&world.state, world.stop(ROOT, true, Ask::Nothing)).await;
+    assert_eq!(
+        world.sessions(),
+        [world.session(ROOT, "idle"), world.session(OTHER, "working"),]
+    );
+    assert_eq!(
+        world
+            .state
+            .collab_supervision
+            .notices(&(AgentKind::Claude, OTHER.into()))
+            .len(),
+        1
+    );
+    let rec_final = world
+        .state
+        .agents
+        .active_record(AgentKind::Antigravity, ROOT)
+        .unwrap();
+    assert_eq!(rec_final.turn_gen, initial_turn_gen);
+    assert!(
+        rec_final
+            .approved_end
+            .as_ref()
+            .is_some_and(|a| a.completed_at.is_some()),
+        "approved_end must be accepted on the genuine final Stop"
+    );
+}
+
+#[tokio::test]
+async fn fast_unlinked_child_final_stop_gate_folds_and_skips_instead_of_raising_card() {
+    let world = world();
+    let root_log = transcript(world.home.path(), ROOT);
+    std::fs::create_dir_all(root_log.parent().unwrap()).unwrap();
+
+    // Root is active, and has already written `invoke_subagent` to its transcript,
+    // but the daemon has NOT scanned ROOT's transcript yet (CHILD is unlinked).
+    call(&world.state, world.start(ROOT)).await;
+    std::fs::write(
+        &root_log,
+        format!(
+            "{}\n",
+            json!({
+                "type": "GENERIC",
+                "status": "DONE",
+                "content": format!("Created the following subagent:\n{}", json!({"conversationId": CHILD}))
+            })
+        ),
+    )
+    .unwrap();
+    assert!(!world.state.antigravity_trees.is_child(CHILD));
+
+    // Fast child reaches its final Stop gate before parent's follow_up runs.
+    let gate = call(&world.state, world.stop(CHILD, true, Ask::StopGate)).await;
+    assert_eq!(gate, [(InterjectAction::Skip, String::new())]);
+    assert!(world.state.antigravity_trees.is_child(CHILD));
+    assert_eq!(world.sessions(), [world.session(ROOT, "idle")]);
+}
+
+#[tokio::test]
+async fn silent_child_case_b_transcript_before_pre_invocation_does_not_settle_early() {
+    let world = world();
+    world
+        .state
+        .config
+        .lock()
+        .unwrap()
+        .agent_collaboration
+        .enabled = true;
+    let root_log = transcript(world.home.path(), ROOT);
+    let child_log = transcript(world.home.path(), CHILD);
+    std::fs::create_dir_all(root_log.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(child_log.parent().unwrap()).unwrap();
+    std::fs::write(
+        &root_log,
+        format!(
+            "{}\n",
+            json!({
+                "type": "GENERIC",
+                "status": "DONE",
+                "content": format!("Created the following subagent:\n{}", json!({"conversationId": CHILD}))
+            })
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        &child_log,
+        format!(
+            "{}\n{}\n",
+            json!({
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "",
+                "tool_calls": [{"name": "run_command", "args": {"CommandLine": "sleep 3"}}]
+            }),
+            json!({
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "SILENT_END"
+            })
+        ),
+    )
+    .unwrap();
+
+    world
+        .state
+        .agents
+        .upsert_working(AgentKind::Claude, OTHER, None, Some("/work/project".into()));
+    call(&world.state, world.start(ROOT)).await;
+    call(&world.state, world.invocation(ROOT, 0, Ask::Nothing)).await;
+    world
+        .state
+        .agents
+        .set_supervisor(AgentKind::Antigravity, ROOT, AgentKind::Claude, OTHER)
+        .unwrap();
+    let initial_turn_gen = world
+        .state
+        .agents
+        .active_record(AgentKind::Antigravity, ROOT)
+        .unwrap()
+        .turn_gen;
+    assert!(world
+        .state
+        .agents
+        .approve_end(AgentKind::Antigravity, ROOT, super::super::now_secs(), None)
+        .is_some());
+
+    call(&world.state, world.start(CHILD)).await;
+    call(&world.state, world.invocation(CHILD, 0, Ask::Nothing)).await;
+    call(&world.state, world.stop(ROOT, false, Ask::Nothing)).await;
+
+    // Host appends `Subagent <CHILD> has gone idle` to ROOT's transcript BEFORE CHILD's Stop
+    // follow_up scans ROOT and BEFORE ROOT's PreInvocation(0) reaches the daemon.
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&root_log)
+        .and_then(|mut f| {
+            use std::io::Write;
+            writeln!(
+                f,
+                "{}",
+                json!({
+                    "type": "SYSTEM_MESSAGE",
+                    "status": "DONE",
+                    "content": format!(
+                        "<SYSTEM_MESSAGE>\n[Message] timestamp=t sender=system priority=P content=Subagent {CHILD} has gone idle. This was the subagent's most recent response: SILENT_END\n</SYSTEM_MESSAGE>"
+                    )
+                })
+            )
+        })
+        .unwrap();
+
+    call(&world.state, world.stop(CHILD, true, Ask::Nothing)).await;
+
+    // Even though CHILD's follow_up scanned ROOT's transcript containing the idle notice, ROOT
+    // is still paused awaiting PreInvocation(0) and MUST NOT settle prematurely.
+    assert_eq!(
+        world.sessions(),
+        [
+            world.session(ROOT, "working"),
+            world.session(OTHER, "working"),
+        ]
+    );
+    assert!(world.state.antigravity_trees.is_paused(ROOT));
+    assert!(world
+        .state
+        .collab_supervision
+        .notices(&(AgentKind::Claude, OTHER.into()))
+        .is_empty());
+
+    // Now ROOT's PreInvocation(0) arrives: same turn, approved_end preserved.
+    call(&world.state, world.invocation(ROOT, 0, Ask::Nothing)).await;
+    let rec_after_wake = world
+        .state
+        .agents
+        .active_record(AgentKind::Antigravity, ROOT)
+        .unwrap();
+    assert_eq!(rec_after_wake.turn_gen, initial_turn_gen);
+    assert!(rec_after_wake.approved_end.is_some());
+
+    // Genuine final Stop raises Gate::Card, notifies supervisor once, and accepts approved_end.
+    assert_eq!(
+        call(&world.state, world.stop(ROOT, true, Ask::StopGate)).await,
+        [(InterjectAction::None, String::new())]
+    );
+    call(&world.state, world.stop(ROOT, true, Ask::Nothing)).await;
+    assert_eq!(
+        world
+            .state
+            .collab_supervision
+            .notices(&(AgentKind::Claude, OTHER.into()))
+            .len(),
+        1
+    );
+    let rec_final = world
+        .state
+        .agents
+        .active_record(AgentKind::Antigravity, ROOT)
+        .unwrap();
+    assert_eq!(rec_final.turn_gen, initial_turn_gen);
+    assert!(rec_final
+        .approved_end
+        .as_ref()
+        .is_some_and(|a| a.completed_at.is_some()));
+}
+
+#[tokio::test]
+async fn fast_nested_grandchild_final_stop_gate_folds_and_skips_instead_of_raising_card() {
+    const GRANDCHILD: &str = "33333333-3333-4333-8333-333333333333";
+    let world = world();
+    let root_log = transcript(world.home.path(), ROOT);
+    let child_log = transcript(world.home.path(), CHILD);
+    std::fs::create_dir_all(root_log.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(child_log.parent().unwrap()).unwrap();
+
+    // ROOT is active and CHILD is already folded (so CHILD is not in the active registry).
+    call(&world.state, world.start(ROOT)).await;
+    world.state.antigravity_trees.link(ROOT, CHILD);
+    assert_eq!(world.sessions(), [world.session(ROOT, "idle")]);
+
+    // CHILD created GRANDCHILD in its transcript, but GRANDCHILD's final Stop gate arrives first.
+    std::fs::write(
+        &child_log,
+        format!(
+            "{}\n",
+            json!({
+                "type": "GENERIC",
+                "status": "DONE",
+                "content": format!("Created the following subagent:\n{}", json!({"conversationId": GRANDCHILD}))
+            })
+        ),
+    )
+    .unwrap();
+    assert!(!world.state.antigravity_trees.is_child(GRANDCHILD));
+
+    let gate = call(&world.state, world.stop(GRANDCHILD, true, Ask::StopGate)).await;
+    assert_eq!(gate, [(InterjectAction::Skip, String::new())]);
+    assert!(world.state.antigravity_trees.is_child(GRANDCHILD));
+    assert_eq!(world.sessions(), [world.session(ROOT, "idle")]);
+}
+
+#[tokio::test]
+async fn fast_root_settlement_retains_ordinary_queued_human_message_visible() {
+    let world = world();
+    let root_log = transcript(world.home.path(), ROOT);
+    let child_log = transcript(world.home.path(), CHILD);
+    std::fs::create_dir_all(root_log.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(child_log.parent().unwrap()).unwrap();
+    world.state.antigravity_trees.link(ROOT, CHILD);
+
+    call(&world.state, world.start(ROOT)).await;
+    call(&world.state, world.invocation(ROOT, 0, Ask::Nothing)).await;
+    call(&world.state, world.invocation(CHILD, 0, Ask::Nothing)).await;
+
+    // Child sent message as its final tool, root read it AND replied (`A_fast_root`).
+    std::fs::write(
+        &child_log,
+        format!(
+            "{}\n",
+            json!({
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "",
+                "tool_calls": [{"name": "send_message", "args": {"Recipient": ROOT, "Message": "PING"}}]
+            })
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        &root_log,
+        format!(
+            "{}\n{}\n",
+            json!({
+                "type": "SYSTEM_MESSAGE",
+                "status": "DONE",
+                "content": format!("<SYSTEM_MESSAGE>\n[Message] timestamp=t sender={CHILD} priority=P content=PING\n</SYSTEM_MESSAGE>")
+            }),
+            json!({
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "OK"
+            })
+        ),
+    )
+    .unwrap();
+
+    // Ordinary human message fell back to LosslessHook right before nonfinal Stop.
+    world
+        .state
+        .interject
+        .append(ROOT, "check edge case", vec![], None);
+    call(&world.state, world.stop(ROOT, false, Ask::Nothing)).await;
+    call(&world.state, world.stop(CHILD, true, Ask::Nothing)).await;
+
+    // Root settles cleanly to idle, and the unconsumed human message remains visible/editable
+    // rather than being silently dropped.
+    assert_eq!(world.sessions(), [world.session(ROOT, "idle")]);
+    assert_eq!(world.state.interject.pending_count(ROOT), 1);
+}
+
+#[tokio::test]
+async fn ordinary_child_send_message_transcript_before_pre_invocation_does_not_settle_early() {
+    let world = world();
+    world
+        .state
+        .config
+        .lock()
+        .unwrap()
+        .agent_collaboration
+        .enabled = true;
+    let root_log = transcript(world.home.path(), ROOT);
+    let child_log = transcript(world.home.path(), CHILD);
+    std::fs::create_dir_all(root_log.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(child_log.parent().unwrap()).unwrap();
+    std::fs::write(
+        &root_log,
+        format!(
+            "{}\n",
+            json!({
+                "type": "GENERIC",
+                "status": "DONE",
+                "content": format!("Created the following subagent:\n{}", json!({"conversationId": CHILD}))
+            })
+        ),
+    )
+    .unwrap();
+
+    world
+        .state
+        .agents
+        .upsert_working(AgentKind::Claude, OTHER, None, Some("/work/project".into()));
+    call(&world.state, world.start(ROOT)).await;
+    call(&world.state, world.invocation(ROOT, 0, Ask::Nothing)).await;
+    world
+        .state
+        .agents
+        .set_supervisor(AgentKind::Antigravity, ROOT, AgentKind::Claude, OTHER)
+        .unwrap();
+    let initial_turn_gen = world
+        .state
+        .agents
+        .active_record(AgentKind::Antigravity, ROOT)
+        .unwrap()
+        .turn_gen;
+    assert!(world
+        .state
+        .agents
+        .approve_end(AgentKind::Antigravity, ROOT, super::super::now_secs(), None)
+        .is_some());
+
+    call(&world.state, world.start(CHILD)).await;
+    call(&world.state, world.invocation(CHILD, 0, Ask::Nothing)).await;
+    // ROOT pauses BEFORE CHILD sends its final message.
+    call(&world.state, world.stop(ROOT, false, Ask::Nothing)).await;
+
+    // CHILD calls send_message(ROOT) as its final tool; host appends `sender=CHILD` to ROOT's
+    // transcript BEFORE ROOT's wakeup PreInvocation(0) reaches the daemon (no PLANNER_RESPONSE yet).
+    std::fs::write(
+        &child_log,
+        format!(
+            "{}\n{}\n",
+            json!({
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "",
+                "tool_calls": [{"name": "send_message", "args": {"Recipient": ROOT, "Message": "DONE_A"}}]
+            }),
+            json!({
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "Done."
+            })
+        ),
+    )
+    .unwrap();
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&root_log)
+        .and_then(|mut f| {
+            use std::io::Write;
+            writeln!(
+                f,
+                "{}",
+                json!({
+                    "type": "SYSTEM_MESSAGE",
+                    "status": "DONE",
+                    "content": format!("<SYSTEM_MESSAGE>\n[Message] timestamp=t sender={CHILD} priority=P content=DONE_A\n</SYSTEM_MESSAGE>")
+                })
+            )
+        })
+        .unwrap();
+
+    // CHILD's final Stop scans both transcripts; ROOT has not yet received PreInvocation(0) so it
+    // must stay working, paused, and approved with zero premature completion notices.
+    call(&world.state, world.stop(CHILD, true, Ask::Nothing)).await;
+    assert_eq!(
+        world.sessions(),
+        [
+            world.session(ROOT, "working"),
+            world.session(OTHER, "working"),
+        ]
+    );
+    assert!(world.state.antigravity_trees.is_paused(ROOT));
+    assert!(world
+        .state
+        .collab_supervision
+        .notices(&(AgentKind::Claude, OTHER.into()))
+        .is_empty());
+
+    // ROOT's wakeup PreInvocation(0) arrives: same turn, approved_end preserved.
+    call(&world.state, world.invocation(ROOT, 0, Ask::Nothing)).await;
+    let rec_after_wake = world
+        .state
+        .agents
+        .active_record(AgentKind::Antigravity, ROOT)
+        .unwrap();
+    assert_eq!(rec_after_wake.turn_gen, initial_turn_gen);
+    assert!(rec_after_wake.approved_end.is_some());
+
+    // ROOT replies and emits its genuine final Stop -> single notice, approved_end accepted.
+    assert_eq!(
+        call(&world.state, world.stop(ROOT, true, Ask::StopGate)).await,
+        [(InterjectAction::None, String::new())]
+    );
+    call(&world.state, world.stop(ROOT, true, Ask::Nothing)).await;
+    assert_eq!(
+        world
+            .state
+            .collab_supervision
+            .notices(&(AgentKind::Claude, OTHER.into()))
+            .len(),
+        1
+    );
+    let rec_final = world
+        .state
+        .agents
+        .active_record(AgentKind::Antigravity, ROOT)
+        .unwrap();
+    assert_eq!(rec_final.turn_gen, initial_turn_gen);
+    assert!(rec_final
+        .approved_end
+        .as_ref()
+        .is_some_and(|a| a.completed_at.is_some()));
+}
+
+#[tokio::test]
+async fn historical_descendants_on_one_root_do_not_exhaust_gate_budget_for_another_root() {
+    let world = world();
+    let other_log = transcript(world.home.path(), OTHER);
+    std::fs::create_dir_all(other_log.parent().unwrap()).unwrap();
+
+    // ROOT has 65 historical finished folded descendants.
+    call(&world.state, world.start(ROOT)).await;
+    for i in 0..65u32 {
+        let hist = format!("99999999-9999-4999-8999-{i:012}");
+        world.state.antigravity_trees.link(ROOT, &hist);
+        world
+            .state
+            .antigravity_trees
+            .record(&hist, super::Seen::Final);
+    }
+
+    // Active OTHER root creates fast CHILD in its transcript, and CHILD's final Stop gate arrives
+    // before OTHER's follow_up runs. Active roots must be scanned ahead of ROOT's 65 historical
+    // descendants so CHILD is folded and skipped.
+    call(&world.state, world.start(OTHER)).await;
+    std::fs::write(
+        &other_log,
+        format!(
+            "{}\n",
+            json!({
+                "type": "GENERIC",
+                "status": "DONE",
+                "content": format!("Created the following subagent:\n{}", json!({"conversationId": CHILD}))
+            })
+        ),
+    )
+    .unwrap();
+    assert!(!world.state.antigravity_trees.is_child(CHILD));
+
+    let gate = call(&world.state, world.stop(CHILD, true, Ask::StopGate)).await;
+    assert_eq!(gate, [(InterjectAction::Skip, String::new())]);
+    assert!(world.state.antigravity_trees.is_child(CHILD));
 }
 
 #[tokio::test]

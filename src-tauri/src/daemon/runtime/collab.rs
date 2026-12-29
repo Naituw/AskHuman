@@ -3358,7 +3358,7 @@ fn wake_eligibility(state: &ServerState, sup: &Session) -> Result<EffectiveState
         return Err("waitingHuman");
     }
     let blocker = if sup.0 == AgentKind::Antigravity {
-        state.antigravity_trees.parking_blocker(&sup.1)
+        state.antigravity_trees.wake_parking_blocker(&sup.1)
     } else {
         Some("working")
     };
@@ -3419,7 +3419,8 @@ fn start_wake(
             }
             return;
         };
-        let retry = finish_wake(&state, &mut routing, &sup, wake.removed_gen, &outcome);
+        let retry =
+            complete_wake_under_routing(&state, &mut routing, &sup, trigger, &wake, &outcome);
         drop(routing);
         let outcome = match outcome {
             DeliveryOutcome::Delivered { transport, .. } => format!("delivered({transport})"),
@@ -3437,6 +3438,29 @@ fn start_wake(
         ));
         notify(&state);
     });
+}
+
+fn complete_wake_under_routing(
+    state: &Arc<ServerState>,
+    routing: &mut Routing,
+    sup: &Session,
+    trigger: &'static str,
+    wake: &InboxWake,
+    outcome: &DeliveryOutcome,
+) -> String {
+    let retry = finish_wake(state, routing, sup, wake.removed_gen, outcome);
+    let immediate_state_retry = trigger != "stateChanged"
+        && matches!(
+            outcome,
+            DeliveryOutcome::Rejected { reason } if reason == "stateChanged"
+        )
+        && !routing.is_stop_held(sup)
+        && state.interject.has_tagged_notice(&sup.1, INBOX_TAG)
+        && wake_state(state, sup).is_some_and(|live| live != wake.expected);
+    if immediate_state_retry {
+        start_wake(state, routing, sup, "stateChanged");
+    }
+    retry
 }
 
 fn finish_wake(
@@ -4820,6 +4844,9 @@ fn end_under_routing(
     intentional: Option<CloseTrigger>,
 ) -> Vec<AgentRecord> {
     state.agents.clear_pid_cache(id);
+    if kind == AgentKind::Antigravity {
+        state.antigravity_trees.retire(id);
+    }
     if state.interject.remove_session(id) {
         state.interject.persist();
     }
@@ -7286,12 +7313,15 @@ mod supervision_tests {
         state.antigravity_trees.park_for_test(root);
         assert_eq!(wake_state(&state, &sup), Some(EffectiveState::Parked));
 
-        // A running folded sub-agent clears parked_on_tasks until the sub-agent finishes.
+        // A running folded sub-agent clears parked_on_tasks (preserving WaitingChildren
+        // quiescence) while keeping the paused supervisor wakeable as Parked.
         state.antigravity_trees.link(root, "sub-1");
-        assert_eq!(wake_state(&state, &sup), None);
+        assert!(!state.antigravity_trees.parked_on_tasks(root));
+        assert_eq!(wake_state(&state, &sup), Some(EffectiveState::Parked));
         state
             .antigravity_trees
             .record("sub-1", super::super::antigravity_tree::Seen::Final);
+        assert!(state.antigravity_trees.parked_on_tasks(root));
         assert_eq!(wake_state(&state, &sup), Some(EffectiveState::Parked));
 
         // Queue while working. Only the later activity can start this wake.
@@ -7323,6 +7353,56 @@ mod supervision_tests {
             .antigravity_trees
             .record(root, super::super::antigravity_tree::Seen::Final);
         assert_eq!(wake_state(&state, &sup), Some(EffectiveState::Idle));
+    }
+
+    #[tokio::test]
+    async fn antigravity_supervisor_paused_on_running_subagent_wakes_as_parked_while_quiescence_waits_children(
+    ) {
+        use crate::agents::result::{TurnOutcome, TurnResult};
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        state.config.lock().unwrap().agent_collaboration.enabled = true;
+        let root = "ag-sub-sup";
+        let sup = (AgentKind::Antigravity, root.to_string());
+        state
+            .agents
+            .upsert_working(AgentKind::Antigravity, root, None, Some("/repo".into()));
+        state
+            .agents
+            .upsert_working(CHILD, "ext-child-1", None, Some("/repo".into()));
+        state
+            .agents
+            .set_supervisor(CHILD, "ext-child-1", AgentKind::Antigravity, root)
+            .unwrap();
+
+        // Pause root while waiting on a built-in sub-agent with no background tasks.
+        state.antigravity_trees.link(root, "builtin-sub-1");
+        state.antigravity_trees.record(
+            root,
+            super::super::antigravity_tree::Seen::Waiting(TurnResult {
+                notify: None,
+                id: String::new(),
+                outcome: TurnOutcome::Completed,
+                source: Some("hook".into()),
+                turn_id: None,
+                reason: None,
+                summary: None,
+                at: 0,
+            }),
+        );
+        assert!(state.antigravity_trees.has_running_descendants(root));
+        assert!(!state.antigravity_trees.parked_on_tasks(root));
+        assert_eq!(wake_state(&state, &sup), Some(EffectiveState::Parked));
+
+        let row = json!({"kind": "antigravity", "sessionId": root, "state": "working"});
+        assert_eq!(quiescence(&state, &row), Quiescence::WaitingChildren);
+
+        let (_entry, _, supervised) = submit(&state, task("ext-child-1", false));
+        assert!(supervised);
+        let routing = &state.collab_supervision.routing;
+        assert!(routing.lock().unwrap().in_flight.contains(&sup));
+        state.collab_notify.notified().await;
+        assert_eq!(routing.lock().unwrap().retries[&sup].attempts, 1);
     }
 
     #[test]
@@ -7388,6 +7468,163 @@ mod supervision_tests {
         assert!(routing.lock().unwrap().in_flight.contains(&sup));
         state.collab_notify.notified().await;
         assert_eq!(routing.lock().unwrap().retries[&sup].attempts, 2);
+    }
+
+    #[tokio::test]
+    async fn state_changed_rejection_retries_immediately_when_supervisor_becomes_idle() {
+        use crate::agents::LifecycleEvent;
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        let sup = (AgentKind::Antigravity, "parked-race".to_owned());
+        state.agents.upsert_working(sup.0, &sup.1, None, None);
+        state
+            .agents
+            .set_supervisor(CHILD, "first", sup.0, &sup.1)
+            .unwrap();
+        let (_entry, _, _) = submit(&state, task("first", false));
+        state.antigravity_trees.park_for_test(&sup.1);
+
+        // Seed an earlier unrelated transport failure (attempts == 1) to verify immediate
+        // state-transition retries are independent of historical transport backoffs.
+        let routing = &state.collab_supervision.routing;
+        {
+            let mut r = routing.lock().unwrap();
+            r.retry(&sup, false);
+            assert_eq!(r.retries[&sup].attempts, 1);
+        }
+
+        let gate = state.agent_controls.send_gate.lock().await;
+        let wake = take_wake(&state, &sup).unwrap();
+        assert_eq!(wake.expected, EffectiveState::Parked);
+        assert!(!state.interject.has_tagged_notice(&sup.1, INBOX_TAG));
+
+        // Supervisor transitions to Idle while the Parked wake is in flight; TurnEnd sees no pointer.
+        state
+            .antigravity_trees
+            .record(&sup.1, super::super::antigravity_tree::Seen::Final);
+        state
+            .agents
+            .apply_event(sup.0, LifecycleEvent::TurnEnd, &sup.1, None, None, 0);
+        observe_lifecycle(&state, sup.0, &sup.1, LifecycleEvent::TurnEnd, false);
+        assert_eq!(wake_state(&state, &sup), Some(EffectiveState::Idle));
+
+        // Delivering the stale Parked wake fails with stateChanged.
+        let outcome = agent_control::deliver_agent_message(
+            &state,
+            &wake.request,
+            wake.expected,
+            agent_control::ExpectedTurn::default(),
+            gate,
+        )
+        .await;
+        assert_eq!(outcome, DeliveryOutcome::rejected("stateChanged"));
+
+        // Production completion path retries immediately despite historical attempts == 1.
+        {
+            let mut r = routing.lock().unwrap();
+            complete_wake_under_routing(&state, &mut r, &sup, "retry", &wake, &outcome);
+            assert!(state.interject.has_tagged_notice(&sup.1, INBOX_TAG));
+            assert_eq!(r.retries[&sup].attempts, 2);
+            assert!(r.in_flight.contains(&sup));
+        }
+        state.collab_notify.notified().await;
+        assert_eq!(routing.lock().unwrap().retries[&sup].attempts, 3);
+
+        // A second stateChanged rejection under trigger="stateChanged" must NOT spin immediately.
+        {
+            let mut r = routing.lock().unwrap();
+            complete_wake_under_routing(&state, &mut r, &sup, "stateChanged", &wake, &outcome);
+            assert!(!r.in_flight.contains(&sup));
+        }
+    }
+
+    #[tokio::test]
+    async fn explicit_force_close_retires_antigravity_tree_and_prevents_sweep_revival() {
+        use crate::agents::collab::close_coord::CloseTrigger;
+        use crate::agents::result::{TurnOutcome, TurnResult};
+        use crate::integrations::terminal_close::CloseOutcome;
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        let root = "force-closed-agy";
+        state
+            .agents
+            .upsert_working(AgentKind::Antigravity, root, Some(4242), None);
+        let process_gen = state
+            .agents
+            .active_record(AgentKind::Antigravity, root)
+            .unwrap()
+            .process_gen;
+        state.antigravity_trees.link(root, "builtin-sub-1");
+        state.antigravity_trees.record(
+            root,
+            super::super::antigravity_tree::Seen::Waiting(TurnResult {
+                notify: None,
+                id: String::new(),
+                outcome: TurnOutcome::Completed,
+                source: Some("hook".into()),
+                turn_id: None,
+                reason: None,
+                summary: None,
+                at: 0,
+            }),
+        );
+        assert!(state.antigravity_trees.parked_for_wakeup(root));
+
+        let closed = CloseOutcome {
+            accepted: true,
+            indeterminate: false,
+            process_closed: true,
+            pane_closed: false,
+            stage_used: crate::integrations::terminal_close::CloseStage::WrapperSocket,
+            detail: None,
+        };
+        assert!(converge_ended_session(
+            &state,
+            AgentKind::Antigravity,
+            root,
+            process_gen,
+            CloseTrigger::ExplicitHuman,
+            true,
+            &closed,
+        ));
+        assert!(!state
+            .agents
+            .has_active_session(AgentKind::Antigravity, root));
+        assert!(!state.antigravity_trees.is_paused(root));
+        assert!(!state.antigravity_trees.has_running_descendants(root));
+        assert!(state.antigravity_trees.is_child("builtin-sub-1"));
+
+        // Sweeping or an already-dispatched deferred completion racing force-close must never
+        // revive the force-closed session (validated atomically under the routing lock).
+        state
+            .antigravity_trees
+            .record("builtin-sub-1", super::super::antigravity_tree::Seen::Final);
+        super::super::antigravity_tree::sweep(&state);
+        let late_obs = crate::agents::result::Observation {
+            result: Some(TurnResult {
+                notify: None,
+                id: String::new(),
+                outcome: TurnOutcome::Completed,
+                source: Some("hook".into()),
+                turn_id: None,
+                reason: None,
+                summary: None,
+                at: 0,
+            }),
+            ..Default::default()
+        };
+        agent_control::apply_if_active(
+            &state,
+            AgentKind::Antigravity,
+            root,
+            crate::agents::LifecycleEvent::TurnEnd,
+            late_obs,
+            None,
+        );
+        assert!(!state
+            .agents
+            .has_active_session(AgentKind::Antigravity, root));
     }
 
     #[tokio::test]

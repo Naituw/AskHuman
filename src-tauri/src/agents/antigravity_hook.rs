@@ -152,8 +152,8 @@ pub fn stop_is_final(input: &Value) -> bool {
 
 /// A `Stop` where the model itself chose to say nothing more. The only Stop worth confirming with
 /// the human: a limit, an error or a user cancel is not the agent's choice to end. Whether the
-/// whole conversation is idle by now is a separate question ([`stop_is_final`]): a `Stop` that
-/// left a sub-agent running is confirmed once that finishes.
+/// whole conversation is idle by now is a separate question ([`stop_is_final`]): non-final stops
+/// (`fullyIdle == false`) skip confirmation immediately without holding.
 pub fn stop_is_natural(input: &Value) -> bool {
     text(input, "terminationReason") == Some("NO_TOOL_CALL")
 }
@@ -377,13 +377,17 @@ pub enum Gate {
     Skip,
 }
 
-/// Asks the daemon whether the `Stop` may raise a card. Without an answer (an older daemon, none
-/// running) a `Stop` that ended everything asks, as it did before sub-agents were grouped, and one
-/// that left work running does not, since the agent is not done.
+/// Asks the daemon whether the `Stop` may raise a card. Non-final stops (`fullyIdle == false`)
+/// always skip immediately without contacting the daemon so the synchronous `Stop` hook never
+/// blocks terminal typing, LS RPC steers, or supervised inbox wakes. Without a daemon answer, a
+/// final `Stop` asks as usual.
 pub fn gate(input: &Value) -> Gate {
     let Some(report) = report_for(HookEvent::Stop, input) else {
         return Gate::Skip;
     };
+    if report.waiting {
+        return Gate::Skip;
+    }
     let env = detect::env_snapshot();
     super::session_info::capture_hook(AgentKind::Antigravity, input, &env);
     gate_from(
@@ -1047,6 +1051,8 @@ mod tests {
             Gate::Card { held: true }
         );
         assert_eq!(gate_from(StopGate::Skip, &stop(true)), Gate::Skip);
+        // Non-final stops skip locally without waiting on a daemon roundtrip.
+        assert_eq!(gate(&stop(false)), Gate::Skip);
     }
 
     #[test]

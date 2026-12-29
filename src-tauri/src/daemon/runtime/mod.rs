@@ -2180,7 +2180,6 @@ enum Control {
     PiHost(crate::pi_host::CheckIn),
     RexDock(crate::integrations::rex_dock::DockCheckIn),
     LegacyComposer,
-    StopGateHold(tokio::sync::oneshot::Receiver<antigravity_tree::StopGateOutcome>),
     PassiveClosed,
     Closed,
 }
@@ -2496,7 +2495,6 @@ async fn handle_conn(stream: Stream, state: Arc<ServerState>) {
         Control::PiHost(check_in) => pi_link::handle_host(reader, w, &state, check_in).await,
         Control::RexDock(info) => rex_dock_link::handle_dock(reader, w, &state, info).await,
         Control::LegacyComposer => handle_interject_composer(reader, w, &state).await,
-        Control::StopGateHold(rx) => handle_stop_gate_hold(reader, w, &state, rx).await,
         Control::Closed | Control::PassiveClosed => {}
     }
 
@@ -3052,8 +3050,8 @@ async fn control_loop_from(
                         return Control::Closed;
                     }
                     // An Antigravity `Stop` asking whether it may raise its confirmation card. It
-                    // applies nothing (the hook reports the end itself once the human decided), so
-                    // it is answered, or held until the sub-agents are done, before anything else.
+                    // applies nothing (the hook reports the end itself once the human decided) and
+                    // always answers immediately without holding the hook.
                     if stop_gate {
                         use crate::ipc::InterjectAction;
                         let answer = if kind == AgentKind::Antigravity {
@@ -3065,21 +3063,14 @@ async fn control_loop_from(
                             {
                                 antigravity_tree::Gate::Skip
                             } else {
-                                antigravity_tree::gate(
-                                    state,
-                                    &session_id,
-                                    ev,
-                                    observation.as_deref(),
-                                )
-                                .await
+                                antigravity_tree::gate(state, &session_id, ev).await
                             }
                         } else {
                             antigravity_tree::Gate::Card
                         };
-                        let (action, hold) = match answer {
-                            antigravity_tree::Gate::Card => (InterjectAction::None, None),
-                            antigravity_tree::Gate::Skip => (InterjectAction::Skip, None),
-                            antigravity_tree::Gate::Hold(rx) => (InterjectAction::Hold, Some(rx)),
+                        let action = match answer {
+                            antigravity_tree::Gate::Card => InterjectAction::None,
+                            antigravity_tree::Gate::Skip => InterjectAction::Skip,
                         };
                         let _ = ipc::write_msg(
                             w,
@@ -3092,10 +3083,7 @@ async fn control_loop_from(
                             },
                         )
                         .await;
-                        match hold {
-                            Some(rx) => return Control::StopGateHold(rx),
-                            None => continue,
-                        }
+                        continue;
                     }
                     // Antigravity Stop drain is a read-only queue probe: verify process
                     // ownership and sub-agent membership without mutating the registry or tree
@@ -3129,8 +3117,7 @@ async fn control_loop_from(
                         }
                         continue;
                     }
-                    // Reject conflicting Antigravity processes before mutating tree state or
-                    // releasing another process's held StopGate.
+                    // Reject conflicting Antigravity processes before mutating tree state.
                     if kind == AgentKind::Antigravity {
                         let resolved_pid =
                             pid.or_else(|| state.agents.resolve_pid(&session_id, kind, hint_pid));
