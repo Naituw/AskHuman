@@ -137,7 +137,7 @@ fn page_with(
     page
 }
 
-/// One exchange by its id, `find` being the history's reader.
+/// One own exchange by its id, `find` being the history's reader. Peer-mirrored remote entries are skipped.
 fn exchange_with(
     get: &wire::HistoryExchangeGet,
     enabled: bool,
@@ -147,7 +147,7 @@ fn exchange_with(
 ) -> wire::HistoryExchange {
     let mut answer = wire::HistoryExchange::empty(&get.req_id, &get.id);
     if enabled {
-        answer.item = find(&get.id).map(|entry| {
+        answer.item = find(&get.id).filter(crate::history::is_own).map(|entry| {
             let mut exchange = exchange_with_pictures(&entry, probe);
             if get.inline_assets {
                 populate_inline_assets(&entry, &mut exchange, probe);
@@ -161,7 +161,8 @@ fn exchange_with(
     answer
 }
 
-/// The picture `asset_id` stands for, as the phone may fetch it, from `entries` (the history's reader).
+/// The picture or inline asset `asset_id` stands for, as the phone may fetch it, from `entries`
+/// (the history's reader). Peer-mirrored remote entries are skipped.
 fn picture_source(
     asset_id: &str,
     enabled: bool,
@@ -172,8 +173,8 @@ fn picture_source(
         return None;
     }
     let entries = entries();
-    let found =
-        find_picture(&entries, asset_id).or_else(|| find_inline_asset(&entries, asset_id))?;
+    let own = || entries.iter().filter(|entry| crate::history::is_own(entry));
+    let found = find_picture(own(), asset_id).or_else(|| find_inline_asset(own(), asset_id))?;
     let size = probe.size(&found.path)?;
     Some(AssetSource {
         asset_id: asset_id.to_string(),
@@ -260,8 +261,8 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
-    use crate::history::HistoryEntry;
-    use crate::ios::history_view::{picture_id, PictureSlot};
+    use crate::history::{HistoryEntry, RemoteOutcome, RemoteRecord};
+    use crate::ios::history_view::{inline_asset_id, picture_id, PictureSlot};
     use crate::models::{ChannelAction, FileAttachment, MessagePrompt, Question};
 
     fn get(key: &str, limit: u32) -> wire::SessionHistoryGet {
@@ -790,6 +791,264 @@ mod tests {
         )
         .is_none());
         assert!(!read.into_inner());
+    }
+
+    fn remote_record() -> RemoteRecord {
+        RemoteRecord {
+            host_id: "mac-peer".into(),
+            host_name: "Peer Mac".into(),
+            host_icon: None,
+            outcome: RemoteOutcome::Answered,
+            by: None,
+            inline_assets: Vec::new(),
+            attachment_thumbs: Default::default(),
+        }
+    }
+
+    fn as_remote(mut recorded: HistoryEntry) -> HistoryEntry {
+        recorded.remote = Some(remote_record());
+        recorded
+    }
+
+    fn inline_id(entry_id: &str, href: &str) -> String {
+        let normalized =
+            crate::inline_links::normalize_inline_href(href).expect("valid inline href");
+        inline_asset_id(entry_id, &normalized.ref_key)
+    }
+
+    /// A probe that panics if touched, ensuring skipped entries never hit the filesystem.
+    struct PanicProbe;
+
+    impl PictureProbe for PanicProbe {
+        fn size(&self, path: &Path) -> Option<u64> {
+            panic!("unexpected size probe for {}", path.display());
+        }
+
+        fn thumbnail(&self, path: &Path) -> Option<Vec<u8>> {
+            panic!("unexpected thumbnail probe for {}", path.display());
+        }
+    }
+
+    #[test]
+    fn exchange_with_skips_peer_mirrored_remote_entries_and_serves_own_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let img_path = dir.path().join("diagram.png");
+        let doc_path = dir.path().join("plan.md");
+        png(&img_path, 40, 40);
+        std::fs::write(&doc_path, "# Plan\n").unwrap();
+
+        let mut own_send = entry("req-own", 500);
+        own_send.project = dir.path().to_string_lossy().into_owned();
+        own_send.is_markdown = true;
+        own_send.message.text = format!(
+            "![diagram](diagram.png) {}",
+            crate::todo_refs::link("Fix login", LINKED)
+        );
+        own_send.questions[0].message = "Check [plan](plan.md)?".into();
+        own_send.message.files = vec![FileAttachment {
+            path: img_path.to_string_lossy().into_owned(),
+            name: "diagram.png".into(),
+            size: 1,
+            is_image: true,
+        }];
+        own_send.answers = vec![crate::history::HistoryAnswer {
+            images: vec![img_path.to_string_lossy().into_owned()],
+            ..Default::default()
+        }];
+
+        let mut remote = as_remote(own_send.clone());
+        remote.id = "mac:mac-peer:req-remote".into();
+
+        let mut remote_ask = exchange_get(&remote.id);
+        remote_ask.inline_assets = true;
+        remote_ask.refs = true;
+        let remote_answer = exchange_with(
+            &remote_ask,
+            true,
+            |_| Some(remote.clone()),
+            &PanicProbe,
+            &|_| panic!("remote entry must not resolve refs"),
+        );
+        assert_eq!(
+            (remote_answer.req_id.as_str(), remote_answer.id.as_str()),
+            ("x9", "mac:mac-peer:req-remote")
+        );
+        assert!(remote_answer.item.is_none());
+
+        let mut own_ask = exchange_get(&own_send.id);
+        own_ask.inline_assets = true;
+        own_ask.refs = true;
+        let own_answer = exchange_with(
+            &own_ask,
+            true,
+            |_| Some(own_send.clone()),
+            &DiskPictures,
+            &|_| vec![done_ref()],
+        );
+        let item = own_answer.item.expect("own send entry");
+        assert_eq!(item.id, "req-own");
+        assert_eq!(item.pictures.len(), 1);
+        assert!(!item.pictures[0].gone);
+        assert_eq!(item.qs[0].pictures.len(), 1);
+        assert!(!item.qs[0].pictures[0].gone);
+        assert_eq!(item.inline_assets.len(), 2);
+        assert!(item
+            .inline_assets
+            .iter()
+            .all(|inline| inline.asset.as_ref().is_some_and(|asset| !asset.gone)));
+        assert_eq!(item.refs, [done_ref()]);
+
+        let mut own_cancel = entry("req-cancel", 400);
+        own_cancel.action = ChannelAction::Cancel;
+        let cancel_answer = exchange_with(
+            &exchange_get(&own_cancel.id),
+            true,
+            |_| Some(own_cancel.clone()),
+            &Disk::default(),
+            &|_| Vec::new(),
+        );
+        assert_eq!(
+            cancel_answer.item.expect("own cancel entry").id,
+            "req-cancel"
+        );
+    }
+
+    #[test]
+    fn picture_source_skips_peer_mirrored_remote_pictures_and_serves_own_pictures() {
+        let disk = Disk::with(&[
+            ("/work/a.png", 10),
+            ("/work/b.png", 20),
+            ("/tmp/reply.png", 5),
+        ]);
+        let own = entry_with_files("req-own");
+        let remote = as_remote(entry_with_files("mac:mac-peer:req-remote"));
+        let entries = vec![remote.clone(), own.clone()];
+
+        for slot in [
+            PictureSlot::Message(0),
+            PictureSlot::Message(2),
+            PictureSlot::Reply {
+                question: 0,
+                index: 0,
+            },
+        ] {
+            let remote_id = picture_id(&remote.id, slot);
+            assert!(
+                picture_source(&remote_id, true, || entries.clone(), &PanicProbe).is_none(),
+                "remote picture {slot:?} must not resolve"
+            );
+        }
+
+        let own_msg_id = picture_id(&own.id, PictureSlot::Message(2));
+        let own_msg = picture_source(&own_msg_id, true, || entries.clone(), &disk)
+            .expect("own message picture");
+        assert_eq!(own_msg.path, PathBuf::from("/work/b.png"));
+        assert_eq!(
+            (own_msg.name.as_str(), own_msg.mime.as_str(), own_msg.size),
+            ("b.png", "image/png", 20)
+        );
+
+        let own_reply_id = picture_id(
+            &own.id,
+            PictureSlot::Reply {
+                question: 0,
+                index: 0,
+            },
+        );
+        let own_reply = picture_source(&own_reply_id, true, || entries.clone(), &disk)
+            .expect("own reply picture");
+        assert_eq!(own_reply.path, PathBuf::from("/tmp/reply.png"));
+        assert_eq!(
+            (
+                own_reply.name.as_str(),
+                own_reply.mime.as_str(),
+                own_reply.size
+            ),
+            ("reply.png", "image/png", 5)
+        );
+    }
+
+    #[test]
+    fn picture_source_skips_peer_mirrored_remote_inline_assets_and_serves_own_inline_assets() {
+        let dir = tempfile::tempdir().unwrap();
+        let img_path = dir.path().join("diagram.png");
+        let doc_path = dir.path().join("plan.md");
+        png(&img_path, 40, 40);
+        std::fs::write(&doc_path, "# Plan\nhello\n").unwrap();
+        let img_size = std::fs::metadata(&img_path).unwrap().len();
+        let doc_size = std::fs::metadata(&doc_path).unwrap().len();
+
+        let mut own = entry("req-own", 500);
+        own.project = dir.path().to_string_lossy().into_owned();
+        own.is_markdown = true;
+        own.message.text = "![diagram](diagram.png)".into();
+        own.questions[0].message = "See [plan](plan.md)?".into();
+
+        let mut remote_rel = as_remote(own.clone());
+        remote_rel.id = "mac:mac-peer:rel".into();
+
+        let img_abs = img_path.to_string_lossy().into_owned();
+        let doc_abs = doc_path.to_string_lossy().into_owned();
+        let mut own_abs = entry("req-own-abs", 500);
+        own_abs.project = "/work".into();
+        own_abs.is_markdown = true;
+        own_abs.message.text = format!("![diagram](<{img_abs}>)");
+        own_abs.questions[0].message = format!("See [plan](<{doc_abs}>)?");
+
+        let mut remote_abs = as_remote(own_abs.clone());
+        remote_abs.id = "mac:mac-peer:abs".into();
+        remote_abs.project = "mac:mac-peer:/work".into();
+
+        let entries = vec![
+            remote_rel.clone(),
+            remote_abs.clone(),
+            own.clone(),
+            own_abs.clone(),
+        ];
+
+        for (entry_id, href) in [
+            (remote_rel.id.as_str(), "diagram.png"),
+            (remote_rel.id.as_str(), "plan.md"),
+            (remote_abs.id.as_str(), img_abs.as_str()),
+            (remote_abs.id.as_str(), doc_abs.as_str()),
+        ] {
+            let asset_id = inline_id(entry_id, href);
+            assert!(
+                picture_source(&asset_id, true, || entries.clone(), &PanicProbe).is_none(),
+                "remote inline asset {entry_id} ({href}) must not resolve"
+            );
+        }
+
+        for (entry_id, img_href, doc_href) in [
+            (own.id.as_str(), "diagram.png", "plan.md"),
+            (own_abs.id.as_str(), img_abs.as_str(), doc_abs.as_str()),
+        ] {
+            let own_img = picture_source(
+                &inline_id(entry_id, img_href),
+                true,
+                || entries.clone(),
+                &DiskPictures,
+            )
+            .expect("own inline image");
+            assert_eq!(own_img.path, img_path);
+            assert_eq!(
+                (own_img.name.as_str(), own_img.mime.as_str(), own_img.size),
+                ("diagram.png", "image/png", img_size)
+            );
+
+            let own_doc = picture_source(
+                &inline_id(entry_id, doc_href),
+                true,
+                || entries.clone(),
+                &DiskPictures,
+            )
+            .expect("own inline document");
+            assert_eq!(own_doc.path, doc_path);
+            assert_eq!(
+                (own_doc.name.as_str(), own_doc.mime.as_str(), own_doc.size),
+                ("plan.md", "text/markdown", doc_size)
+            );
+        }
     }
 
     // ------------------------------------------------------------ the disk
