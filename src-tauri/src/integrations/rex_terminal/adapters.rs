@@ -282,18 +282,13 @@ fn ruled_box(
     Ok((ruled_prompt(screen, bottom, marker, prefix)?, footer))
 }
 
-fn ruled_prompt(
+fn prompt_lines(
     screen: &Screen,
-    bottom: usize,
+    input: std::ops::Range<usize>,
     marker: &[char],
     prefix: usize,
 ) -> Result<Prompt, NotReady> {
     let rows = &screen.rows;
-    let top = (0..bottom)
-        .rev()
-        .find(|&i| rows[i].is_rule())
-        .ok_or(NotReady("the input box has no top edge"))?;
-    let input = top + 1..bottom;
     if input.is_empty() || input.len() > MAX_INPUT_ROWS {
         return Err(NotReady("the input box has an odd height"));
     }
@@ -322,6 +317,20 @@ fn ruled_prompt(
         complete: true,
         stashed: false,
     })
+}
+
+fn ruled_prompt(
+    screen: &Screen,
+    bottom: usize,
+    marker: &[char],
+    prefix: usize,
+) -> Result<Prompt, NotReady> {
+    let rows = &screen.rows;
+    let top = (0..bottom)
+        .rev()
+        .find(|&i| rows[i].is_rule())
+        .ok_or(NotReady("the input box has no top edge"))?;
+    prompt_lines(screen, top + 1..bottom, marker, prefix)
 }
 
 /// Antigravity CLI (`agy`). Its UI is drawn inline on the primary screen:
@@ -596,6 +605,99 @@ impl Adapter for Grok {
 struct Codex;
 static CODEX: Codex = Codex;
 
+impl Codex {
+    fn full_width_edges(screen: &Screen, top: &Row, bottom: &Row) -> bool {
+        top.cells.len() == bottom.cells.len()
+            && !screen
+                .rows
+                .iter()
+                .any(|row| row.cells.len() > top.cells.len())
+    }
+
+    fn prompt_for_range(
+        screen: &Screen,
+        input: std::ops::Range<usize>,
+    ) -> Result<Prompt, NotReady> {
+        match prompt_lines(screen, input.clone(), &['›', ' '], 2) {
+            Ok(prompt) => Ok(prompt),
+            Err(NotReady("the input row has no prompt marker")) => {
+                prompt_lines(screen, input, &['»', ' '], 2)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    fn ruled(screen: &Screen) -> Result<(Prompt, Vec<String>), NotReady> {
+        let (prompt, footer) = match ruled_box(screen, &['›', ' '], 2, 4) {
+            Ok(found) => found,
+            Err(NotReady("the input row has no prompt marker")) => {
+                ruled_box(screen, &['»', ' '], 2, 4)?
+            }
+            Err(err) => return Err(err),
+        };
+        if footer.is_empty() {
+            return Err(NotReady("no footer under the input box"));
+        }
+        let top = &screen.rows[prompt.input.start - 1];
+        let bottom = &screen.rows[prompt.input.end];
+        if !Self::full_width_edges(screen, top, bottom)
+            || [top, bottom]
+                .iter()
+                .any(|row| row.cells.iter().any(|cell| cell.ch != '─'))
+        {
+            return Err(NotReady("the input box rules do not span the screen"));
+        }
+        Ok((prompt, footer))
+    }
+
+    /// Codex renders its composer as a contiguous full-width shaded block (blank top/bottom
+    /// padding rows and shaded input rows sharing one non-default background colour) when the
+    /// terminal reports theme background colours, with no `─` rule characters.
+    fn shaded(screen: &Screen) -> Result<(Prompt, Vec<String>), NotReady> {
+        let rows = &screen.rows;
+        let (bottom, bg) = rows
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(i, row)| row.shaded_blank_bg().map(|bg| (i, bg)))
+            .ok_or(NotReady("no input box"))?;
+        if rows[bottom + 1..]
+            .iter()
+            .any(|row| row.cells.iter().any(|cell| cell.style.bg == bg))
+        {
+            return Err(NotReady("the input box has no bottom edge"));
+        }
+        let footer = footer_rows(&rows[bottom + 1..]);
+        if footer.is_empty() {
+            return Err(NotReady("no footer under the input box"));
+        }
+        if footer.len() > 4 {
+            return Err(NotReady("more rows under the input box than a footer"));
+        }
+        let mut top = bottom;
+        while top > 0 && rows[top - 1].has_uniform_bg(bg) {
+            top -= 1;
+        }
+        if top == bottom || rows[top].shaded_blank_bg() != Some(bg) {
+            return Err(NotReady("the input box has no top edge"));
+        }
+        if !Self::full_width_edges(screen, &rows[top], &rows[bottom]) {
+            return Err(NotReady("the input box does not span the screen"));
+        }
+        let width = rows[top].cells.len();
+        let input = top + 1..bottom;
+        if input.clone().any(|i| {
+            let cells = &rows[i].cells;
+            cells.len() * 2 < width
+                || (cells.iter().skip(1).all(|c| c.ch.is_ascii()) && cells.len() != width)
+        }) {
+            return Err(NotReady("an input row does not span the screen"));
+        }
+        let prompt = Self::prompt_for_range(screen, input)?;
+        Ok((prompt, footer))
+    }
+}
+
 impl Adapter for Codex {
     fn owns(&self, process: &ProcessInfo) -> bool {
         [
@@ -609,24 +711,19 @@ impl Adapter for Codex {
     }
 
     fn read(&self, screen: &Screen) -> Result<Reading, NotReady> {
-        let (prompt, footer) = ruled_box(screen, &['›', ' '], 2, 4)
-            .or_else(|_| ruled_box(screen, &['»', ' '], 2, 4))?;
-        if footer.is_empty() {
-            return Err(NotReady("no footer under the input box"));
-        }
-        let top = &screen.rows[prompt.input.start - 1];
-        let bottom = &screen.rows[prompt.input.end];
-        if top.cells.len() != bottom.cells.len()
-            || screen
-                .rows
-                .iter()
-                .any(|row| row.cells.len() > top.cells.len())
-            || [top, bottom]
-                .iter()
-                .any(|row| row.cells.iter().any(|cell| cell.ch != '─'))
-        {
-            return Err(NotReady("the input box rules do not span the screen"));
-        }
+        let (prompt, footer) = match Self::ruled(screen) {
+            Ok(found) => found,
+            Err(ruled_err) => match Self::shaded(screen) {
+                Ok(found) => found,
+                Err(shaded_err) => {
+                    return Err(if ruled_err.0 == "no input box" {
+                        shaded_err
+                    } else {
+                        ruled_err
+                    });
+                }
+            },
+        };
         let above = above_box(screen, &prompt);
         let busy = merge_busy(busy_footer(&footer), busy_footer(&above));
         let queue = footer
@@ -710,6 +807,10 @@ pub(crate) mod fixtures {
     pub const CODEX_DRAFT_SINGLE: &str = fixture!("codex-0.177.3", "draft-single");
     pub const CODEX_WORKING_EMPTY: &str = fixture!("codex-0.177.3", "working-empty");
     pub const CODEX_WORKING_DRAFT: &str = fixture!("codex-0.177.3", "working-draft");
+    pub const CODEX_SHADED_IDLE_EMPTY: &str = fixture!("codex-0.177.3", "shaded-idle-empty");
+    pub const CODEX_SHADED_DRAFT_SINGLE: &str = fixture!("codex-0.177.3", "shaded-draft-single");
+    pub const CODEX_SHADED_WORKING_EMPTY: &str = fixture!("codex-0.177.3", "shaded-working-empty");
+    pub const CODEX_SHADED_WORKING_DRAFT: &str = fixture!("codex-0.177.3", "shaded-working-draft");
 
     pub fn screen(vt: &str) -> Screen {
         Screen::parse(vt, ROWS).expect("fixture parses")
@@ -824,6 +925,10 @@ mod tests {
             CODEX_DRAFT_SINGLE,
             CODEX_WORKING_EMPTY,
             CODEX_WORKING_DRAFT,
+            CODEX_SHADED_IDLE_EMPTY,
+            CODEX_SHADED_DRAFT_SINGLE,
+            CODEX_SHADED_WORKING_EMPTY,
+            CODEX_SHADED_WORKING_DRAFT,
         ] {
             let visible = screen(vt);
             for kind in TRUST_KINDS {
@@ -1104,6 +1209,160 @@ mod tests {
     }
 
     #[test]
+    fn codex_reads_shaded_composer_and_rejects_malformed_or_non_composer_blocks() {
+        use super::super::screen::{Color, Style};
+
+        let empty = prompt(&CODEX, CODEX_SHADED_IDLE_EMPTY).unwrap();
+        assert!(empty.is_empty());
+        assert_eq!(empty.input, 19..20);
+        assert_eq!(
+            prompt(&CODEX, CODEX_SHADED_DRAFT_SINGLE).unwrap().text,
+            "hello"
+        );
+
+        let working_empty = reading(&CODEX, CODEX_SHADED_WORKING_EMPTY);
+        assert_eq!(working_empty.busy, Some(WORKING));
+        assert!(working_empty.prompt.is_empty());
+
+        let working_draft = reading(&CODEX, CODEX_SHADED_WORKING_DRAFT);
+        assert_eq!(working_draft.busy, Some(WORKING));
+        assert_eq!(working_draft.prompt.text, "hello");
+
+        // Queue marker `»` with `tab to queue message` below (no above-box interrupt line).
+        let mut queue_only = screen(CODEX_SHADED_WORKING_DRAFT);
+        queue_only.rows[15] = Row::default();
+        queue_only.rows[18].cells[0].ch = '»';
+        let queued = CODEX.read(&queue_only).unwrap();
+        assert_eq!(queued.busy, Some(WORKING));
+        assert_eq!(queued.prompt.text, "hello");
+
+        // A Markdown horizontal rule printed in model output above a shaded composer must not
+        // prevent Codex from reading the shaded composer below it.
+        let mut with_markdown_rule = screen(CODEX_SHADED_IDLE_EMPTY);
+        with_markdown_rule.rows[14] = Screen::parse(&"─".repeat(80), 1).unwrap().rows.remove(0);
+        assert!(prompt(&CODEX, CODEX_SHADED_IDLE_EMPTY).is_ok());
+        assert!(CODEX.read(&with_markdown_rule).unwrap().prompt.is_empty());
+
+        let shaded_row = |text: &str, bg: Color, width: usize| {
+            let style = Style {
+                bg,
+                ..Style::default()
+            };
+            let mut cells: Vec<Cell> = text.chars().map(|ch| Cell { ch, style }).collect();
+            while cells.len() < width {
+                cells.push(Cell { ch: ' ', style });
+            }
+            Row { cells }
+        };
+
+        // Multiline draft with an internal blank line, plus a trailing blank line with cursor on
+        // the trailing blank line.
+        let bg = Color::Rgb(42, 45, 50);
+        let mut multiline = screen(CODEX_SHADED_IDLE_EMPTY);
+        multiline.rows[15] = shaded_row("", bg, 80);
+        multiline.rows[16] = shaded_row("› first line", bg, 80);
+        multiline.rows[17] = shaded_row("", bg, 80);
+        multiline.rows[18] = shaded_row("  third line", bg, 80);
+        multiline.rows[19] = shaded_row("", bg, 80);
+        multiline.rows[20] = shaded_row("", bg, 80);
+        multiline.cursor.as_mut().unwrap().row = 19;
+        let parsed = CODEX.read(&multiline).unwrap();
+        assert_eq!(parsed.prompt.input, 16..20);
+        assert_eq!(parsed.prompt.text, "first line\n\nthird line\n");
+        assert!(!parsed.prompt.is_empty());
+
+        // Wide characters (CJK) have fewer cells than columns; still recognised as a draft.
+        let mut cjk = screen(CODEX_SHADED_IDLE_EMPTY);
+        cjk.rows[19] = shaded_row("› 你好", bg, 78);
+        assert_eq!(CODEX.read(&cjk).unwrap().prompt.text, "你好");
+
+        // Alternate non-default backgrounds (256-color indexed or light theme RGB) also match.
+        for alt_bg in [Color::Indexed(236), Color::Rgb(235, 237, 240)] {
+            let mut themed = screen(CODEX_SHADED_IDLE_EMPTY);
+            for row in &mut themed.rows[18..=20] {
+                for cell in &mut row.cells {
+                    cell.style.bg = alt_bg;
+                }
+            }
+            assert!(CODEX.read(&themed).unwrap().prompt.is_empty());
+        }
+
+        // Scrolled draft (top visible line lost its `›` marker) fails closed.
+        let mut scrolled = screen(CODEX_SHADED_DRAFT_SINGLE);
+        scrolled.rows[19] = shaded_row("  continued line", bg, 80);
+        assert!(CODEX.read(&scrolled).is_err());
+
+        // Truncated box (missing top or bottom padding row) fails closed.
+        let mut no_top = screen(CODEX_SHADED_IDLE_EMPTY);
+        no_top.rows[18] = Row::default();
+        assert!(CODEX.read(&no_top).is_err());
+        let mut no_bottom = screen(CODEX_SHADED_IDLE_EMPTY);
+        no_bottom.rows[20] = Row::default();
+        assert!(CODEX.read(&no_bottom).is_err());
+
+        // Missing bottom padding after an internal blank line followed by draft text must NOT
+        // mistake the internal blank line for the bottom edge and read an empty prompt.
+        let mut missing_bottom_with_draft = screen(CODEX_SHADED_IDLE_EMPTY);
+        missing_bottom_with_draft.rows[17] = shaded_row("", bg, 80);
+        missing_bottom_with_draft.rows[18] = shaded_row("› ", bg, 80);
+        missing_bottom_with_draft.rows[19] = shaded_row("", bg, 80);
+        missing_bottom_with_draft.rows[20] = shaded_row("  hidden draft below", bg, 80);
+        missing_bottom_with_draft.cursor.as_mut().unwrap().row = 18;
+        assert!(CODEX.read(&missing_bottom_with_draft).is_err());
+
+        // Truncated input row inside full-width shaded padding fails closed.
+        let mut truncated_input = screen(CODEX_SHADED_IDLE_EMPTY);
+        truncated_input.rows[19] = shaded_row("›  ", bg, 3);
+        assert!(CODEX.read(&truncated_input).is_err());
+
+        // Narrow/non-full-width shaded block fails closed.
+        let mut narrow = screen(CODEX_SHADED_IDLE_EMPTY);
+        narrow.rows[18].cells.pop();
+        narrow.rows[20].cells.pop();
+        assert!(CODEX.read(&narrow).is_err());
+
+        // Unindented continuation row inside shaded box fails closed.
+        let mut bad_indent = screen(CODEX_SHADED_IDLE_EMPTY);
+        bad_indent.rows[17] = shaded_row("", bg, 80);
+        bad_indent.rows[18] = shaded_row("› first", bg, 80);
+        bad_indent.rows[19] = shaded_row("x unindented", bg, 80);
+        assert!(CODEX.read(&bad_indent).is_err());
+
+        // Cursor on top padding, bottom padding, or footer fails closed.
+        for bad_row in [18, 20, 21] {
+            let mut moved = screen(CODEX_SHADED_IDLE_EMPTY);
+            moved.cursor.as_mut().unwrap().row = bad_row;
+            assert!(CODEX.read(&moved).is_err(), "row {bad_row}");
+        }
+
+        // Missing footer or too many footer rows (>4) fail closed.
+        let mut no_footer = screen(CODEX_SHADED_IDLE_EMPTY);
+        no_footer.rows.truncate(21);
+        assert!(CODEX.read(&no_footer).is_err());
+        let mut too_many = screen(CODEX_SHADED_IDLE_EMPTY);
+        too_many.rows.push(too_many.rows[23].clone());
+        too_many.rows.push(too_many.rows[23].clone());
+        assert!(CODEX.read(&too_many).is_err());
+
+        // Non-composer shaded blocks (code block, banner, empty rectangle, or history user bubble
+        // without the cursor inside) must never read as a ready prompt.
+        let mut code_block = screen(CODEX_SHADED_IDLE_EMPTY);
+        code_block.rows[19] = shaded_row("  fn main() {}", bg, 80);
+        assert!(CODEX.read(&code_block).is_err());
+
+        let mut empty_rect = screen(CODEX_SHADED_IDLE_EMPTY);
+        empty_rect.rows[19] = shaded_row("", bg, 80);
+        assert!(CODEX.read(&empty_rect).is_err());
+
+        let mut history_only = screen(CODEX_SHADED_WORKING_EMPTY);
+        for row in &mut history_only.rows[9..21] {
+            *row = Row::default();
+        }
+        history_only.cursor.as_mut().unwrap().row = 21;
+        assert!(CODEX.read(&history_only).is_err());
+    }
+
+    #[test]
     fn codex_requires_the_exact_program_basename() {
         let mut process = super::super::testkit::process(1, "codex-helper", "/bin/node");
         assert!(!CODEX.owns(&process));
@@ -1135,11 +1394,13 @@ mod tests {
             ("grok", GROK_IDLE_EMPTY),
             ("grok", GROK_UNIFIED_IDLE_EMPTY),
             ("codex", CODEX_IDLE_EMPTY),
+            ("codex", CODEX_SHADED_IDLE_EMPTY),
             ("agy", AGY_16_WORKING_EMPTY),
             ("agy", AGY_16_PARKED_EMPTY),
             ("claude", CLAUDE_WORKING_EMPTY),
             ("grok", GROK_WORKING_EMPTY),
             ("codex", CODEX_WORKING_EMPTY),
+            ("codex", CODEX_SHADED_WORKING_EMPTY),
         ];
         for (screen_of, vt) in screens {
             for (adapter_name, adapter) in adapters {

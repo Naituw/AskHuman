@@ -37,6 +37,8 @@ pub(crate) struct Sim {
     pub busy_before_submit: Option<bool>,
     pub quit_confirm: bool,
     pub auto_restore: bool,
+    /// Render the Codex composer with shaded RGB background rows instead of horizontal rules.
+    pub codex_shaded: bool,
     /// Replay a captured screen instead of rendering the simulated box.
     pub capture: Option<&'static str>,
     /// The screen shows a dialog instead of the box.
@@ -98,6 +100,7 @@ impl Sim {
             busy_before_submit: None,
             quit_confirm: false,
             auto_restore: matches!(look, Look::Claude | Look::Grok),
+            codex_shaded: false,
             capture: None,
             dialog: false,
             fold_at: 1000,
@@ -177,17 +180,46 @@ impl Sim {
                     lines.push(String::new());
                 }
                 let rows = Self::wrapped(&shown, COLS - 4);
-                lines.push(Self::rule());
-                for (n, row) in rows.iter().enumerate() {
-                    lines.push(if n == 0 {
-                        format!("{marker} {row}")
-                    } else {
-                        format!("  {row}")
-                    });
+                if codex && self.codex_shaded {
+                    const BG: &str = "\u{1b}[48;2;42;45;50m";
+                    const RESET: &str = "\u{1b}[0m";
+                    let blank = format!("{RESET}{BG}{}{RESET}", " ".repeat(COLS));
+                    lines.push(blank.clone());
+                    for (n, row) in rows.iter().enumerate() {
+                        if n == 0 && shown.is_empty() {
+                            let hint = "Ask Codex to do anything";
+                            let pad = COLS.saturating_sub(2 + hint.chars().count());
+                            lines.push(format!(
+                                "{RESET}\u{1b}[1m{BG}{marker}{RESET}{BG} {RESET}\u{1b}[2m{BG}{hint}{RESET}{BG}{}{RESET}",
+                                " ".repeat(pad)
+                            ));
+                        } else if n == 0 {
+                            let pad = COLS.saturating_sub(2 + row.chars().count());
+                            lines.push(format!(
+                                "{RESET}\u{1b}[1m{BG}{marker}{RESET}{BG} {row}{}{RESET}",
+                                " ".repeat(pad)
+                            ));
+                        } else {
+                            let pad = COLS.saturating_sub(2 + row.chars().count());
+                            lines.push(format!("{RESET}{BG}  {row}{}{RESET}", " ".repeat(pad)));
+                        }
+                    }
+                    cursor_row = lines.len() - 1;
+                    cursor_col = 2 + rows.last().map_or(0, |r| r.chars().count());
+                    lines.push(blank);
+                } else {
+                    lines.push(Self::rule());
+                    for (n, row) in rows.iter().enumerate() {
+                        lines.push(if n == 0 {
+                            format!("{marker} {row}")
+                        } else {
+                            format!("  {row}")
+                        });
+                    }
+                    cursor_row = lines.len() - 1;
+                    cursor_col = 2 + rows.last().map_or(0, |r| r.chars().count());
+                    lines.push(Self::rule());
                 }
-                cursor_row = lines.len() - 1;
-                cursor_col = 2 + rows.last().map_or(0, |r| r.chars().count());
-                lines.push(Self::rule());
                 lines.push(if codex {
                     "  model · /tmp/project".into()
                 } else if self.busy {

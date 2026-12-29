@@ -54,6 +54,7 @@ struct State {
     next_op_id: u64,
     ops: HashMap<SessionKey, ClosePhase>,
     active_deliveries: HashMap<SessionKey, usize>,
+    last_defer_reason: HashMap<SessionKey, &'static str>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -154,7 +155,11 @@ impl CloseCoordinator {
         }
         state.next_op_id += 1;
         let op_id = state.next_op_id;
-        state.ops.insert(key.clone(), phase(op_id));
+        let phase = phase(op_id);
+        if matches!(phase, ClosePhase::Dispatched { .. }) {
+            state.last_defer_reason.remove(&key);
+        }
+        state.ops.insert(key.clone(), phase);
         drop(state);
         Ok(Reservation {
             coordinator: Arc::new(self.clone()),
@@ -180,16 +185,35 @@ impl CloseCoordinator {
     }
 
     pub fn invalidate_probe(&self, kind: AgentKind, session_id: &str) -> bool {
-        self.lock()
-            .ops
-            .get_mut(&(kind, session_id.into()))
-            .is_some_and(ClosePhase::invalidate)
+        let key = (kind, session_id.into());
+        let mut state = self.lock();
+        state.last_defer_reason.remove(&key);
+        state.ops.get_mut(&key).is_some_and(ClosePhase::invalidate)
     }
 
     pub fn invalidate_all_probes(&self) {
-        for phase in self.lock().ops.values_mut() {
+        let mut state = self.lock();
+        state.last_defer_reason.clear();
+        for phase in state.ops.values_mut() {
             phase.invalidate();
         }
+    }
+
+    /// Records the latest auto-close deferral reason for `key`, returning `true` only when the
+    /// reason is new or changed so daemon logs stay informative without repeating every minute.
+    pub fn note_probe_defer(&self, key: SessionKey, reason: &'static str) -> bool {
+        let mut state = self.lock();
+        if state.last_defer_reason.get(&key) == Some(&reason) {
+            return false;
+        }
+        state.last_defer_reason.insert(key, reason);
+        true
+    }
+
+    pub fn clear_probe_defer(&self, kind: AgentKind, session_id: &str) {
+        self.lock()
+            .last_defer_reason
+            .remove(&(kind, session_id.into()));
     }
 
     pub fn promote_to_dispatched(
@@ -224,6 +248,7 @@ impl CloseCoordinator {
             trigger,
             wrapper_accepted: false,
         };
+        state.last_defer_reason.remove(&op.key);
         Ok(DispatchedGuard(op))
     }
 
@@ -292,6 +317,7 @@ impl CloseCoordinator {
             }
         }
         *state.active_deliveries.entry(key.clone()).or_default() += 1;
+        state.last_defer_reason.remove(&key);
         Ok(DeliveryGuard {
             coordinator: self.clone(),
             key,
@@ -520,5 +546,24 @@ mod tests {
         assert!(!drained);
         assert_eq!(coord.active_delivery_count(KIND, ID), 1);
         assert_eq!(direct(&coord).unwrap_err(), "deliveryInProgress");
+    }
+
+    #[test]
+    fn probe_defer_logs_on_state_change_and_resets_when_cleared() {
+        let coord = CloseCoordinator::default();
+        assert!(coord.note_probe_defer(key(), "no input box"));
+        assert!(!coord.note_probe_defer(key(), "no input box"));
+        assert!(coord.note_probe_defer(key(), "humanFocused"));
+        assert!(!coord.note_probe_defer(key(), "humanFocused"));
+        coord.clear_probe_defer(KIND, ID);
+        assert!(coord.note_probe_defer(key(), "humanFocused"));
+        let probe = coord.begin_probe(key(), 1, AutoGrace).unwrap();
+        let dispatched = coord.promote_to_dispatched(probe, 1).unwrap();
+        drop(dispatched);
+        assert!(coord.note_probe_defer(key(), "humanFocused"));
+        coord.invalidate_probe(KIND, ID);
+        assert!(coord.note_probe_defer(key(), "humanFocused"));
+        let _direct = direct(&coord).unwrap();
+        assert!(coord.note_probe_defer(key(), "humanFocused"));
     }
 }

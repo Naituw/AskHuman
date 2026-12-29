@@ -71,6 +71,25 @@ impl Row {
         let text = text.trim();
         text.chars().count() >= 8 && text.chars().all(|c| c == '─')
     }
+
+    /// If the row is a full run of spaces (at least 8 cells) painted with one uniform non-default
+    /// background colour, returns that background colour.
+    pub fn shaded_blank_bg(&self) -> Option<Color> {
+        let first = self.cells.first()?;
+        if self.cells.len() < 8 || first.style.bg == Color::Default {
+            return None;
+        }
+        let bg = first.style.bg;
+        self.cells
+            .iter()
+            .all(|cell| cell.ch == ' ' && cell.style.bg == bg)
+            .then_some(bg)
+    }
+
+    /// Whether the row is non-empty and every cell shares background colour `bg`.
+    pub fn has_uniform_bg(&self, bg: Color) -> bool {
+        !self.cells.is_empty() && self.cells.iter().all(|cell| cell.style.bg == bg)
+    }
 }
 
 /// The cursor, 0-based, in rows and columns of the visible screen.
@@ -357,5 +376,36 @@ mod tests {
         assert!(rule.is_rule());
         assert!(!parse("──── title ────", 1).rows[0].is_rule());
         assert!(!parse("───", 1).rows[0].is_rule());
+    }
+
+    #[test]
+    fn shaded_rows_require_uniform_non_default_background() {
+        let bg = Color::Rgb(42, 45, 50);
+        let pad = parse(&format!("\x1b[48;2;42;45;50m{}\x1b[0m", " ".repeat(20)), 1)
+            .rows
+            .remove(0);
+        assert_eq!(pad.shaded_blank_bg(), Some(bg));
+        assert!(pad.has_uniform_bg(bg));
+
+        let prompt_row = parse(
+            &format!("\x1b[1m\x1b[48;2;42;45;50m› hi{}\x1b[0m", " ".repeat(16)),
+            1,
+        )
+        .rows
+        .remove(0);
+        assert_eq!(prompt_row.shaded_blank_bg(), None);
+        assert!(prompt_row.has_uniform_bg(bg));
+
+        let plain = parse(&" ".repeat(20), 1).rows.remove(0);
+        assert_eq!(plain.shaded_blank_bg(), None);
+
+        let mixed = parse(
+            &format!("\x1b[48;2;42;45;50m{}\x1b[0m  ", " ".repeat(18)),
+            1,
+        )
+        .rows
+        .remove(0);
+        assert_eq!(mixed.shaded_blank_bg(), None);
+        assert!(!mixed.has_uniform_bg(bg));
     }
 }

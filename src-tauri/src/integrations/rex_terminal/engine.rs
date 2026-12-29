@@ -769,6 +769,7 @@ mod tests {
             (Look::Claude, CLAUDE_IDLE_EMPTY),
             (Look::Grok, GROK_UNIFIED_IDLE_EMPTY),
             (Look::Codex, CODEX_IDLE_EMPTY),
+            (Look::Codex, CODEX_SHADED_IDLE_EMPTY),
         ] {
             let block = block(look);
             block.sim(|sim| sim.capture = Some(vt));
@@ -807,6 +808,13 @@ mod tests {
             (Look::Codex, "draft", CODEX_DRAFT_SINGLE),
             (Look::Codex, "working", CODEX_WORKING_EMPTY),
             (Look::Codex, "working draft", CODEX_WORKING_DRAFT),
+            (Look::Codex, "shaded draft", CODEX_SHADED_DRAFT_SINGLE),
+            (Look::Codex, "shaded working", CODEX_SHADED_WORKING_EMPTY),
+            (
+                Look::Codex,
+                "shaded working draft",
+                CODEX_SHADED_WORKING_DRAFT,
+            ),
             (Look::Codex, "short capture", "only one row"),
         ] {
             let block = block(look);
@@ -1138,6 +1146,7 @@ mod tests {
             (Look::Claude, CLAUDE_WORKING_EMPTY),
             (Look::Grok, GROK_WORKING_EMPTY),
             (Look::Codex, CODEX_WORKING_EMPTY),
+            (Look::Codex, CODEX_SHADED_WORKING_EMPTY),
         ] {
             let block = block(look);
             block.sim(|sim| sim.capture = Some(vt));
@@ -1617,5 +1626,51 @@ mod tests {
         });
         block.paste(&long).await.unwrap();
         assert!(!take_back(&block, adapter, &long, &timing).await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shaded_codex_supports_idle_wake_working_steer_and_refuses_drafts() {
+        let block = block(Look::Codex);
+        block.sim(|sim| sim.codex_shaded = true);
+        assert_eq!(
+            inspect(AgentKind::Codex, Some(PID), &block).await,
+            CloseScreenStatus::Ready
+        );
+        assert_eq!(
+            send_to(&block, Look::Codex, "first line\n\nthird line").await,
+            Outcome::Submitted {
+                draft: DraftFate::None
+            }
+        );
+        assert_eq!(
+            block.sim(|sim| sim.submitted.clone()),
+            ["first line\n\nthird line"]
+        );
+
+        let working = self::block(Look::Codex);
+        working.sim(|sim| {
+            sim.codex_shaded = true;
+            sim.busy = true;
+            sim.statuses[0].state = "working".into();
+        });
+        assert_eq!(
+            send_in_mode(&working, Look::Codex, "steer note", WorkingSteer).await,
+            Outcome::Submitted {
+                draft: DraftFate::None
+            }
+        );
+        assert_eq!(working.sim(|sim| sim.submitted.clone()), ["steer note"]);
+
+        let drafted = FakeBlock::new(Sim::new(Look::Codex, PID).with_draft("keep my draft"));
+        drafted.sim(|sim| sim.codex_shaded = true);
+        assert_eq!(
+            inspect(AgentKind::Codex, Some(PID), &drafted).await,
+            CloseScreenStatus::Defer("there is a draft in the box")
+        );
+        assert_eq!(
+            send_to(&drafted, Look::Codex, "hi").await,
+            Outcome::NotSent(Reason::Draft)
+        );
+        assert_eq!(drafted.sim(|sim| sim.draft.clone()), "keep my draft");
     }
 }

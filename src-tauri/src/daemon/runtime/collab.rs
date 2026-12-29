@@ -4528,7 +4528,7 @@ async fn finish_auto_probe(
 ) -> bool {
     let kind = candidate.kind;
     let id = &candidate.session_id;
-    let (dispatch, changed) = {
+    let (dispatch, changed, deferred_log) = {
         let _admission = match &state.recovery {
             Some(runtime) => Some(runtime.admit().await),
             None => None,
@@ -4553,29 +4553,48 @@ async fn finish_auto_probe(
                 state
                     .agents
                     .set_auto_close_due_at(kind, id, r.process_gen, None);
-                (Some((r, guard)), true)
+                (Some((r, guard)), true, None)
             }
             ProbeVerdict::AlreadyGone | ProbeVerdict::Defer(_) => {
-                let deadline = match verdict {
-                    ProbeVerdict::Defer(_) => Some(
-                        now_secs()
-                            + state
-                                .config
-                                .lock()
-                                .unwrap()
-                                .agent_collaboration
-                                .auto_close_grace_secs
-                                .min(60),
-                    ),
-                    _ => None,
+                let (deadline, defer_log) = match verdict {
+                    ProbeVerdict::Defer(reason) => {
+                        let logged = state
+                            .close_coord
+                            .note_probe_defer((kind, id.clone()), reason)
+                            .then_some(reason);
+                        (
+                            Some(
+                                now_secs()
+                                    + state
+                                        .config
+                                        .lock()
+                                        .unwrap()
+                                        .agent_collaboration
+                                        .auto_close_grace_secs
+                                        .min(60),
+                            ),
+                            logged,
+                        )
+                    }
+                    _ => {
+                        state.close_coord.clear_probe_defer(kind, id);
+                        (None, None)
+                    }
                 };
                 let changed = state
                     .agents
                     .set_auto_close_due_at(kind, id, r.process_gen, deadline);
-                (None, changed)
+                (None, changed, defer_log)
             }
         }
     };
+    if let Some(reason) = deferred_log {
+        super::log(&format!(
+            "collab auto-close: deferred {}:{} trigger={trigger:?} reason={reason}",
+            kind.as_str(),
+            short_id(id)
+        ));
+    }
     if changed {
         state.agents.persist();
     }
