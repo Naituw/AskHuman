@@ -1,0 +1,100 @@
+/* Inline chips for Agent session references (`agent-ref`, docs/specs/agent-refs.md).
+   Logo and status dot are painted inside `::before` with a word joiner (`\2060`) so copy, find,
+   and text annotations see only the visible title text and line wraps never orphan the icon.
+   No CSS mask is used on inline icons (avoids WebKit dark-mode inversion). */
+
+.markdown-body a.md-agent-ref {
+  --agent-dot-pending: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='5.6' fill='none' stroke='rgba(60,60,67,0.38)' stroke-width='2.4'/%3E%3C/svg%3E");
+  --agent-dot-working: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6.6' fill='%2334c759'/%3E%3C/svg%3E");
+  --agent-dot-waiting: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6.6' fill='%23ff9500'/%3E%3C/svg%3E");
+  --agent-dot-idle: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6.2' fill='%238e8e93'/%3E%3C/svg%3E");
+  --agent-dot-ended: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='5.6' fill='none' stroke='rgba(60,60,67,0.52)' stroke-width='2.5'/%3E%3C/svg%3E");
+  --agent-dot-gone: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='5.6' fill='none' stroke='rgba(60,60,67,0.52)' stroke-width='2.5' stroke-dasharray='3.4 2.6'/%3E%3C/svg%3E");
+  --md-gap: .25em;
+  display: inline;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  padding: 0.14em 0.48em 0.14em 0.34em;
+  border-radius: 6px;
+  background: var(--md-code-bg, var(--code-bg));
+  color: var(--md-body, var(--fg));
+  text-decoration: none;
+  line-height: 1.78;
+}
+
+.theme-dark .markdown-body a.md-agent-ref {
+  --agent-dot-pending: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='5.6' fill='none' stroke='rgba(235,235,245,0.42)' stroke-width='2.4'/%3E%3C/svg%3E");
+  --agent-dot-working: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6.6' fill='%2330d158'/%3E%3C/svg%3E");
+  --agent-dot-waiting: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6.6' fill='%23ff9f0a'/%3E%3C/svg%3E");
+  --agent-dot-idle: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6.2' fill='%2398989d'/%3E%3C/svg%3E");
+  --agent-dot-ended: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='5.6' fill='none' stroke='rgba(235,235,245,0.55)' stroke-width='2.5'/%3E%3C/svg%3E");
+  --agent-dot-gone: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='5.6' fill='none' stroke='rgba(235,235,245,0.55)' stroke-width='2.5' stroke-dasharray='3.4 2.6'/%3E%3C/svg%3E");
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not(.theme-light) .markdown-body a.md-agent-ref {
+    --agent-dot-pending: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='5.6' fill='none' stroke='rgba(235,235,245,0.42)' stroke-width='2.4'/%3E%3C/svg%3E");
+    --agent-dot-working: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6.6' fill='%2330d158'/%3E%3C/svg%3E");
+    --agent-dot-waiting: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6.6' fill='%23ff9f0a'/%3E%3C/svg%3E");
+    --agent-dot-idle: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6.2' fill='%2398989d'/%3E%3C/svg%3E");
+    --agent-dot-ended: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='5.6' fill='none' stroke='rgba(235,235,245,0.55)' stroke-width='2.5'/%3E%3C/svg%3E");
+    --agent-dot-gone: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='5.6' fill='none' stroke='rgba(235,235,245,0.55)' stroke-width='2.5' stroke-dasharray='3.4 2.6'/%3E%3C/svg%3E");
+  }
+}
+
+.markdown-body a.md-agent-ref[href]:not(.is-unavailable) {
+  cursor: pointer;
+}
+.markdown-body a.md-agent-ref[href]:not(.is-unavailable):hover {
+  background: color-mix(in srgb, var(--text-primary) 9%, var(--md-code-bg, var(--code-bg)));
+}
+
+.markdown-body a.md-agent-ref::before {
+  content: "\2060";
+  display: inline;
+  padding-inline-start: 1.98em;
+  pointer-events: none;
+  background:
+    var(--agent-dot, var(--agent-dot-pending)) 1.24em center / .46em .46em no-repeat,
+    var(--agent-logo, none) left center / 1.06em 1.06em no-repeat;
+}
+
+.markdown-body a.md-agent-ref[data-agent-kind="claude"] { --agent-logo: var(--agent-logo-claude); }
+.markdown-body a.md-agent-ref[data-agent-kind="codex"] { --agent-logo: var(--agent-logo-codex); }
+.markdown-body a.md-agent-ref[data-agent-kind="cursor"] { --agent-logo: var(--agent-logo-cursor); }
+.markdown-body a.md-agent-ref[data-agent-kind="grok"] { --agent-logo: var(--agent-logo-grok); }
+.markdown-body a.md-agent-ref[data-agent-kind="pi"] { --agent-logo: var(--agent-logo-pi); }
+.markdown-body a.md-agent-ref[data-agent-kind="antigravity"] { --agent-logo: var(--agent-logo-antigravity); }
+.markdown-body a.md-agent-ref[data-agent-kind="dsh"] { --agent-logo: var(--agent-logo-dsh); }
+
+.markdown-body a.md-agent-ref:is(.is-working, [data-agent-state="working"]) {
+  --agent-dot: var(--agent-dot-working);
+}
+.markdown-body a.md-agent-ref:is(.is-waiting, [data-agent-state="waiting"]) {
+  --agent-dot: var(--agent-dot-waiting);
+  background: rgba(255, 149, 0, 0.16);
+}
+.markdown-body a.md-agent-ref:is(.is-waiting, [data-agent-state="waiting"])[href]:not(.is-unavailable):hover {
+  background: rgba(255, 149, 0, 0.24);
+}
+.markdown-body a.md-agent-ref:is(.is-idle, [data-agent-state="idle"]) {
+  --agent-dot: var(--agent-dot-idle);
+}
+.markdown-body a.md-agent-ref:is(.is-ended, [data-agent-state="ended"]) {
+  --agent-dot: var(--agent-dot-ended);
+  color: var(--text-secondary, var(--fg2));
+}
+.markdown-body a.md-agent-ref:is(.is-gone, [data-agent-state="gone"]) {
+  --agent-dot: var(--agent-dot-gone);
+  color: var(--text-secondary, var(--fg2));
+}
+.markdown-body a.md-agent-ref:is(.is-unavailable, [data-agent-unavailable]) {
+  color: var(--text-secondary, var(--fg2));
+  cursor: default;
+}
+.markdown-body a.md-agent-ref:is(.is-unavailable, [data-agent-unavailable])::before {
+  opacity: .58;
+}
+.markdown-body a.md-agent-ref:is(.is-unavailable, [data-agent-unavailable]):is(.is-waiting, [data-agent-state="waiting"]) {
+  background: rgba(255, 149, 0, 0.1);
+}

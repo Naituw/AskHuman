@@ -261,6 +261,7 @@ onBeforeUnmount(() => { loadGeneration++; });
           class="tx-assistant"
           :source="e.text"
           :remote="!!hostId && hostId !== 'local'"
+          :host-id="hostId ?? null"
           lazy-mermaid
         />
 
@@ -279,6 +280,7 @@ onBeforeUnmount(() => { loadGeneration++; });
               :class="{ clamped: isLongAsk(e.message) && !expanded.has(start + i) }"
               :source="e.message"
               :remote="!!hostId && hostId !== 'local'"
+              :host-id="hostId ?? null"
               lazy-mermaid
             />
             <button v-if="isLongAsk(e.message)" class="ask-expand" @click="toggleExpand(start + i)">

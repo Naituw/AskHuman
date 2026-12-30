@@ -2,6 +2,7 @@ import { emit } from "@tauri-apps/api/event";
 import type { AskRequest, ConfirmRequest, DraftLoad, OptionItem, PopupInboxRequest, PopupInit, Question, TodoEntry } from "../lib/types";
 import { installLiveMock, makeNote, PROJECT, type LiveParams } from "./requestPageLiveMock";
 import { todoRefCommands, todoRefMessage } from "./todoRefMock";
+import { agentRefCommands, agentRefMessage } from "./agentRefMock";
 
 type Theme = "light" | "dark";
 type Language = "zh" | "en";
@@ -77,6 +78,8 @@ function requestFor(form: string, theme: Theme, lang: Language, createdAtMs: num
       if (scenario === "docked") ask.message.text = `${longMessage}\n\n${longMessage}`;
       // Links to todos in every state, backed by `todoRefMock.ts`.
       if (scenario === "todo-ref") ask.message.text = todoRefMessage(lang);
+      // Links to all 7 Agent session brands × states + grouped `@` mention, backed by `agentRefMock.ts`.
+      if (scenario === "agent-ref") ask.message.text = agentRefMessage(lang);
       break;
     case "question-escalated":
       ask.escalated = "asked";
@@ -291,6 +294,7 @@ export function installBaselineMock(form: string, theme: Theme, lang: Language, 
         throw new Error(`Unexpected submission while N2 is held: ${requestId}`);
       } } : {}),
       ...(scenario === "todo-ref" ? todoRefCommands(lang) : {}),
+      ...(scenario === "agent-ref" ? agentRefCommands(lang, init.agentSessionId ?? "") : {}),
       confirm_popup_ready: () => null,
       "plugin:window|set_focus": () => null,
     },

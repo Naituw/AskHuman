@@ -192,6 +192,22 @@ export default {
       unsyncedWithState: "{state} (not synced to this device)",
       unavailable: "Todo (cannot open in this view)",
     },
+    // Inline references to Agent sessions (docs/message-elements.json, `agent-ref`).
+    agentRef: {
+      working: "{agent} · Working",
+      waiting: "{agent} · Waiting for your reply",
+      idle: "{agent} · Idle",
+      ended: "{agent} · Ended",
+      gone: "{agent} · Session not found",
+      ambiguous: "Matches multiple sessions — provide a longer prefix",
+      state: {
+        working: "Working",
+        waiting: "Waiting for your reply",
+        idle: "Idle",
+        ended: "Ended",
+        gone: "Session not found",
+      },
+    },
     mermaid: {
       diagram: "Mermaid diagram",
       rendering: "Rendering diagram…",
@@ -494,11 +510,17 @@ export default {
       done: "Done {when}",
       doneBy: "{when} · {who}",
     },
-    // The todos an @ offers in a reply (docs/specs/todo-collaboration.md D9).
+    // The todos and Agent sessions an @ offers in a reply (docs/specs/todo-collaboration.md D9, docs/specs/agent-refs.md §6.3).
     todoMention: {
       title: "Mention a todo",
+      unifiedTitle: "Mention",
       hint: "Sends only a link",
       more: "{n} more · keep typing to narrow down",
+      groups: {
+        children: "Child sessions",
+        sessions: "Sessions",
+        todos: "Todos",
+      },
     },
     preview: { openBrowser: "Open in browser", openOriginal: "Open original file", browserFailed: "Unable to open the rendered preview in your default browser. Retry or open the original file.", multipleImages: "Contains {n} images. Open the original file to inspect all images.", system: "System preview", title: "Attachment preview", open: "Open", close: "Close preview", resize: "Resize preview area",
       raw: "View source", rendered: "View preview", back: "Back", more: "More actions", switchFile: "Switch attachment", fit: "Fit", zoomIn: "Zoom in", zoomOut: "Zoom out",

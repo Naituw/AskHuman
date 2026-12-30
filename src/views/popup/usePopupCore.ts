@@ -33,6 +33,7 @@ import {
   popupSetupHintDismiss,
   openSetup,
   todosList,
+  agentMentionList,
   popupRemoteDismiss,
   popupRemoteRetryBody,
   popupRemoteTodosGet,
@@ -902,6 +903,13 @@ export function usePopupCore(scope?: PopupScope) {
     const map = new Map<string, import("../../lib/types").TodoRefState>();
     for (const item of remoteOrigin.value?.view?.refs ?? []) {
       if (item.kind === "todo" && item.id) map.set(item.id, item.state);
+    }
+    return map;
+  });
+  const remoteAgentRefs = computed<ReadonlyMap<string, import("../../lib/types").RemoteAgentRef>>(() => {
+    const map = new Map<string, import("../../lib/types").RemoteAgentRef>();
+    for (const item of remoteOrigin.value?.view?.refs ?? []) {
+      if (item.kind === "agent" && item.id) map.set(item.id, item);
     }
     return map;
   });
@@ -2690,6 +2698,7 @@ export function usePopupCore(scope?: PopupScope) {
     requestId: computed(() => scope?.requestId ?? request.value?.id ?? confirmRequest.value?.id ?? ""),
     createdAtMs,
     isRemote,
+    remoteHostId,
     popupActive,
     projectPath,
     layout: scope?.preview,
@@ -2816,9 +2825,14 @@ export function usePopupCore(scope?: PopupScope) {
     },
   });
 
-  // ===== The todos an `@` offers while a reply is typed (docs/specs/todo-collaboration.md D9) =====
+  // ===== Unified `@` mention: Agent sessions + project todos (docs/specs/todo-collaboration.md D9, docs/specs/agent-refs.md §6.3) =====
   const mention = useTodoMention({
     todos,
+    loadAgents: () => {
+      if (isRemote.value && !remoteHostId.value) return Promise.resolve([]);
+      return agentMentionList(isRemote.value ? remoteHostId.value : null);
+    },
+    currentSessionId: agentSessionId,
     available: () =>
       acceptsInput() &&
       !isConfirm.value &&
@@ -4131,6 +4145,7 @@ export function usePopupCore(scope?: PopupScope) {
     remoteHostIcon,
     remoteInlineAssets,
     remoteTodoRefs,
+    remoteAgentRefs,
     remoteTodosProject,
     remoteBodyState,
     remoteBodyError,

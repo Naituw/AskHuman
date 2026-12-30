@@ -98,6 +98,8 @@ describe("the navbar shortcuts of a remote popup", () => {
   let todosOpen: () => Promise<boolean>;
   let refStates: (ids: string[]) => Promise<Array<{ id: string; state: string; project: string }>>;
   let refDetail: (id: string, project: string | null) => Promise<unknown>;
+  let agentStates: (ids: string[], hostId: string | null) => Promise<unknown[]>;
+  let agentMentions: (hostId: string | null) => Promise<unknown[]>;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -111,6 +113,9 @@ describe("the navbar shortcuts of a remote popup", () => {
     todosOpen = async () => true;
     refStates = async (ids) => ids.map((id) => ({ id, state: "gone", project: "" }));
     refDetail = async () => null;
+    agentStates = async (ids) =>
+      ids.map((id) => ({ id, resolvedId: null, agentKind: null, title: null, state: "gone", ambiguous: false }));
+    agentMentions = async () => [];
     mocks.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
       switch (command) {
         case "popup_init": return init;
@@ -122,6 +127,10 @@ describe("the navbar shortcuts of a remote popup", () => {
         case "todos_list": return [];
         case "todos_ref_states": return refStates((args?.ids as string[]) ?? []);
         case "todos_get_ref": return refDetail(String(args?.id ?? ""), (args?.project as string | null) ?? null);
+        case "agent_ref_states":
+          return agentStates((args?.ids as string[]) ?? [], (args?.hostId as string | null) ?? null);
+        case "agent_mention_list":
+          return agentMentions((args?.hostId as string | null) ?? null);
         case "popup_preview_prepare":
         case "popup_preview_layout":
           return { side: args?.open ? "right" : "closed", mainWidth: 500, previewWidth: 420, revision: 1 };
@@ -356,6 +365,103 @@ describe("the navbar shortcuts of a remote popup", () => {
       await flushPromises();
       expect(calls("todos_get_ref")).toEqual([{ id: "td-synced", project: syncedKey }]);
       expect(wrapper.find("[data-testid=todo-ref-elsewhere]").exists()).toBe(false);
+    });
+
+    it("renders remote agent-ref chips with pinned fallback, jumps to origin Mac Console, and offers remote @ mentions", async () => {
+      await markdownReady;
+      init = remoteAsk(
+        {
+          interaction: {
+            type: "ask",
+            request: {
+              id: "remote/ask-agent",
+              isMarkdown: true,
+              selectOnly: false,
+              single: false,
+              outputFormat: "json",
+              message: {
+                text: "See [Worker](askhuman://agent/codex:0195a1b2-3c4d-7e8f) for details.",
+                files: [],
+              },
+              questions: [{ message: "Any feedback?", predefinedOptions: [] }],
+            },
+          },
+        },
+        {
+          view: {
+            refs: [
+              {
+                kind: "agent",
+                id: "codex:0195a1b2-3c4d-7e8f",
+                state: "working",
+                resolvedId: "codex:0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b",
+                agentKind: "codex",
+                title: "Remote Codex Worker",
+              },
+            ],
+          },
+        },
+      );
+      agentStates = async () => [
+        {
+          id: "codex:0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b",
+          resolvedId: "codex:0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b",
+          agentKind: "codex",
+          title: "Live Remote Codex Title",
+          state: "waiting",
+          ambiguous: false,
+        },
+      ];
+      agentMentions = async () => [
+        {
+          kind: "codex",
+          sessionId: "0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b",
+          shortId: "0195a1b2-3c4d-7e8f",
+          ref: "[Live Remote Codex Title](askhuman://agent/codex:0195a1b2-3c4d-7e8f)",
+          title: "Live Remote Codex Title",
+          state: "waiting",
+          parentSessionId: "ns:sess:42",
+          supervisorSessionId: null,
+          spawnLabel: null,
+          cwd: "/work/app",
+          lastActivity: 1000,
+        },
+      ];
+
+      const wrapper = await mountPopup();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      await flushPromises();
+
+      const chip = wrapper.get("a.md-agent-ref");
+      expect(chip.text()).toBe("Live Remote Codex Title");
+      expect(chip.attributes("data-agent-state")).toBe("waiting");
+      expect(calls("agent_ref_states")).toContainEqual({
+        ids: ["codex:0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b"],
+        hostId: "mac-a",
+      });
+
+      chip.element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+      await flushPromises();
+      expect(calls("open_console_target")).toEqual([
+        { targetHost: "mac-a", session: "0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b" },
+      ]);
+
+      // Typing `@` in the remote popup reply box fetches remote sessions on `mac-a` and inserts link.
+      const textarea = wrapper.get<HTMLTextAreaElement>("textarea.textarea");
+      textarea.element.focus();
+      await textarea.setValue("check @");
+      textarea.element.setSelectionRange(7, 7);
+      await textarea.trigger("input");
+      await flushPromises();
+
+      expect(calls("agent_mention_list")).toContainEqual({ hostId: "mac-a" });
+      const option = document.body.querySelector<HTMLElement>("[data-testid='todo-mention'] [role='option']");
+      expect(option?.textContent).toContain("Live Remote Codex Title");
+      option?.click();
+      await flushPromises();
+      expect(textarea.element.value).toBe(
+        "check [Live Remote Codex Title](askhuman://agent/codex:0195a1b2-3c4d-7e8f) ",
+      );
     });
   });
 

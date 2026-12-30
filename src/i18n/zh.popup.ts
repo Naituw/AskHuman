@@ -192,6 +192,22 @@ export default {
       unsyncedWithState: "{state}（未同步到本机）",
       unavailable: "待办（当前视图无法打开）",
     },
+    // Inline references to Agent sessions (docs/message-elements.json, `agent-ref`).
+    agentRef: {
+      working: "{agent} · 工作中",
+      waiting: "{agent} · 等你回复",
+      idle: "{agent} · 空闲",
+      ended: "{agent} · 已结束",
+      gone: "{agent} · 找不到这个会话",
+      ambiguous: "匹配到多个会话，请提供更长前缀",
+      state: {
+        working: "工作中",
+        waiting: "等你回复",
+        idle: "空闲",
+        ended: "已结束",
+        gone: "找不到这个会话",
+      },
+    },
     mermaid: {
       diagram: "Mermaid 图表",
       rendering: "正在渲染图表…",
@@ -489,11 +505,17 @@ export default {
       done: "{when}完成",
       doneBy: "{when} · {who}",
     },
-    // The todos an @ offers in a reply (docs/specs/todo-collaboration.md D9).
+    // Unified Agent session and todo mention in reply boxes (docs/specs/todo-collaboration.md D9, docs/specs/agent-refs.md §6.3).
     todoMention: {
       title: "提及一条待办",
+      unifiedTitle: "提及会话或待办",
       hint: "只发送链接",
       more: "还有 {n} 条 · 继续输入以缩小范围",
+      groups: {
+        children: "子会话",
+        sessions: "会话",
+        todos: "待办",
+      },
     },
     preview: { openBrowser: "浏览器打开", openOriginal: "打开原文件", browserFailed: "无法在默认浏览器中打开渲染预览，请重试或打开原文件。", multipleImages: "包含 {n} 张图像。请打开原文件查看全部图像。", system: "系统预览", title: "附件预览", open: "打开", close: "关闭预览", resize: "调整预览区域",
       raw: "查看原文", rendered: "查看预览", back: "返回", more: "更多操作", switchFile: "切换附件", fit: "适应", zoomIn: "放大", zoomOut: "缩小",

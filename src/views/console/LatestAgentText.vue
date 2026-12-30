@@ -5,7 +5,7 @@ import MarkdownContent from "../../components/MarkdownContent.vue";
 import type { LatestAgentText } from "../../lib/types";
 import { useLatestAgentText } from "./useLatestAgentText";
 
-const props = defineProps<{ candidate?: LatestAgentText | null; legacyText?: string | null; remote?: boolean }>();
+const props = defineProps<{ candidate?: LatestAgentText | null; legacyText?: string | null; remote?: boolean; hostId?: string | null }>();
 const { t } = useI18n();
 const root = ref<HTMLElement | null>(null);
 const body = ref<HTMLElement | null>(null);
@@ -48,7 +48,7 @@ onBeforeUnmount(() => {
     <div ref="body" class="text-body" :class="{ preview: !expanded, thinking: displayed.kind === 'thinking' }"
       @pointerdown="holdBegin" @wheel.passive="holdBriefly">
       <p v-if="displayed.kind === 'thinking'" class="thought">{{ displayed.text }}</p>
-      <MarkdownContent v-else class="prose" :source="displayed.text" :remote="remote" />
+      <MarkdownContent v-else class="prose" :source="displayed.text" :remote="remote" :host-id="hostId ?? null" />
     </div>
     <div class="text-actions">
       <button type="button" :aria-expanded="expanded" @click="toggleExpanded">

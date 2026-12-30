@@ -1,6 +1,6 @@
 import { effectScope, nextTick, ref } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { TodoEntry } from "../../lib/types";
+import type { AgentMentionItem, TodoEntry } from "../../lib/types";
 import { useTodoMention } from "./useTodoMention";
 
 const ID_A = "00000000-0000-4000-8000-00000000000a";
@@ -380,6 +380,122 @@ describe("the todos an @ offers while a reply is typed", () => {
       expect(mention.todoMentionOpen.value).toBe(false);
       expect(mention.todoMentionQ.value).toBe(-1);
       expect(mention.todoMentionField.value).toBeNull();
+    });
+  });
+
+  describe("lazy Agent session loading and unified group navigation", () => {
+    const makeAgent = (overrides: Partial<AgentMentionItem> & { sessionId: string }): AgentMentionItem => ({
+      kind: "codex",
+      shortId: overrides.sessionId.slice(0, 8),
+      ref: `[${overrides.title ?? "session"}](askhuman://agent/${overrides.kind ?? "codex"}:${overrides.shortId ?? overrides.sessionId.slice(0, 8)})`,
+      title: null,
+      state: "working",
+      parentSessionId: null,
+      supervisorSessionId: null,
+      spawnLabel: null,
+      cwd: null,
+      lastActivity: 100,
+      ...overrides,
+    });
+
+    it("calls loadAgents lazily when @ opens, traverses across groups with keyboard, and inserts agent-ref pointer", async () => {
+      scope.stop();
+      todos.value = [todo(ID_A, "Add a draft migration test")];
+      const currentSessionId = ref("lead-sess");
+      const child = makeAgent({
+        sessionId: "0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b",
+        shortId: "0195a1b2-3c4d-7e8f",
+        kind: "antigravity",
+        title: "Desktop Track",
+        supervisorSessionId: "lead-sess",
+        lastActivity: 300,
+      });
+      const sibling = makeAgent({
+        sessionId: "abcd1234-0000-4000-8000-000000000001",
+        shortId: "abcd1234",
+        kind: "claude",
+        title: "iOS Track",
+        lastActivity: 200,
+      });
+      const loadAgents = vi.fn(async () => [sibling, child]);
+
+      scope = effectScope();
+      mention = scope.run(() =>
+        useTodoMention({
+          todos,
+          loadAgents,
+          currentSessionId,
+          available: () => gate.value,
+          field: (q) => (q === 0 ? field : q === 1 ? other : null),
+        }),
+      )!;
+
+      // Not called until `@` is typed.
+      expect(loadAgents).not.toHaveBeenCalled();
+
+      type("see @");
+      expect(loadAgents).toHaveBeenCalledTimes(1);
+      await Promise.resolve();
+      await nextTick();
+
+      // Order: child session -> other session -> todo.
+      expect(mention.todoMentionItems.value.map((i) => [i.group, i.id])).toEqual([
+        ["children", `antigravity:${child.sessionId}`],
+        ["sessions", `claude:${sibling.sessionId}`],
+        ["todos", ID_A],
+      ]);
+
+      // ArrowDown moves smoothly from children -> sessions -> todos -> wraps to children.
+      expect(mention.todoMentionIndex.value).toBe(0);
+      key("ArrowDown");
+      expect(mention.todoMentionIndex.value).toBe(1);
+      key("ArrowDown");
+      expect(mention.todoMentionIndex.value).toBe(2);
+      key("ArrowDown");
+      expect(mention.todoMentionIndex.value).toBe(0);
+
+      // Typing narrows without re-calling loadAgents for the same word.
+      type("ios");
+      expect(loadAgents).toHaveBeenCalledTimes(1);
+      expect(mention.todoMentionItems.value.map((i) => i.id)).toEqual([`claude:${sibling.sessionId}`]);
+
+      // Enter inserts pointer-only agent-ref link with trailing space.
+      key("Enter");
+      expect(field.value).toBe(`see [iOS Track](askhuman://agent/claude:abcd1234) `);
+      expect(mention.todoMentionOpen.value).toBe(false);
+    });
+
+    it("opens for Agent sessions even when project has zero todos, and drops stale loads on reset", async () => {
+      scope.stop();
+      todos.value = [];
+      let resolveFirst!: (items: AgentMentionItem[]) => void;
+      const loadAgents = vi.fn(
+        () =>
+          new Promise<AgentMentionItem[]>((resolve) => {
+            resolveFirst = resolve;
+          }),
+      );
+      scope = effectScope();
+      mention = scope.run(() =>
+        useTodoMention({
+          todos,
+          loadAgents,
+          available: () => gate.value,
+          field: (q) => (q === 0 ? field : null),
+        }),
+      )!;
+
+      type("@");
+      expect(mention.todoMentionOpen.value).toBe(false);
+      resolveFirst([makeAgent({ sessionId: "sess-only", title: "Only session" })]);
+      await Promise.resolve();
+      await nextTick();
+      expect(mention.todoMentionOpen.value).toBe(true);
+      expect(mention.todoMentionItems.value).toHaveLength(1);
+
+      // Reset clears cached agents and drops any subsequent stale resolution.
+      mention.resetTodoMention();
+      expect(mention.todoMentionOpen.value).toBe(false);
     });
   });
 });

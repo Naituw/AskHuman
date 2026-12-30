@@ -2,7 +2,8 @@ import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createI18n } from "vue-i18n";
 import en from "../../i18n/en";
-import type { TodoEntry } from "../../lib/types";
+import type { AgentMentionItem, TodoEntry } from "../../lib/types";
+import type { MentionItem } from "./todoMention";
 import TodoMentionMenu from "./TodoMentionMenu.vue";
 
 const todo = (id: string, text: string, attachments = 0): TodoEntry => ({
@@ -164,6 +165,66 @@ describe("the menu of todos an @ offers", () => {
       mountMenu();
       await flushPromises();
       expect(menu().style.maxHeight).toBe("72px");
+    });
+  });
+
+  describe("grouped Agent sessions and todos", () => {
+    const agent = (overrides: Partial<AgentMentionItem> & { sessionId: string }): AgentMentionItem => ({
+      kind: "codex",
+      shortId: overrides.sessionId.slice(0, 8),
+      ref: `[${overrides.title ?? "session"}](askhuman://agent/${overrides.kind ?? "codex"}:${overrides.shortId ?? overrides.sessionId.slice(0, 8)})`,
+      title: "Session",
+      state: "working",
+      parentSessionId: null,
+      supervisorSessionId: null,
+      spawnLabel: null,
+      cwd: "/work/repo",
+      lastActivity: 100,
+      ...overrides,
+    });
+
+    it("renders group headers with role=presentation and keeps option indices contiguous across groups", () => {
+      const unified: MentionItem[] = [
+        {
+          kind: "agent",
+          id: "antigravity:child-1",
+          group: "children",
+          agent: agent({ sessionId: "child-1", kind: "antigravity", title: "Desktop UI", state: "working" }),
+        },
+        {
+          kind: "agent",
+          id: "codex:other-1",
+          group: "sessions",
+          agent: agent({ sessionId: "other-1", kind: "codex", title: "API refactor", state: "ended" }),
+        },
+        {
+          kind: "todo",
+          id: "a",
+          group: "todos",
+          todo: items[0],
+        },
+      ];
+
+      const wrapper = mountMenu({ items: unified, index: 1 });
+      expect(menu().querySelector(".tm-head")?.textContent).toContain("Mention");
+
+      const headers = [...document.body.querySelectorAll<HTMLElement>(".tm-group-head")];
+      expect(headers.map((h) => [h.getAttribute("role"), h.textContent?.trim()])).toEqual([
+        ["presentation", "Child sessions"],
+        ["presentation", "Sessions"],
+        ["presentation", "Todos"],
+      ]);
+
+      const options = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')];
+      expect(options.map((o) => o.id)).toEqual(["tm-test-0", "tm-test-1", "tm-test-2"]);
+      expect(options[0].querySelector(".brand-badge")?.getAttribute("data-badge")).toBe("antigravity");
+      expect(options[0].querySelector(".tm-agent-dot")?.classList.contains("working")).toBe(true);
+      expect(options[1].classList.contains("hover")).toBe(true);
+      expect(options[1].classList.contains("is-ended")).toBe(true);
+      expect(options[1].querySelector(".tm-state-tag")?.textContent?.trim()).toBe("Ended");
+
+      options[2].click();
+      expect(wrapper.emitted("choose")).toEqual([[2]]);
     });
   });
 });

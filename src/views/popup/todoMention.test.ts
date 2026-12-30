@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
-import type { TodoEntry } from "../../lib/types";
+import type { AgentMentionItem, TodoEntry } from "../../lib/types";
 import {
   MENTION_QUERY_MAX,
+  agentMentionDisplayTitle,
+  agentMentionMeta,
   mentionEdit,
+  mentionItemLink,
   mentionMatches,
   mentionRowText,
   mentionTokenBefore,
+  unifiedMentionMatches,
 } from "./todoMention";
 
 const todo = (id: string, text: string): TodoEntry => ({ id, text, createdAtMs: 1 });
@@ -138,5 +142,107 @@ describe("what takes the place of the @ word", () => {
     const text = "@dr\nnext";
     const edit = mentionEdit(text, { start: 0, query: "dr" }, 3, link);
     expect(edit.insert).toBe(link);
+  });
+});
+
+describe("unified grouped @ mention (Agent sessions + todos)", () => {
+  const agent = (overrides: Partial<AgentMentionItem> & { sessionId: string }): AgentMentionItem => ({
+    kind: "codex",
+    shortId: overrides.sessionId.slice(0, 8),
+    ref: `[${overrides.title ?? "session"}](askhuman://agent/${overrides.kind ?? "codex"}:${overrides.shortId ?? overrides.sessionId.slice(0, 8)})`,
+    title: null,
+    state: "working",
+    parentSessionId: null,
+    supervisorSessionId: null,
+    spawnLabel: null,
+    cwd: null,
+    lastActivity: 100,
+    ...overrides,
+  });
+
+  const sampleAgents: AgentMentionItem[] = [
+    agent({ sessionId: "self-sess", kind: "antigravity", title: "Lead orchestrator", state: "waiting", lastActivity: 500 }),
+    agent({ sessionId: "child-ended", kind: "codex", title: "Child ended", state: "ended", parentSessionId: "self-sess", lastActivity: 900 }),
+    agent({ sessionId: "child-active-old", kind: "claude", title: "Child older", state: "idle", supervisorSessionId: "self-sess", lastActivity: 200 }),
+    agent({ sessionId: "child-active-new", kind: "cursor", title: "Child newer", state: "working", parentSessionId: "self-sess", lastActivity: 300, spawnLabel: "worker-ui" }),
+    agent({ sessionId: "other-ended", kind: "pi", title: "Other ended", state: "ended", lastActivity: 999 }),
+    agent({ sessionId: "other-active", kind: "dsh", title: "DeepSeek helper", state: "working", lastActivity: 150, cwd: "/work/askhuman" }),
+  ];
+  const sampleTodos = [todo("t1", "Ship desktop agent refs"), todo("t2", "Review release notes")];
+
+  it("groups child sessions first, then other sessions, then todos; active before ended and newest first; excludes self on empty query", () => {
+    const results = unifiedMentionMatches({
+      todos: sampleTodos,
+      agents: sampleAgents,
+      currentSessionId: "self-sess",
+      query: "",
+    });
+    expect(results.map((r) => [r.group, r.id])).toEqual([
+      ["children", "cursor:child-active-new"],
+      ["children", "claude:child-active-old"],
+      ["children", "codex:child-ended"],
+      ["sessions", "dsh:other-active"],
+      ["sessions", "pi:other-ended"],
+      ["todos", "t1"],
+      ["todos", "t2"],
+    ]);
+  });
+
+  it("includes asking session only when explicitly matched by query and filters by title, spawnLabel, kind label, and shortId", () => {
+    expect(
+      unifiedMentionMatches({
+        todos: sampleTodos,
+        agents: sampleAgents,
+        currentSessionId: "self-sess",
+        query: "orchestrator",
+      }).map((r) => [r.group, r.id]),
+    ).toEqual([["sessions", "antigravity:self-sess"]]);
+
+    expect(
+      unifiedMentionMatches({
+        todos: sampleTodos,
+        agents: sampleAgents,
+        currentSessionId: "self-sess",
+        query: "worker-ui",
+      }).map((r) => r.id),
+    ).toEqual(["cursor:child-active-new"]);
+
+    expect(
+      unifiedMentionMatches({
+        todos: sampleTodos,
+        agents: sampleAgents,
+        currentSessionId: "self-sess",
+        query: "deepseek harness",
+      }).map((r) => r.id),
+    ).toEqual(["dsh:other-active"]);
+
+    expect(
+      unifiedMentionMatches({
+        todos: sampleTodos,
+        agents: sampleAgents,
+        currentSessionId: "self-sess",
+        query: "child-en",
+      }).map((r) => r.id),
+    ).toEqual(["codex:child-ended"]);
+  });
+
+  it("formats display title, subtle metadata, and pointer-only link for sessions", () => {
+    const titled = sampleAgents[3];
+    expect(agentMentionDisplayTitle(titled)).toBe("Child newer");
+    expect(agentMentionMeta(titled)).toBe("worker-ui");
+
+    const cwdOnly = sampleAgents[5];
+    expect(agentMentionMeta(cwdOnly)).toBe("askhuman");
+
+    const untitled = agent({ sessionId: "abcd1234-5678", shortId: "abcd1234", spawnLabel: "docs-worker" });
+    expect(agentMentionDisplayTitle(untitled)).toBe("docs-worker");
+    expect(agentMentionMeta(untitled)).toBe("abcd1234");
+
+    const bare = agent({ sessionId: "efgh5678-9999", shortId: "efgh5678" });
+    expect(agentMentionDisplayTitle(bare)).toBe("efgh5678");
+
+    expect(
+      mentionItemLink({ kind: "agent", id: "cursor:child-active-new", group: "children", agent: titled }),
+    ).toBe(titled.ref);
   });
 });

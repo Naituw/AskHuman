@@ -26,6 +26,7 @@ import type {
   HistoryAnswer,
   HistoryEntry,
   InlineAssetRef,
+  RemoteAgentRef,
   RemoteSessionExchange,
   TodoRefState,
 } from "../../lib/types";
@@ -270,6 +271,13 @@ const turnRemoteTodoRefs = computed<ReadonlyMap<string, TodoRefState>>(() => {
   }
   return map;
 });
+const turnRemoteAgentRefs = computed<ReadonlyMap<string, RemoteAgentRef>>(() => {
+  const map = new Map<string, RemoteAgentRef>();
+  for (const item of remoteExchange.value?.refs ?? []) {
+    if (item.kind === "agent" && item.id) map.set(item.id, item);
+  }
+  return map;
+});
 const isThisTurnPreviewed = computed(() => {
   const src = props.history.previewSource.value;
   if (!src || !props.history.previewOpen.value) return false;
@@ -288,8 +296,10 @@ const turnPanel: AttachmentPanelContext = {
   ),
   ownerProject: computed(() => localEntry.value?.project ?? ""),
   remote: computed(() => !isLocal.value),
+  remoteHostId: basePanel.remoteHostId,
   remoteInlineAssets: turnRemoteInlineAssets,
   remoteTodoRefs: turnRemoteTodoRefs,
+  remoteAgentRefs: turnRemoteAgentRefs,
   activeBlockId: computed(() => (isThisTurnPreviewed.value ? basePanel.activeBlockId.value : null)),
   activeTodoId: computed(() => (isThisTurnPreviewed.value ? basePanel.activeTodoId.value : null)),
   activeLinkPaths: computed(() => (isThisTurnPreviewed.value ? basePanel.activeLinkPaths.value : new Set<string>())),

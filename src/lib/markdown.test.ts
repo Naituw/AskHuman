@@ -382,6 +382,31 @@ describe("references to todos", () => {
   });
 });
 
+describe("references to Agent sessions", () => {
+  const link = "[Fix login](askhuman://agent/Codex:0195a1b2-3c4d-7e8f)";
+
+  it("become md-agent-ref chips with normalized kind and key when agentRefs is enabled", () => {
+    const html = renderMarkdown(`see ${link} now`, { agentRefs: true });
+    expect(html).toContain(`class="md-agent-ref"`);
+    expect(html).toContain(`data-agent-ref="codex:0195a1b2-3c4d-7e8f"`);
+    expect(html).toContain(`data-agent-kind="codex"`);
+    expect(html).toContain(`href="askhuman://agent/codex:0195a1b2-3c4d-7e8f"`);
+    expect(html).toContain(">Fix login</a>");
+  });
+
+  it("stay plain links when agentRefs is omitted, and ignore invalid agent targets, code, and images", () => {
+    expect(renderMarkdown(`see ${link} now`)).not.toContain("md-agent-ref");
+    expect(
+      renderMarkdown(
+        "[bad](askhuman://agent/unknown:abcd1234) [short](askhuman://agent/codex:ab) [dots](askhuman://agent/codex:a..b)",
+        { agentRefs: true },
+      ),
+    ).not.toContain("md-agent-ref");
+    expect(renderMarkdown(`\`${link}\``, { agentRefs: true })).not.toContain("data-agent-ref");
+    expect(renderMarkdown(`!${link}`, { agentRefs: true })).not.toContain("data-agent-ref");
+  });
+});
+
 describe("handleCodeCopyClick", () => {
   function renderIntoDom(markdown: string): HTMLElement {
     const host = document.createElement("div");
