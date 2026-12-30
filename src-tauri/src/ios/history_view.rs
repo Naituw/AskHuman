@@ -100,9 +100,9 @@ pub fn exchange_of(entry: &HistoryEntry) -> SessionExchange {
         asked_at: entry.asked_at_ms,
         channel: entry.channel.clone(),
         markdown: entry.is_markdown,
-        // Links to todos are written out as plain words here; `keep_refs` puts them back for a phone that opens them.
+        // Inline refs are written out as plain words here; `keep_refs_for` restores the ones a peer opens.
         message: clip(
-            &crate::todo_refs::flatten(&entry.message.text),
+            &crate::agent_refs::flatten(&crate::todo_refs::flatten(&entry.message.text)),
             HISTORY_MESSAGE_MAX_CHARS,
         ),
         attachments: entry.message.files.len() as u64,
@@ -112,10 +112,9 @@ pub fn exchange_of(entry: &HistoryEntry) -> SessionExchange {
             .iter()
             .enumerate()
             .map(|(index, question)| {
-                question_of(
-                    &crate::todo_refs::flatten(&question.message),
-                    entry.answers.get(index),
-                )
+                let todo_plain = crate::todo_refs::flatten(&question.message);
+                let plain = crate::agent_refs::flatten(&todo_plain);
+                question_of(&plain, entry.answers.get(index))
             })
             .collect(),
         notes: entry.annotations.len() as u64,
@@ -133,14 +132,97 @@ pub fn exchange_of(entry: &HistoryEntry) -> SessionExchange {
     }
 }
 
-/// `text` cut to at most `max` characters like [`clip`], but never inside a link to a todo.
+/// `text` cut to at most `max` characters like [`clip`], but never inside a `todo-ref` or `agent-ref`.
 fn clip_whole(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_string();
     }
-    let mut cut = crate::todo_refs::prefix(text, max.saturating_sub(1)).to_string();
+    let mut cut = super::message_refs::prefix_whole(text, max.saturating_sub(1)).to_string();
     cut.push('…');
     cut
+}
+
+/// For a peer that opens `todo-ref` (`keep_todo`) and/or `agent-ref` (`keep_agent`): restores the
+/// links it supports from `entry`, flattens the rest (with live titles for `agent-ref`), clips
+/// without splitting any kept link, and populates `exchange.refs` with only the kept kinds.
+pub fn keep_refs_for(
+    entry: &HistoryEntry,
+    exchange: &mut SessionExchange,
+    keep_todo: bool,
+    keep_agent: bool,
+    resolve: impl FnOnce(&[&str]) -> Vec<RefView>,
+) {
+    let has_todo = std::iter::once(entry.message.text.as_str())
+        .chain(entry.questions.iter().map(|q| q.message.as_str()))
+        .any(crate::todo_refs::may_contain);
+    let has_agent = std::iter::once(entry.message.text.as_str())
+        .chain(entry.questions.iter().map(|q| q.message.as_str()))
+        .any(crate::agent_refs::may_contain);
+    let need_todo_restore = entry.is_markdown && keep_todo && has_todo;
+    let need_agent_restore = entry.is_markdown && keep_agent && has_agent;
+    let need_agent_live_flatten = has_agent && !need_agent_restore;
+    if !need_todo_restore && !need_agent_restore && !need_agent_live_flatten {
+        return;
+    }
+
+    if !need_agent_restore && has_agent {
+        // Resolve live agent titles before flattening `agent-ref` links.
+        let raw_texts: Vec<&str> = std::iter::once(entry.message.text.as_str())
+            .chain(entry.questions.iter().map(|q| q.message.as_str()))
+            .collect();
+        let mut resolved = resolve(&raw_texts);
+        let titles = super::message_refs::agent_titles_from_refs(&resolved);
+        let shape = |raw: &str, max: usize| -> String {
+            let step1 = if need_todo_restore {
+                std::borrow::Cow::Borrowed(raw)
+            } else {
+                crate::todo_refs::flatten(raw)
+            };
+            let step2 = crate::agent_refs::flatten_with(&step1, |target| {
+                titles.get(&target.key()).cloned()
+            });
+            if need_todo_restore {
+                clip_whole(&step2, max)
+            } else {
+                clip(&step2, max)
+            }
+        };
+        exchange.message = shape(&entry.message.text, HISTORY_MESSAGE_MAX_CHARS);
+        for (shown, question) in exchange.qs.iter_mut().zip(&entry.questions) {
+            shown.text = shape(&question.message, HISTORY_QUESTION_MAX_CHARS);
+        }
+        if need_todo_restore {
+            resolved.retain(|item| item.kind == "todo");
+            exchange.refs = resolved;
+            super::message_refs::prune_exchange_refs(exchange);
+        }
+        return;
+    }
+
+    // No agent-ref flattening needed: shape & clip first so `resolve` only inspects links that fit.
+    let shape = |raw: &str, max: usize| -> String {
+        let shaped = if keep_todo {
+            std::borrow::Cow::Borrowed(raw)
+        } else {
+            crate::todo_refs::flatten(raw)
+        };
+        clip_whole(&shaped, max)
+    };
+    exchange.message = shape(&entry.message.text, HISTORY_MESSAGE_MAX_CHARS);
+    for (shown, question) in exchange.qs.iter_mut().zip(&entry.questions) {
+        shown.text = shape(&question.message, HISTORY_QUESTION_MAX_CHARS);
+    }
+    let clipped_texts: Vec<&str> = std::iter::once(exchange.message.as_str())
+        .chain(exchange.qs.iter().map(|q| q.text.as_str()))
+        .collect();
+    let mut resolved = resolve(&clipped_texts);
+    resolved.retain(|item| match item.kind.as_str() {
+        "todo" => keep_todo,
+        "agent" => keep_agent,
+        _ => false,
+    });
+    exchange.refs = resolved;
+    super::message_refs::prune_exchange_refs(exchange);
 }
 
 /// For a phone that opens the links to todos (`SessionHistoryGet::refs`): puts the links back into the texts of
@@ -152,21 +234,7 @@ pub fn keep_refs(
     exchange: &mut SessionExchange,
     resolve: impl FnOnce(&[&str]) -> Vec<RefView>,
 ) {
-    let linked = std::iter::once(entry.message.text.as_str())
-        .chain(entry.questions.iter().map(|q| q.message.as_str()))
-        .any(crate::todo_refs::may_contain);
-    if !entry.is_markdown || !linked {
-        return;
-    }
-    exchange.message = clip_whole(&entry.message.text, HISTORY_MESSAGE_MAX_CHARS);
-    for (shown, question) in exchange.qs.iter_mut().zip(&entry.questions) {
-        shown.text = clip_whole(&question.message, HISTORY_QUESTION_MAX_CHARS);
-    }
-    let texts: Vec<&str> = std::iter::once(exchange.message.as_str())
-        .chain(exchange.qs.iter().map(|q| q.text.as_str()))
-        .collect();
-    let refs = resolve(&texts);
-    exchange.refs = refs;
+    keep_refs_for(entry, exchange, true, false, resolve);
 }
 
 // ---------------------------------------------------------------- pictures
@@ -865,12 +933,7 @@ mod tests {
     const LINK_ID: &str = "a1b2c3d4-0000-4000-8000-000000000001";
 
     fn pending_ref() -> RefView {
-        RefView {
-            kind: "todo".into(),
-            id: LINK_ID.into(),
-            state: "pending".into(),
-            project: None,
-        }
+        RefView::todo(LINK_ID, "pending", None)
     }
 
     #[test]
@@ -947,6 +1010,56 @@ mod tests {
             !kept.into_inner()[0].contains("askhuman://"),
             "the link that did not fit is left out whole"
         );
+    }
+
+    #[test]
+    fn history_refs_gate_todo_and_agent_refs_independently() {
+        let todo_link = crate::todo_refs::link("Fix login", LINK_ID);
+        let agent_link = "[Stale](askhuman://agent/codex:0195a1b2-3c4d-7e8f)";
+        let agent_ref = RefView {
+            kind: "agent".into(),
+            id: "codex:0195a1b2-3c4d-7e8f".into(),
+            state: "ended".into(),
+            project: None,
+            resolved_id: Some("codex:0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b".into()),
+            agent_kind: Some("codex".into()),
+            title: Some("Fix login test".into()),
+            ambiguous: false,
+        };
+        let mut recorded = entry();
+        recorded.message.text = format!("Check {todo_link} and {agent_link}");
+
+        // Peer with todo refs only: keeps todo-ref, flattens agent-ref with live title.
+        let mut todo_only = exchange_of(&recorded);
+        keep_refs_for(&recorded, &mut todo_only, true, false, |_| {
+            vec![pending_ref(), agent_ref.clone()]
+        });
+        assert!(todo_only.message.contains("askhuman://todo/"));
+        assert!(!todo_only.message.contains("askhuman://agent/"));
+        assert!(todo_only.message.contains("[Codex] Fix login test"));
+        assert_eq!(todo_only.refs, [pending_ref()]);
+
+        // Peer with both todo + agent refs: keeps both links and sidecars.
+        let mut both = exchange_of(&recorded);
+        keep_refs_for(&recorded, &mut both, true, true, |_| {
+            vec![pending_ref(), agent_ref.clone()]
+        });
+        assert!(both.message.contains("askhuman://todo/"));
+        assert!(both
+            .message
+            .contains("askhuman://agent/codex:0195a1b2-3c4d-7e8f"));
+        assert_eq!(both.refs, [pending_ref(), agent_ref.clone()]);
+
+        // Peer with neither: flattens both (with live agent title) and keeps refs empty.
+        let mut neither = exchange_of(&recorded);
+        keep_refs_for(&recorded, &mut neither, false, false, |_| {
+            vec![pending_ref(), agent_ref]
+        });
+        assert_eq!(
+            neither.message,
+            "Check 📌 Fix login (#a1b2c3d4) and [Codex] Fix login test"
+        );
+        assert!(neither.refs.is_empty());
     }
 
     #[test]

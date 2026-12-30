@@ -575,6 +575,8 @@ impl Actor {
                 inline_assets: true,
                 // Keep todo links and the origin's `refs` sidecar so a receiving Mac can resolve them against synced local todos.
                 message_refs: true,
+                // Flipped to `true` in Stage 2 once Desktop MarkdownContent renders `agent-ref` chips.
+                agent_refs: false,
                 // A receiving Mac keeps the marks of the sessions it lists, and its popups, Console and History draw them.
                 session_marks: true,
             };

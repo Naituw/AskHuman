@@ -1354,6 +1354,7 @@ async fn peer_mac_keeps_todo_links_and_refs_while_legacy_peer_gets_flattened_tex
         inline_snapshot: false,
         inline_assets: true,
         message_refs: false,
+        agent_refs: false,
         session_marks: false,
     };
     let mut hello_body = legacy_hello.to_value();
@@ -1400,12 +1401,7 @@ async fn peer_mac_keeps_todo_links_and_refs_while_legacy_peer_gets_flattened_tex
     let todo_id = "11111111-0000-4000-8000-000000000001";
     let link = crate::todo_refs::link("Fix the login", todo_id);
     let plain_text = "📌 Fix the login (#11111111)";
-    let ref_item = wire::RefView {
-        kind: "todo".into(),
-        id: todo_id.into(),
-        state: "claimed".into(),
-        project: Some("p1".into()),
-    };
+    let ref_item = wire::RefView::todo(todo_id, "claimed", Some("p1".into()));
 
     // 1) Inline delivery: modern peer keeps the link and `refs`; legacy peer gets flattened text and no `refs`.
     let (mut ask, mut view) = sample_ask("todo-inline");
@@ -1590,6 +1586,7 @@ async fn mac_peer_fetches_remote_session_history_and_history_picture() {
             pictures: true,
             inline_assets: true,
             refs: true,
+            agent_refs: false,
         },
     )
     .await;
@@ -1682,6 +1679,7 @@ async fn mac_peer_correlates_origin_error_for_session_history_get() {
             pictures: true,
             inline_assets: true,
             refs: true,
+            agent_refs: false,
         },
     )
     .await;

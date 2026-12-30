@@ -13,7 +13,7 @@ use std::sync::{Mutex, OnceLock};
 use crate::agents::title_history::TitlePeriod;
 use crate::history::{HistoryEntry, SendsPage};
 use crate::ios::history_view::{
-    exchange_of, exchange_with_pictures, find_inline_asset, find_picture, keep_refs,
+    exchange_of, exchange_with_pictures, find_inline_asset, find_picture, keep_refs_for,
     populate_inline_assets, title_changes, PictureProbe,
 };
 use crate::ios::message_refs;
@@ -31,17 +31,26 @@ fn history_enabled() -> bool {
 /// The page for one `history.session.get`. An unreadable key, a session without records and a
 /// history that is switched off all give an empty page, never an error. The titles the session has had
 /// ride on the page whatever the reply history holds (docs/specs/session-title-sync.md §7.5).
-pub(super) async fn session_history(get: &wire::SessionHistoryGet) -> wire::SessionHistory {
+pub(super) async fn session_history(
+    state: Option<std::sync::Arc<super::ServerState>>,
+    get: &wire::SessionHistoryGet,
+) -> wire::SessionHistory {
     let get = get.clone();
     let fallback = wire::SessionHistory::empty(&get.req_id, &get.agent_key);
     tokio::task::spawn_blocking(move || {
+        let resolver = |texts: &[&str]| {
+            message_refs::resolve_with_agent_index(texts, || match state.as_deref() {
+                Some(live) => super::ios::live_agent_ref_index(live),
+                None => crate::agent_refs::ResolutionIndex::load_local_from_disk(),
+            })
+        };
         page_with(
             &get,
             history_enabled(),
             crate::history::sends_for_session_before,
             crate::agents::title_history::periods,
             &DiskPictures,
-            &message_refs::resolve,
+            &resolver,
         )
     })
     .await
@@ -50,16 +59,25 @@ pub(super) async fn session_history(get: &wire::SessionHistoryGet) -> wire::Sess
 
 /// The answer for one `history.exchange.get`: the recorded exchange with its pictures, or none when the
 /// Mac has no such record or the history is switched off.
-pub(super) async fn history_exchange(get: &wire::HistoryExchangeGet) -> wire::HistoryExchange {
+pub(super) async fn history_exchange(
+    state: Option<std::sync::Arc<super::ServerState>>,
+    get: &wire::HistoryExchangeGet,
+) -> wire::HistoryExchange {
     let get = get.clone();
     let fallback = wire::HistoryExchange::empty(&get.req_id, &get.id);
     tokio::task::spawn_blocking(move || {
+        let resolver = |texts: &[&str]| {
+            message_refs::resolve_with_agent_index(texts, || match state.as_deref() {
+                Some(live) => super::ios::live_agent_ref_index(live),
+                None => crate::agent_refs::ResolutionIndex::load_local_from_disk(),
+            })
+        };
         exchange_with(
             &get,
             history_enabled(),
             crate::history::entry_by_id,
             &DiskPictures,
-            &message_refs::resolve,
+            &resolver,
         )
     })
     .await
@@ -127,9 +145,7 @@ fn page_with(
             if get.inline_assets {
                 populate_inline_assets(entry, &mut exchange, probe);
             }
-            if get.refs {
-                keep_refs(entry, &mut exchange, refs);
-            }
+            keep_refs_for(entry, &mut exchange, get.refs, get.agent_refs, refs);
             exchange
         })
         .collect();
@@ -152,9 +168,7 @@ fn exchange_with(
             if get.inline_assets {
                 populate_inline_assets(&entry, &mut exchange, probe);
             }
-            if get.refs {
-                keep_refs(&entry, &mut exchange, refs);
-            }
+            keep_refs_for(&entry, &mut exchange, get.refs, get.agent_refs, refs);
             exchange
         });
     }
@@ -275,6 +289,7 @@ mod tests {
             pictures: false,
             inline_assets: false,
             refs: false,
+            agent_refs: false,
         }
     }
 
@@ -478,12 +493,7 @@ mod tests {
     }
 
     fn done_ref() -> wire::RefView {
-        wire::RefView {
-            kind: "todo".into(),
-            id: LINKED.into(),
-            state: "done".into(),
-            project: Some("p1".into()),
-        }
+        wire::RefView::todo(LINKED, "done", Some("p1".into()))
     }
 
     #[test]
@@ -539,6 +549,71 @@ mod tests {
             plain.item.unwrap().message,
             "About 📌 Fix login (#a1b2c3d4)"
         );
+    }
+
+    #[test]
+    fn history_gates_todo_and_agent_refs_independently() {
+        let mut recorded = entry("m1", 400);
+        recorded.is_markdown = true;
+        recorded.message.text = format!(
+            "Todo {} and agent {}",
+            crate::todo_refs::link("Fix login", LINKED),
+            crate::agent_refs::link(
+                crate::agents::AgentKind::Codex,
+                "0195a1b2-3c4d-7e8f",
+                Some("Old label"),
+            )
+        );
+        let agent_ref = wire::RefView {
+            kind: "agent".into(),
+            id: "codex:0195a1b2-3c4d-7e8f".into(),
+            state: "working".into(),
+            project: None,
+            resolved_id: Some("codex:0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b".into()),
+            agent_kind: Some("codex".into()),
+            title: Some("Latest title".into()),
+            ambiguous: false,
+        };
+        let disk = Disk::default();
+
+        // Peer opens todo refs but NOT agent refs: todo link kept, agent link flattened with live title.
+        let mut ask = get("codex:s:1", 8);
+        ask.refs = true;
+        ask.agent_refs = false;
+        let page = page_with(
+            &ask,
+            true,
+            |_, _, _, _, _| SendsPage {
+                entries: vec![recorded.clone()],
+                more: false,
+            },
+            |_, _| Vec::new(),
+            &disk,
+            &|_| vec![done_ref(), agent_ref.clone()],
+        );
+        let ex = &page.items[0];
+        assert!(ex.message.contains("askhuman://todo/"), "{}", ex.message);
+        assert!(!ex.message.contains("askhuman://agent/"), "{}", ex.message);
+        assert!(
+            ex.message.contains("[Codex] Latest title"),
+            "{}",
+            ex.message
+        );
+        assert_eq!(ex.refs, vec![done_ref()]);
+
+        // Peer opens both todo refs and agent refs: both links and RefViews are preserved.
+        let mut ex_ask = exchange_get("m1");
+        ex_ask.refs = true;
+        ex_ask.agent_refs = true;
+        let answer = exchange_with(&ex_ask, true, |_| Some(recorded), &disk, &|_| {
+            vec![done_ref(), agent_ref.clone()]
+        });
+        let item = answer.item.expect("exchange");
+        assert!(item.message.contains("askhuman://todo/"));
+        assert!(item
+            .message
+            .contains("askhuman://agent/codex:0195a1b2-3c4d-7e8f"));
+        assert_eq!(item.refs, vec![done_ref(), agent_ref]);
     }
 
     #[test]
@@ -684,6 +759,7 @@ mod tests {
             id: id.into(),
             inline_assets: false,
             refs: false,
+            agent_refs: false,
         }
     }
 

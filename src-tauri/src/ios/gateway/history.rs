@@ -16,6 +16,8 @@ impl Actor {
         mut get: wire::SessionHistoryGet,
     ) {
         get.limit = get.limit.clamp(1, SESSION_HISTORY_PAGE_MAX as u32);
+        let peer_agent_refs = self.rt.get(phone_id).is_some_and(|rt| rt.agent_refs);
+        get.agent_refs = get.agent_refs && peer_agent_refs;
         let host = self.host.clone();
         let phone = phone_id.to_string();
         self.spawn_then(
@@ -41,8 +43,10 @@ impl Actor {
     pub(super) fn on_history_exchange_get(
         &mut self,
         phone_id: &str,
-        get: wire::HistoryExchangeGet,
+        mut get: wire::HistoryExchangeGet,
     ) {
+        let peer_agent_refs = self.rt.get(phone_id).is_some_and(|rt| rt.agent_refs);
+        get.agent_refs = get.agent_refs && peer_agent_refs;
         let host = self.host.clone();
         let phone = phone_id.to_string();
         self.spawn_then(

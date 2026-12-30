@@ -1,0 +1,401 @@
+{
+  "version": 1,
+  "description": "Inline references to an Agent session inside message text: [label](askhuman://agent/<kind>:<id_or_prefix>). Rust (agent_refs.rs) checks these cases today; TypeScript, WebMarkdown render.js, Swift, and Kotlin check them in Stage 2 (docs/specs/agent-refs.md).",
+  "hrefs": [
+    {
+      "href": "askhuman://agent/codex:a1b2c3d4-0000-4000-8000-000000000001",
+      "kind": "codex",
+      "id": "a1b2c3d4-0000-4000-8000-000000000001",
+      "key": "codex:a1b2c3d4-0000-4000-8000-000000000001",
+      "why": "full UUIDv4 session id"
+    },
+    {
+      "href": "askhuman://agent/codex:0195a1b2-3c4d-7e8f",
+      "kind": "codex",
+      "id": "0195a1b2-3c4d-7e8f",
+      "key": "codex:0195a1b2-3c4d-7e8f",
+      "why": "18-char UUIDv7 prefix"
+    },
+    {
+      "href": "askhuman://agent/claude:abcd",
+      "kind": "claude",
+      "id": "abcd",
+      "key": "claude:abcd",
+      "why": "minimum 4-char prefix"
+    },
+    {
+      "href": "askhuman://agent/cursor:sess_2026.01-a1",
+      "kind": "cursor",
+      "id": "sess_2026.01-a1",
+      "key": "cursor:sess_2026.01-a1",
+      "why": "letters, digits, underscore, single dot, and hyphen are allowed"
+    },
+    {
+      "href": "  ASKHUMAN://AGENT/AntiGravity:AbCd_1234  ",
+      "kind": "antigravity",
+      "id": "AbCd_1234",
+      "key": "antigravity:AbCd_1234",
+      "why": "surrounding whitespace ignored; scheme, host, and kind fold ASCII case-insensitively while id preserves case"
+    },
+    {
+      "href": "askhuman://agent/grok:12345678",
+      "kind": "grok",
+      "id": "12345678",
+      "key": "grok:12345678",
+      "why": "grok kind"
+    },
+    {
+      "href": "askhuman://agent/pi:12345678",
+      "kind": "pi",
+      "id": "12345678",
+      "key": "pi:12345678",
+      "why": "pi kind"
+    },
+    {
+      "href": "askhuman://agent/DSH:12345678",
+      "kind": "dsh",
+      "id": "12345678",
+      "key": "dsh:12345678",
+      "why": "dsh kind folds to lowercase"
+    },
+    {
+      "href": "askhuman://agent/codex:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "kind": "codex",
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "key": "codex:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "why": "id of exactly 128 characters is accepted"
+    },
+    {
+      "href": "askhuman://agent/codex:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "kind": null,
+      "id": null,
+      "key": null,
+      "why": "id longer than 128 characters is rejected"
+    },
+    {
+      "href": "askhuman://agent/codex:abc",
+      "kind": null,
+      "id": null,
+      "key": null,
+      "why": "id shorter than 4 characters is rejected"
+    },
+    {
+      "href": "askhuman://agent/codex:",
+      "kind": null,
+      "id": null,
+      "key": null,
+      "why": "empty id is rejected"
+    },
+    {
+      "href": "askhuman://agent/unknown:abcd1234",
+      "kind": null,
+      "id": null,
+      "key": null,
+      "why": "unsupported agent kind is rejected"
+    },
+    {
+      "href": "askhuman://agent/abcd1234",
+      "kind": null,
+      "id": null,
+      "key": null,
+      "why": "missing kind prefix is rejected"
+    },
+    {
+      "href": "askhuman://agent/:abcd1234",
+      "kind": null,
+      "id": null,
+      "key": null,
+      "why": "empty kind is rejected"
+    },
+    {
+      "href": "askhuman://agent/codex :abcd1234",
+      "kind": null,
+      "id": null,
+      "key": null,
+      "why": "whitespace in kind is rejected"
+    },
+    {
+      "href": "askhuman://agent/codex: abcd1234",
+      "kind": null,
+      "id": null,
+      "key": null,
+      "why": "whitespace in id is rejected"
+    },
+    {
+      "href": "askhuman://agent/codex:a bcd",
+      "kind": null,
+      "id": null,
+      "key": null,
+      "why": "interior whitespace in id is rejected"
+    },
+    {
+      "href": "askhuman://agent/codex:.",
+      "kind": null,
+      "id": null,
+      "key": null,
+      "why": "single dot is rejected"
+    },
+    {
+      "href": "askhuman://agent/codex:..",
+      "kind": null,
+      "id": null,
+      "key": null,
+      "why": "double dot is rejected"
+    },
+    {
+      "href": "askhuman://agent/codex:a..b",
+      "kind": null,
+      "id": null,
+      "key": null,
+      "why": "consecutive dots inside id are rejected"
+    },
+    {
+      "href": "askhuman://agent/codex:abcd/efgh",
+      "kind": null,
+      "id": null,
+      "key": null,
+      "why": "path separator in id is rejected"
+    },
+    {
+      "href": "askhuman://agent/codex:abcd?x=1",
+      "kind": null,
+      "id": null,
+      "key": null,
+      "why": "query string is rejected"
+    },
+    {
+      "href": "askhuman://agent/codex:abcd#frag",
+      "kind": null,
+      "id": null,
+      "key": null,
+      "why": "fragment is rejected"
+    },
+    {
+      "href": "askhuman://agent/codex:abcd:efgh",
+      "kind": null,
+      "id": null,
+      "key": null,
+      "why": "second colon in id is rejected"
+    },
+    {
+      "href": "askhuman://agent/codex:abcd\u0007ef",
+      "kind": null,
+      "id": null,
+      "key": null,
+      "why": "control character in id is rejected"
+    },
+    {
+      "href": "askhuman://todo/a1b2c3d4",
+      "kind": null,
+      "id": null,
+      "key": null,
+      "why": "todo host is not an agent reference"
+    },
+    {
+      "href": "askhuman:agent/codex:abcd1234",
+      "kind": null,
+      "id": null,
+      "key": null,
+      "why": "non-slashes form is rejected"
+    },
+    {
+      "href": "https://example.com/agent/codex:abcd1234",
+      "kind": null,
+      "id": null,
+      "key": null,
+      "why": "another scheme is rejected"
+    },
+    {
+      "href": "",
+      "kind": null,
+      "id": null,
+      "key": null,
+      "why": "empty string"
+    }
+  ],
+  "shortIds": [
+    {
+      "id": "a1b2c3d4-0000-4000-8000-000000000001",
+      "peers": [],
+      "short": "a1b2c3d4",
+      "why": "UUIDv4 starts at 8 chars when no peer collides"
+    },
+    {
+      "id": "a1b2c3d4-0000-4000-8000-000000000001",
+      "peers": ["a1b2c3d4-0000-4000-8000-000000000001"],
+      "short": "a1b2c3d4",
+      "why": "self in peer list does not trigger collision extension"
+    },
+    {
+      "id": "a1b2c3d4-1000-4000-8000-000000000001",
+      "peers": ["a1b2c3d4-2000-4000-8000-000000000002"],
+      "short": "a1b2c3d4-1",
+      "why": "UUIDv4 collision extends past shared prefix and hyphen to first differing char"
+    },
+    {
+      "id": "0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b",
+      "peers": [],
+      "short": "0195a1b2-3c4d-7e8f",
+      "why": "UUIDv7 starts at 18 chars covering ms timestamp + 12-bit rand_a"
+    },
+    {
+      "id": "0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b",
+      "peers": ["0195a1b2-3c4d-7e8f-9a1b-000000000000"],
+      "short": "0195a1b2-3c4d-7e8f-8",
+      "why": "UUIDv7 collision within same ms+rand_a extends past hyphen to first differing char"
+    },
+    {
+      "id": "0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b",
+      "peers": ["0195a1b2-3c4d-7000-8a1b-2c3d4e5f6a7b"],
+      "short": "0195a1b2-3c4d-7e8f",
+      "why": "UUIDv7 sessions in same 65-second bucket already differ within 18 chars"
+    },
+    {
+      "id": "short1",
+      "peers": ["short123"],
+      "short": "short1",
+      "why": "id shorter than default 8 chars returns full id (exact match wins on resolution)"
+    },
+    {
+      "id": "abcdefgh",
+      "peers": ["abcdefgh9999"],
+      "short": "abcdefgh",
+      "why": "full id that is a prefix of a longer peer stays as full id"
+    }
+  ],
+  "labels": [
+    { "text": "Fix login test", "label": "Fix login test" },
+    { "text": "  spaced   out  ", "label": "spaced out" },
+    { "text": "a [b] c", "label": "a (b) c" },
+    { "text": "path C:\\Users\\me", "label": "path C:/Users/me" },
+    { "text": "ends with a backslash \\", "label": "ends with a backslash /" },
+    { "text": "Rename `foo` to `bar`", "label": "Rename 'foo' to 'bar'" },
+    { "text": "Handle `ask_later` action in `todo_command.rs` soon", "label": "Handle 'ask_later' action in '…" },
+    { "text": "line one\nline two", "label": "line one line two" },
+    { "text": "", "label": "session" },
+    { "text": "   \n  ", "label": "session" },
+    { "text": "123456789012345678901234567890", "label": "123456789012345678901234567890" },
+    { "text": "1234567890123456789012345678901", "label": "123456789012345678901234567890…" },
+    { "text": "修复 iOS 代理树竖线断口", "label": "修复 iOS 代理树竖线断口" }
+  ],
+  "flatten": [
+    {
+      "text": "check [Old label](askhuman://agent/antigravity:a1b2c3d4) now",
+      "titles": { "antigravity:a1b2c3d4": "修复 iOS 代理树竖线断口" },
+      "plain": "check [Antigravity] 修复 iOS 代理树竖线断口 now",
+      "why": "live title replaces author label with no raw URL or ID suffix"
+    },
+    {
+      "text": "see [Fix login test](askhuman://agent/codex:0195a1b2-3c4d-7e8f)",
+      "titles": {},
+      "plain": "see [Codex] Fix login test",
+      "why": "falls back to author label when no live title is known"
+    },
+    {
+      "text": "empty [](askhuman://agent/claude:abcd1234) ref",
+      "titles": {},
+      "plain": "empty [Claude Code] ref",
+      "why": "empty author label and no live title emits agent label alone"
+    },
+    {
+      "text": "[a](askhuman://agent/claude:1111) [b](askhuman://agent/codex:2222) [c](askhuman://agent/cursor:3333) [d](askhuman://agent/grok:4444) [e](askhuman://agent/pi:5555) [f](askhuman://agent/antigravity:6666) [g](askhuman://agent/dsh:7777)",
+      "titles": {},
+      "plain": "[Claude Code] a [Codex] b [Cursor] c [Grok] d [Pi] e [Antigravity] f [DeepSeek Harness] g",
+      "why": "all 7 supported AgentKind labels"
+    },
+    {
+      "text": "[a \\] b](askhuman://agent/pi:abcd1234)",
+      "titles": {},
+      "plain": "[Pi] a ] b",
+      "why": "escapes in the author label are unescaped"
+    },
+    {
+      "text": "keep [Fix login](askhuman://todo/a1b2c3d4) and [docs](https://example.com) untouched",
+      "titles": {},
+      "plain": "keep [Fix login](askhuman://todo/a1b2c3d4) and [docs](https://example.com) untouched",
+      "why": "non-agent links including todo-refs are untouched by agent_refs::flatten"
+    },
+    {
+      "text": "`[x](askhuman://agent/codex:abcd1234)` in code",
+      "titles": {},
+      "plain": "`[x](askhuman://agent/codex:abcd1234)` in code",
+      "why": "inline code is not a reference"
+    },
+    {
+      "text": "```\n[x](askhuman://agent/codex:abcd1234)\n```\n[y](askhuman://agent/codex:abcd1234)",
+      "titles": {},
+      "plain": "```\n[x](askhuman://agent/codex:abcd1234)\n```\n[Codex] y",
+      "why": "fenced code block is untouched while text after it is flattened"
+    },
+    {
+      "text": "![x](askhuman://agent/codex:abcd1234)",
+      "titles": {},
+      "plain": "![x](askhuman://agent/codex:abcd1234)",
+      "why": "image syntax is not a reference"
+    },
+    {
+      "text": "[x](askhuman://agent/codex:a bcd)",
+      "titles": {},
+      "plain": "[x](askhuman://agent/codex:a bcd)",
+      "why": "invalid target stays literal"
+    },
+    {
+      "text": "[line\nbreak](askhuman://agent/codex:abcd1234)",
+      "titles": {},
+      "plain": "[line\nbreak](askhuman://agent/codex:abcd1234)",
+      "why": "label does not span lines"
+    }
+  ],
+  "targets": [
+    {
+      "raw": "codex:0195a1b2-3c4d-7e8f",
+      "target": "codex:0195a1b2-3c4d-7e8f",
+      "why": "bare kind:id target"
+    },
+    {
+      "raw": "  Codex:AbCd1234  ",
+      "target": "codex:AbCd1234",
+      "why": "bare target normalizes kind to lowercase and trims whitespace"
+    },
+    {
+      "raw": "askhuman://agent/claude:a1b2c3d4",
+      "target": "claude:a1b2c3d4",
+      "why": "bare askhuman://agent/ URL"
+    },
+    {
+      "raw": " [Fix login](askhuman://agent/AntiGravity:a1b2c3d4) ",
+      "target": "antigravity:a1b2c3d4",
+      "why": "whole Markdown link"
+    },
+    {
+      "raw": "abcd1234",
+      "target": null,
+      "why": "bare prefix without kind is left for caller"
+    },
+    {
+      "raw": "codex:ab",
+      "target": null,
+      "why": "too-short bare id is left for caller"
+    },
+    {
+      "raw": "see [Fix](askhuman://agent/codex:abcd1234)",
+      "target": null,
+      "why": "surrounding prose is not a single target"
+    },
+    {
+      "raw": "[a](askhuman://agent/codex:abcd1234) [b](askhuman://agent/claude:1234)",
+      "target": null,
+      "why": "two links are not a single target"
+    },
+    {
+      "raw": "[Fix](https://example.com)",
+      "target": null,
+      "why": "non-agent link"
+    },
+    {
+      "raw": "[Fix](askhuman://todo/a1b2c3d4)",
+      "target": null,
+      "why": "todo link is not an agent target"
+    }
+  ]
+}

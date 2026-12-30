@@ -3684,6 +3684,41 @@ impl AgentRegistry {
         self.snapshot_with_forks(|_| None)
     }
 
+    /// Lightweight read-only clone of active and retained ended records without terminal or fork probes.
+    pub fn records_snapshot(&self) -> Vec<AgentRecord> {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .active
+            .iter()
+            .chain(inner.ended.iter())
+            .filter(|r| crate::development::session::native_binding_allowed(r.kind, &r.session_id))
+            .cloned()
+            .collect()
+    }
+
+    /// Read persisted records from `agents.json` without mutating state or starting the daemon.
+    pub fn read_persisted_records() -> Vec<AgentRecord> {
+        Self::read_persisted_records_from(&paths::agents_file())
+    }
+
+    pub(crate) fn read_persisted_records_from(file: &std::path::Path) -> Vec<AgentRecord> {
+        let Ok(text) = std::fs::read_to_string(file) else {
+            return Vec::new();
+        };
+        let Ok(parsed) = serde_json::from_str::<Persisted>(&text) else {
+            return Vec::new();
+        };
+        parsed
+            .active
+            .into_iter()
+            .chain(parsed.ended)
+            .filter(|r| {
+                !r.kind.is_draft_session(&r.session_id)
+                    && crate::development::session::native_binding_allowed(r.kind, &r.session_id)
+            })
+            .collect()
+    }
+
     fn snapshot_with_forks(&self, mut fork: impl FnMut(&AgentRecord) -> Option<bool>) -> Value {
         // 标题按 TTL 重读原生名：改名、或 agent 稍后才生成的名字都会在下一次快照里出现；
         // ended 记录的会话文件依然在盘上，同样处理。

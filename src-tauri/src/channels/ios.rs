@@ -23,6 +23,8 @@ pub struct IosChannel {
     stop: bool,
     /// The Agent session that asks, for the title the phone shows.
     session: Option<SessionRef>,
+    /// Optional live resolver for inline `todo-ref` / `agent-ref` sidecars (injected by daemon).
+    refs_resolver: Option<Arc<dyn Fn(&[&str]) -> Vec<crate::ios::wire::RefView> + Send + Sync>>,
     /// Set by `start`; shared with the finalization task spawned by `interrupt`.
     sink: Arc<OnceLock<ResultSink>>,
     /// The request ended while the view was still being prepared: nothing may be delivered.
@@ -40,6 +42,14 @@ impl IosChannel {
         self
     }
 
+    pub fn with_refs_resolver(
+        mut self,
+        resolver: Arc<dyn Fn(&[&str]) -> Vec<crate::ios::wire::RefView> + Send + Sync>,
+    ) -> Self {
+        self.refs_resolver = Some(resolver);
+        self
+    }
+
     pub fn new(gateway: Arc<IosGateway>, request_id: &str, sequence: u64) -> Self {
         Self {
             gateway,
@@ -48,6 +58,7 @@ impl IosChannel {
             quiet_feedback: false,
             stop: false,
             session: None,
+            refs_resolver: None,
             sink: Arc::new(OnceLock::new()),
             interrupted: Arc::new(AtomicBool::new(false)),
         }
@@ -213,6 +224,7 @@ impl Channel for IosChannel {
         let origin = origin.clone();
         let interrupted = self.interrupted.clone();
         let session = self.session.clone();
+        let refs_resolver = self.refs_resolver.clone();
         tauri::async_runtime::spawn(async move {
             // Decoding attachment thumbnails is CPU and disk work.
             let _operation = match request.recovery.as_ref() {
@@ -237,8 +249,11 @@ impl Channel for IosChannel {
             let fallback_workspace = Some(origin.project_key().to_string());
             let view = {
                 let request = request.clone();
-                tauri::async_runtime::spawn_blocking(move || {
-                    views::ask_view(&request, &origin, created_at_ms, sequence)
+                tauri::async_runtime::spawn_blocking(move || match refs_resolver.as_deref() {
+                    Some(resolver) => {
+                        views::ask_view_with(&request, &origin, created_at_ms, sequence, resolver)
+                    }
+                    None => views::ask_view(&request, &origin, created_at_ms, sequence),
                 })
             };
             let title = async {

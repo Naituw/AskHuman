@@ -190,7 +190,9 @@ pub(crate) struct PhoneDelivery {
 pub(crate) struct Pending {
     receipt_deadline: i64,
     pub approval_phone_only: bool,
-    pub mac_view: crate::ios::multiplex::view::DeferredMacView,
+    pub mac_view_all: crate::ios::multiplex::view::DeferredMacView,
+    pub mac_view_todo_only: crate::ios::multiplex::view::DeferredMacView,
+    pub mac_view_agent_only: crate::ios::multiplex::view::DeferredMacView,
     pub mac_view_plain: crate::ios::multiplex::view::DeferredMacView,
     pub view: RequestView,
     pub summary: RequestSummary,
@@ -203,12 +205,17 @@ pub(crate) struct Pending {
 }
 
 impl Pending {
-    /// Returns the Mac projection matching whether the receiving peer understands todo references.
-    pub(crate) fn mac_view_for(&self, message_refs: bool) -> &crate::ios::multiplex::view::MacView {
-        if message_refs {
-            &self.mac_view
-        } else {
-            &self.mac_view_plain
+    /// Returns the lazy Mac projection matching the receiving peer's negotiated `(message_refs, agent_refs)`.
+    pub(crate) fn mac_view_for(
+        &self,
+        message_refs: bool,
+        agent_refs: bool,
+    ) -> &crate::ios::multiplex::view::MacView {
+        match (message_refs, agent_refs) {
+            (true, true) => &self.mac_view_all,
+            (true, false) => &self.mac_view_todo_only,
+            (false, true) => &self.mac_view_agent_only,
+            (false, false) => &self.mac_view_plain,
         }
     }
 }
@@ -298,8 +305,8 @@ fn truncate_chars(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_string();
     }
-    // Never inside a link to a todo: a half link would show as raw Markdown.
-    let cut = crate::todo_refs::prefix(text, max);
+    // Never inside a todo-ref or agent-ref link: a half link would show as raw Markdown.
+    let cut = crate::ios::message_refs::prefix_whole(text, max);
     format!("{cut}…")
 }
 
@@ -766,16 +773,17 @@ impl Actor {
         })
     }
 
-    /// A view as `phone_id` gets it: a phone that did not say it renders `inlineAssets` gets none, and one that did
-    /// not say it opens the links to todos gets them written out as plain words, without the `refs` sidecar.
+    /// A view as `phone_id` gets it: a phone that did not say it renders `inlineAssets` gets none,
+    /// one that did not say `message_refs` gets todo links flattened, and one that did not say
+    /// `agent_refs` gets agent session links flattened.
     pub(super) fn view_for(&self, phone_id: &str, mut view: RequestView) -> RequestView {
         let rt = self.rt.get(phone_id);
         if !rt.is_some_and(|rt| rt.inline_assets) {
             view.inline_assets.clear();
         }
-        if !rt.is_some_and(|rt| rt.message_refs) {
-            crate::ios::message_refs::flatten_request(&mut view);
-        }
+        let message_refs = rt.is_some_and(|rt| rt.message_refs);
+        let agent_refs = rt.is_some_and(|rt| rt.agent_refs);
+        crate::ios::message_refs::flatten_request_for(&mut view, message_refs, agent_refs);
         view
     }
 
@@ -820,10 +828,15 @@ impl Actor {
         // Only the Mac projection names the repository: a receiving Mac joins it with its own synced
         // todo projects, while a phone has no use for it on a request.
         original.project.repo = self.host.project_repo(&original.project.key);
+        let mut todo_only_original = original.clone();
+        crate::ios::message_refs::flatten_request_for(&mut todo_only_original, true, false);
+        let mut agent_only_original = original.clone();
+        crate::ios::message_refs::flatten_request_for(&mut agent_only_original, false, true);
         let mut plain_original = original.clone();
-        // Legacy peer Macs that do not announce `Hello::message_refs` still receive flattened text.
         crate::ios::message_refs::flatten_request(&mut plain_original);
-        let mac_view = crate::ios::multiplex::view::MacView::defer(original);
+        let mac_view_all = crate::ios::multiplex::view::MacView::defer(original);
+        let mac_view_todo_only = crate::ios::multiplex::view::MacView::defer(todo_only_original);
+        let mac_view_agent_only = crate::ios::multiplex::view::MacView::defer(agent_only_original);
         let mac_view_plain = crate::ios::multiplex::view::MacView::defer(plain_original);
         view.popup_kind = None;
         view.content_hash = String::new();
@@ -838,7 +851,9 @@ impl Actor {
         let mut pending = Pending {
             receipt_deadline: now + PUSH_FALLBACK_SECS as i64 * 1000,
             approval_phone_only,
-            mac_view,
+            mac_view_all,
+            mac_view_todo_only,
+            mac_view_agent_only,
             mac_view_plain,
             view,
             summary,

@@ -44,6 +44,18 @@ fn bounded(input: &str, max: usize) -> String {
     }
 }
 
+/// Flatten `askhuman://todo/...` and `askhuman://agent/...` links before rendering IM cards.
+fn flatten_im_refs(input: &str) -> std::borrow::Cow<'_, str> {
+    if !crate::todo_refs::may_contain(input) && !crate::agent_refs::may_contain(input) {
+        return std::borrow::Cow::Borrowed(input);
+    }
+    let step1 = crate::todo_refs::flatten(input);
+    match crate::agent_refs::flatten(&step1) {
+        std::borrow::Cow::Borrowed(_) => step1,
+        std::borrow::Cow::Owned(plain) => std::borrow::Cow::Owned(plain),
+    }
+}
+
 fn reason_label(lang: Lang) -> &'static str {
     match lang {
         Lang::Zh => "理由：",
@@ -105,18 +117,16 @@ pub(crate) fn is_direct_task_confirmation(request: &ConfirmRequest) -> bool {
 }
 
 pub(crate) fn compact_tool_markdown(request: &ConfirmRequest, max: usize, lang: Lang) -> String {
+    let summary = flatten_im_refs(&request.detail.summary);
+    let body_md = flatten_im_refs(&request.detail.body_md);
     let mut body = String::new();
-    if !request.detail.summary.trim().is_empty() {
-        body.push_str(&format!(
-            "**{}** {}\n\n",
-            reason_label(lang),
-            request.detail.summary
-        ));
+    if !summary.trim().is_empty() {
+        body.push_str(&format!("**{}** {}\n\n", reason_label(lang), summary));
     }
     body.push_str(&format!("**{}**", tool_name(request)));
-    if !request.detail.body_md.trim().is_empty() {
+    if !body_md.trim().is_empty() {
         body.push_str("\n\n");
-        body.push_str(&request.detail.body_md);
+        body.push_str(&body_md);
     }
     bounded(&body, max)
 }
@@ -143,29 +153,31 @@ pub(crate) fn tool_name(request: &ConfirmRequest) -> &str {
 }
 
 fn feishu_tool_elements(request: &ConfirmRequest, lang: Lang) -> Vec<Value> {
+    let summary = flatten_im_refs(&request.detail.summary);
+    let body_md = flatten_im_refs(&request.detail.body_md);
     if is_task_input_form(request) {
-        let mut content = request.detail.summary.clone();
-        if !request.detail.body_md.trim().is_empty() {
+        let mut content = summary.into_owned();
+        if !body_md.trim().is_empty() {
             content.push_str("\n\n");
-            content.push_str(&request.detail.body_md);
+            content.push_str(&body_md);
         }
         return vec![json!({ "tag": "markdown", "content": bounded(&content, 12_000) })];
     }
     let mut elements = Vec::new();
-    if !request.detail.summary.trim().is_empty() {
+    if !summary.trim().is_empty() {
         elements.push(json!({
             "tag": "markdown",
-            "content": format!("**{}** {}", reason_label(lang), request.detail.summary),
+            "content": format!("**{}** {}", reason_label(lang), summary),
         }));
     }
     elements.push(json!({
         "tag": "markdown",
         "content": format!("**{}**", tool_name(request)),
     }));
-    if !request.detail.body_md.trim().is_empty() {
+    if !body_md.trim().is_empty() {
         elements.push(json!({
             "tag": "markdown",
-            "content": bounded(&request.detail.body_md, 12_000),
+            "content": bounded(&body_md, 12_000),
         }));
     }
     elements
@@ -330,32 +342,31 @@ pub fn slack_blocks(
     comment: &str,
     lang: Lang,
 ) -> Value {
+    let summary = flatten_im_refs(&request.detail.summary);
+    let body_md = flatten_im_refs(&request.detail.body_md);
     let mut blocks = vec![crate::slack::blockkit::title_block(&request.title)];
     if is_task_input_form(request) {
-        let mut content = slack_escape(&request.detail.summary);
-        if !request.detail.body_md.trim().is_empty() {
+        let mut content = slack_escape(&summary);
+        if !body_md.trim().is_empty() {
             content.push_str("\n\n");
-            content.push_str(&crate::slack::markdown::to_mrkdwn(&bounded(
-                &request.detail.body_md,
-                2800,
-            )));
+            content.push_str(&crate::slack::markdown::to_mrkdwn(&bounded(&body_md, 2800)));
         }
         blocks.push(crate::slack::blockkit::mrkdwn_section(&content));
     } else {
-        if !request.detail.summary.trim().is_empty() {
+        if !summary.trim().is_empty() {
             blocks.push(crate::slack::blockkit::mrkdwn_section(&format!(
                 "*{}* {}",
                 slack_escape(reason_label(lang)),
-                slack_escape(&request.detail.summary)
+                slack_escape(&summary)
             )));
         }
         blocks.push(crate::slack::blockkit::mrkdwn_section(&format!(
             "*{}*",
             slack_escape(tool_name(request))
         )));
-        if !request.detail.body_md.trim().is_empty() {
+        if !body_md.trim().is_empty() {
             blocks.push(crate::slack::blockkit::mrkdwn_section(
-                &crate::slack::markdown::to_mrkdwn(&bounded(&request.detail.body_md, 2800)),
+                &crate::slack::markdown::to_mrkdwn(&bounded(&body_md, 2800)),
             ));
         }
     }
@@ -451,26 +462,28 @@ pub fn slack_blocks(
 }
 
 pub fn slack_final_blocks(request: &ConfirmRequest, status: &str, lang: Lang) -> Value {
+    let summary = flatten_im_refs(&request.detail.summary);
+    let body_md = flatten_im_refs(&request.detail.body_md);
     let mut blocks = vec![crate::slack::blockkit::title_block(&request.title)];
     if is_task_input_form(request) {
         blocks.push(crate::slack::blockkit::mrkdwn_section(&slack_escape(
-            &request.detail.summary,
+            &summary,
         )));
     } else {
-        if !request.detail.summary.trim().is_empty() {
+        if !summary.trim().is_empty() {
             blocks.push(crate::slack::blockkit::mrkdwn_section(&format!(
                 "*{}* {}",
                 slack_escape(reason_label(lang)),
-                slack_escape(&request.detail.summary)
+                slack_escape(&summary)
             )));
         }
         blocks.push(crate::slack::blockkit::mrkdwn_section(&format!(
             "*{}*",
             slack_escape(tool_name(request))
         )));
-        if !request.detail.body_md.trim().is_empty() {
+        if !body_md.trim().is_empty() {
             blocks.push(crate::slack::blockkit::mrkdwn_section(
-                &crate::slack::markdown::to_mrkdwn(&bounded(&request.detail.body_md, 2800)),
+                &crate::slack::markdown::to_mrkdwn(&bounded(&body_md, 2800)),
             ));
         }
     }
@@ -565,28 +578,27 @@ pub fn telegram_html(
     lang: Lang,
 ) -> String {
     use crate::telegram::markdown::{escape_html, to_html};
+    let summary = flatten_im_refs(&request.detail.summary);
+    let body_md = flatten_im_refs(&request.detail.body_md);
     let mut out = format!("<b>❓ {}</b>", escape_html(&request.title));
     if is_task_input_form(request) {
-        out.push_str(&format!(
-            "\n\n{}",
-            to_html(&bounded(&request.detail.summary, 2200))
-        ));
-        if !request.detail.body_md.trim().is_empty() {
+        out.push_str(&format!("\n\n{}", to_html(&bounded(&summary, 2200))));
+        if !body_md.trim().is_empty() {
             out.push_str("\n\n");
-            out.push_str(&to_html(&bounded(&request.detail.body_md, 1200)));
+            out.push_str(&to_html(&bounded(&body_md, 1200)));
         }
     } else {
-        if !request.detail.summary.trim().is_empty() {
+        if !summary.trim().is_empty() {
             out.push_str(&format!(
                 "\n\n<b>{}</b> {}",
                 escape_html(reason_label(lang)),
-                escape_html(&request.detail.summary)
+                escape_html(&summary)
             ));
         }
         out.push_str(&format!("\n\n<b>{}</b>", escape_html(tool_name(request))));
-        if !request.detail.body_md.trim().is_empty() {
+        if !body_md.trim().is_empty() {
             out.push_str("\n\n");
-            out.push_str(&to_html(&bounded(&request.detail.body_md, 2200)));
+            out.push_str(&to_html(&bounded(&body_md, 2200)));
         }
     }
     let full_labels = telegram_uses_full_labels(request);

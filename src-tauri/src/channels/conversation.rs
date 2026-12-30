@@ -397,11 +397,26 @@ impl QuestionCtx<'_> {
     }
 }
 
-/// Format a question's body for IM channels, appending the todo overflow note in one shared place
-/// instead of baking it into `Question::message` (which popup, iOS, and history also read). A
-/// reference to a todo is written out as text: no IM client can open it.
-pub(super) fn question_text_for_im<'a>(question: &'a Question, lang: Lang) -> Cow<'a, str> {
-    let text = crate::todo_refs::flatten(&question.message);
+fn flatten_im_text<'a>(
+    text: &'a str,
+    resolve_agent: &mut impl FnMut(&crate::agent_refs::AgentRefTarget) -> Option<String>,
+) -> Cow<'a, str> {
+    if !crate::todo_refs::may_contain(text) && !crate::agent_refs::may_contain(text) {
+        return Cow::Borrowed(text);
+    }
+    let step1 = crate::todo_refs::flatten(text);
+    match crate::agent_refs::flatten_with(&step1, resolve_agent) {
+        Cow::Borrowed(_) => step1,
+        Cow::Owned(plain) => Cow::Owned(plain),
+    }
+}
+
+fn question_text_for_im_with<'a>(
+    question: &'a Question,
+    lang: Lang,
+    resolve_agent: &mut impl FnMut(&crate::agent_refs::AgentRefTarget) -> Option<String>,
+) -> Cow<'a, str> {
+    let text = flatten_im_text(&question.message, resolve_agent);
     let Some(note) = crate::todos::overflow_note_for_omitted(question.omitted_todos, lang) else {
         return text;
     };
@@ -412,15 +427,29 @@ pub(super) fn question_text_for_im<'a>(question: &'a Question, lang: Lang) -> Co
     }
 }
 
-/// The message an IM channel sends: its text with every reference to a todo written out.
-fn message_text_for_im(message: &MessagePrompt) -> Cow<'_, MessagePrompt> {
-    match crate::todo_refs::flatten(&message.text) {
+/// Format a question's body for IM channels, appending the todo overflow note in one shared place
+/// instead of baking it into `Question::message` (which popup, iOS, and history also read). Inline
+/// `todo-ref` and `agent-ref` links are written out as plain text: no IM client can open them.
+pub(super) fn question_text_for_im<'a>(question: &'a Question, lang: Lang) -> Cow<'a, str> {
+    question_text_for_im_with(question, lang, &mut |_| None)
+}
+
+fn message_text_for_im_with<'a>(
+    message: &'a MessagePrompt,
+    resolve_agent: &mut impl FnMut(&crate::agent_refs::AgentRefTarget) -> Option<String>,
+) -> Cow<'a, MessagePrompt> {
+    match flatten_im_text(&message.text, resolve_agent) {
         Cow::Borrowed(_) => Cow::Borrowed(message),
         Cow::Owned(text) => Cow::Owned(MessagePrompt {
             text,
             ..message.clone()
         }),
     }
+}
+
+/// The message an IM channel sends: its text with every `todo-ref` and `agent-ref` written out.
+fn message_text_for_im(message: &MessagePrompt) -> Cow<'_, MessagePrompt> {
+    message_text_for_im_with(message, &mut |_| None)
 }
 
 pub async fn run_conversation(
@@ -470,9 +499,21 @@ pub async fn run_conversation(
         sink.notify_finalized();
         return;
     }
+    // Lazily load local session index only when the message or any question carries `askhuman://agent/`.
+    let agent_index = (crate::agent_refs::may_contain(&request.message.text)
+        || request
+            .questions
+            .iter()
+            .any(|q| crate::agent_refs::may_contain(&q.message)))
+    .then(crate::agent_refs::ResolutionIndex::load_local_from_disk);
+    let mut resolve_agent = |target: &crate::agent_refs::AgentRefTarget| {
+        agent_index
+            .as_ref()
+            .and_then(|index| index.live_title(target))
+    };
     if (n != 1 || has_message) && !progress.message_attempted {
         let header = origin.source_title(lang, "channel.messageFrom");
-        let message = message_text_for_im(&request.message);
+        let message = message_text_for_im_with(&request.message, &mut resolve_agent);
         channel
             .send_message_prompt(&message, request.is_markdown, &header, lang)
             .await;
@@ -495,7 +536,7 @@ pub async fn run_conversation(
         } else {
             question_title(origin, lang, index, n, has_message)
         };
-        let text = question_text_for_im(question, lang);
+        let text = question_text_for_im_with(question, lang, &mut resolve_agent);
         let ctx = QuestionCtx {
             recovery: request.recovery.as_ref(),
             header: &header,
@@ -808,6 +849,29 @@ mod tests {
         // A message without a reference is passed on as it is.
         let plain = MessagePrompt::new("nothing here".into(), Vec::new());
         assert!(matches!(message_text_for_im(&plain), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn im_text_flattens_agent_refs_with_live_titles_and_author_fallbacks() {
+        let todo = "[Fix login](askhuman://todo/a1b2c3d4-0000-4000-8000-000000000001)";
+        let agent = "[Old label](askhuman://agent/antigravity:a1b2c3d4)";
+        let untitled = "[Author fallback](askhuman://agent/codex:0195a1b2-3c4d-7e8f)";
+        let message =
+            MessagePrompt::new(format!("See {agent}, {untitled}, and {todo}"), Vec::new());
+        let flattened = message_text_for_im_with(&message, &mut |target| {
+            (target.key() == "antigravity:a1b2c3d4").then(|| "修复 iOS 代理树竖线断口".to_string())
+        });
+        assert_eq!(
+            flattened.text,
+            "See [Antigravity] 修复 iOS 代理树竖线断口, [Codex] Author fallback, and 📌 Fix login (#a1b2c3d4)"
+        );
+        assert!(!flattened.text.contains("askhuman://"));
+
+        let question = Question::new(format!("Proceed on {agent}?"), vec![]);
+        let q_text = question_text_for_im_with(&question, Lang::En, &mut |target| {
+            (target.key() == "antigravity:a1b2c3d4").then(|| "修复 iOS 代理树竖线断口".to_string())
+        });
+        assert_eq!(q_text, "Proceed on [Antigravity] 修复 iOS 代理树竖线断口?");
     }
 
     #[tokio::test]

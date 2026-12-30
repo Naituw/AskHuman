@@ -749,6 +749,14 @@ impl RemoteBridge {
             .or_default()
             .agents = agents.to_vec();
     }
+    pub(super) fn agents_for(&self, origin: &str) -> Option<Vec<wire::AgentView>> {
+        self.inner
+            .lock()
+            .unwrap()
+            .hosts
+            .get(origin)
+            .map(|h| h.agents.clone())
+    }
     pub(super) fn away(&self, origin: &str, state: &wire::AwayState) {
         self.inner
             .lock()
@@ -1869,6 +1877,8 @@ pub(super) async fn popup_op(state: &Arc<ServerState>, op: &DesktopOp) -> Result
                 pictures: true,
                 inline_assets: true,
                 refs: true,
+                // Flipped to `true` in Stage 2 once Desktop MarkdownContent renders `agent-ref` chips.
+                agent_refs: false,
             };
             let sent = g.remote_send(host, &get).await;
             if let Err(reason) = &sent {

@@ -1513,6 +1513,7 @@ async fn an_old_phone_never_receives_an_unknown_incomplete_push_key() {
             inline_snapshot: false,
             inline_assets: false,
             message_refs: false,
+            agent_refs: false,
             session_marks: false,
         })
         .await;
