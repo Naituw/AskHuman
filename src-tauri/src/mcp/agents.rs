@@ -147,6 +147,9 @@ fn help(topic: Option<&str>) -> Result<String, McpError> {
     for (name, detail) in HELP {
         if topic.is_none_or(|t| t == *name) {
             text.push_str(&format!("\n{name}: {detail}"));
+            if matches!(*name, "list" | "read") {
+                text.push_str(" An ended session may still wake. Check canWake, then use send with dryRun:true (CLI send --dry-run) to verify delivery and permissions.");
+            }
             if topic.is_some() {
                 return Ok(text);
             }
@@ -379,6 +382,19 @@ impl AskServer {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn issue45_read_and_list_explain_wake_preflight() {
+        for topic in ["read", "list"] {
+            let text = help(Some(topic)).unwrap();
+            assert!(
+                text.contains("canWake")
+                    && text.contains("dryRun:true")
+                    && text.contains("send --dry-run"),
+                "{text}"
+            );
+        }
+    }
 
     #[test]
     fn help_and_public_arguments_are_local_and_token_free() {

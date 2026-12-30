@@ -1814,8 +1814,8 @@ async fn serve(
                         | state.agents.ttl_sweep_at(now, hosted, &mut ended)
                         | state.agents.working_backstop_sweep(working_backstop_secs())
                 };
-                for (kind, id, was_working) in ended {
-                    collab::session_ended(&state, kind, &id, was_working);
+                for (kind, id, reason) in ended {
+                    collab::session_ended(&state, kind, &id, reason);
                 }
                 collab::sweep_due_auto_closes(&state);
                 // Check sessions carrying explicit titles for later manual renames (last-writer-wins).
@@ -3341,7 +3341,14 @@ async fn control_loop_from(
                             (applied, spawn_observation, outcome)
                         };
                         for (rotated_kind, rotated_sid, was_working) in applied.rotated {
-                            collab::session_ended(state, rotated_kind, &rotated_sid, was_working);
+                            collab::session_ended(
+                                state,
+                                rotated_kind,
+                                &rotated_sid,
+                                crate::agents::registry::EndReason::Exit {
+                                    abnormal: was_working,
+                                },
+                            );
                         }
                         if !applied.accepted {
                             if applied.changed {

@@ -81,7 +81,12 @@ pub(super) fn accepts_input(info: &Value) -> bool {
         && matches!(info["source"].as_str(), Some("cli" | "vscode"))
         && info["parentThreadId"].is_null()
         && info["canAcceptDirectInput"] == true
-        && info["status"]["type"] == "idle"
+        && settled_status(&info["status"])
+}
+
+#[cfg(unix)]
+pub(super) fn settled_status(status: &Value) -> bool {
+    matches!(status["type"].as_str(), Some("idle" | "systemError"))
 }
 
 #[cfg(unix)]
@@ -260,6 +265,26 @@ fn expired_cli_requires_an_idle_top_level_tui_accepting_input() {
         other[key] = value;
         assert!(!accepts_input(&other));
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn issue45_system_error_accepts_only_direct_top_level_tui_threads() {
+    let thread = json!({"originator":"codex-tui","source":"cli","parentThreadId":null,
+        "status":{"type":"systemError"},"canAcceptDirectInput":true});
+    for (key, value) in [
+        ("originator", json!("codex-desktop")),
+        ("source", json!({"subAgent":{}})),
+        ("parentThreadId", json!("parent")),
+        ("canAcceptDirectInput", json!(false)),
+        ("status", json!({"type":"active"})),
+        ("status", json!({"type":"notLoaded"})),
+    ] {
+        let mut other = thread.clone();
+        other[key] = value;
+        assert!(!accepts_input(&other), "{other}");
+    }
+    assert!(accepts_input(&thread), "{thread}");
 }
 
 #[cfg(all(test, unix))]

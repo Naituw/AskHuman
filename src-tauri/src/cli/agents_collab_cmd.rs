@@ -41,6 +41,13 @@ pub(super) fn usage(sub: &str, lang: Lang) -> String {
         t(lang, "Usage:", "用法："),
         t(lang, en, zh)
     );
+    if matches!(sub, "list" | "read") {
+        help.push_str(&t(
+            lang,
+            " An ended session may still wake. Check canWake, then use send --dry-run to verify delivery and permissions.",
+            " 已结束的会话仍可能唤醒。查看 canWake，再用 send --dry-run 检查投递通道和权限。",
+        ));
+    }
     if syntax.contains("<target>") {
         help.push_str(&t(
             lang,
@@ -388,6 +395,11 @@ fn session_line(row: &Value) -> String {
         field(row, "sessionId"),
         field(row, "quiescence")
     );
+    if row["quiescence"] == "ended" {
+        if let Some(wake) = row["canWake"].as_bool() {
+            line.push_str(&format!("  canWake={wake}"));
+        }
+    }
     if row["isSelf"] == true {
         line.push_str("  (self)");
     }
@@ -836,6 +848,29 @@ mod tests {
 
     fn command(sub: &str, args: &[&str]) -> Command {
         parse(sub, &args.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap()
+    }
+
+    #[test]
+    fn issue45_read_and_list_explain_wake_preflight() {
+        for sub in ["read", "list"] {
+            for lang in [Lang::En, Lang::Zh] {
+                let text = usage(sub, lang);
+                assert!(
+                    text.contains("canWake") && text.contains("send --dry-run"),
+                    "{text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn issue45_ended_session_line_shows_wake_capability() {
+        for value in [true, false] {
+            let line = session_line(
+                &serde_json::json!({"kind":"codex","sessionId":"thread","quiescence":"ended","canWake":value}),
+            );
+            assert!(line.contains(&format!("canWake={value}")), "{line}");
+        }
     }
 
     #[test]

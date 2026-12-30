@@ -522,7 +522,7 @@ pub(crate) fn antigravity_parse_system_messages(content: &str) -> Vec<Antigravit
 
 /// Extracts the `Task Description:` line from a background-task launch step, used as a fallback
 /// display when the originating `PLANNER_RESPONSE` scrolled out of the tail window.
-fn antigravity_task_description(step: &Value) -> Option<&str> {
+pub(crate) fn antigravity_task_description(step: &Value) -> Option<&str> {
     let content = step.get("content")?.as_str()?;
     antigravity_strip_step_timestamps(content)
         .into_iter()

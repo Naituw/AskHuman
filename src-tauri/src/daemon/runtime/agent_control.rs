@@ -2672,6 +2672,7 @@ pub(super) mod tests {
     #[cfg(unix)]
     mod hosted_cli {
         use super::*;
+        use crate::agents::registry::EndReason;
         use futures_util::{SinkExt, StreamExt};
         use tokio::net::UnixListener;
         use tokio_tungstenite::tungstenite::Message as Frame;
@@ -2728,7 +2729,12 @@ pub(super) mod tests {
                                                 Some("manual"),
                                             );
                                         }
-                                        json!({"thread":{"id":"hosted","originator":"codex-tui","source":"vscode","status":{"type":"idle"},"canAcceptDirectInput":true}})
+                                        let status = match behavior {
+                                            "quota" | "running" | "lost" => "systemError",
+                                            "notLoaded" | "active" => behavior,
+                                            _ => "idle",
+                                        };
+                                        json!({"thread":{"id":"hosted","originator":"codex-tui","source":"vscode","status":{"type":status},"canAcceptDirectInput":true}})
                                     }
                                     "thread/turns/list" => {
                                         if behavior == "early-unload" {
@@ -2737,7 +2743,12 @@ pub(super) mod tests {
                                                 .await
                                                 .unwrap();
                                         }
-                                        json!({"data":[{"id":"old","status":"completed"}]})
+                                        let status = match behavior {
+                                            "quota" | "lost" => "failed",
+                                            "running" => "inProgress",
+                                            _ => "completed",
+                                        };
+                                        json!({"data":[{"id":"old","status":status}]})
                                     }
                                     "turn/start" => {
                                         if behavior == "disconnect" {
@@ -2758,6 +2769,9 @@ pub(super) mod tests {
                                 ws.send(Frame::Text(response.to_string().into()))
                                     .await
                                     .unwrap();
+                                if method == "thread/turns/list" && behavior == "lost" {
+                                    break;
+                                }
                                 if method == "turn/start"
                                     || (method == "thread/turns/list" && behavior == "unload")
                                 {
@@ -2793,7 +2807,7 @@ pub(super) mod tests {
             state: &ServerState,
             chat: &Chat,
             now: u64,
-        ) -> Vec<(AgentKind, String, bool)> {
+        ) -> Vec<(AgentKind, String, EndReason)> {
             let mut ended = Vec::new();
             let hosts = watch_expiring_codex(&state.agents, now, chat).await;
             state.agents.ttl_sweep_at(now, hosts, &mut ended);
@@ -2812,6 +2826,114 @@ pub(super) mod tests {
         }
 
         #[tokio::test]
+        async fn issue45_quota_failed_host_survives_four_hours_and_starts_the_same_thread_once() {
+            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            let state = state(dir.path());
+            let mut chat = Chat::new(false, None);
+            chat.listen(dir.path(), "quota", &state);
+            let kind = AgentKind::Codex;
+            let sid = "hosted";
+            state
+                .agents
+                .upsert_working(AgentKind::Claude, "parent", None, None);
+            state
+                .agents
+                .apply_event(kind, LifecycleEvent::TurnStart, sid, None, None, 1);
+            state
+                .agents
+                .set_supervisor(kind, sid, AgentKind::Claude, "parent")
+                .unwrap();
+            let failed = serde_json::from_value(json!({"turnId":"old","result":{"turnId":"old","outcome":"failed","reason":"quota"}})).unwrap();
+            state.agents.apply_observed(
+                kind,
+                LifecycleEvent::TurnEnd,
+                sid,
+                None,
+                None,
+                2,
+                Some(&failed),
+            );
+            assert_eq!(record(&state, sid)["lastTurnResult"]["outcome"], "failed");
+            for now in [3603, 14402] {
+                let ended = sweep(&state, &chat, now).await;
+                assert!(ended.is_empty(), "t={now} ended={ended:?}");
+                assert!(state.agents.codex_host(sid).unwrap().live());
+                assert_eq!(
+                    state.agents.supervisor_of(kind, sid),
+                    Some((AgentKind::Claude, "parent".into()))
+                );
+            }
+            assert_eq!(chat.count("initialize"), 1);
+            let request = MessageRequest::new(kind, sid, Sender::human("test"), "continue", vec![]);
+            assert!(matches!(
+                deliver(&state, &request, &chat).await,
+                DeliveryOutcome::Delivered {
+                    woke: true,
+                    transport: "codexCli",
+                    ..
+                }
+            ));
+            assert_eq!(chat.count("turn/start"), 1);
+            assert_eq!(chat.count("thread/resume"), 0);
+            let calls = chat.host_calls.lock().unwrap();
+            let start = calls.iter().find(|c| c["method"] == "turn/start").unwrap();
+            assert_eq!(start["params"]["threadId"], sid);
+            assert_eq!(start["params"]["clientUserMessageId"], request.operation_id);
+        }
+
+        #[tokio::test]
+        async fn issue45_ineligible_hosts_expire_and_reject_delivery() {
+            for behavior in [
+                "active",
+                "notLoaded",
+                "running",
+                "ambiguous",
+                "unload",
+                "lost",
+            ] {
+                let dir = tempfile::tempdir_in("/tmp").unwrap();
+                let state = state(dir.path());
+                let mut chat = Chat::new(false, None);
+                let closed = chat.listen(dir.path(), behavior, &state);
+                if behavior == "ambiguous" {
+                    chat.listen(&dir.path().join("second"), "ok", &state);
+                }
+                idle(&state, "hosted");
+                let mut ended = sweep(&state, &chat, 3602).await;
+                if matches!(behavior, "unload" | "lost") {
+                    closed.notified().await;
+                    until(|| state.agents.codex_host("hosted").is_none_or(|h| !h.live())).await;
+                    ended.extend(sweep(&state, &chat, 14401).await);
+                }
+                assert_eq!(
+                    ended,
+                    vec![(AgentKind::Codex, "hosted".into(), EndReason::InactivityTtl)],
+                    "{behavior}"
+                );
+                let request = MessageRequest::new(
+                    AgentKind::Codex,
+                    "hosted",
+                    Sender::human("test"),
+                    "continue",
+                    vec![],
+                );
+                assert!(
+                    matches!(
+                        deliver(&state, &request, &chat).await,
+                        DeliveryOutcome::Rejected { .. }
+                    ),
+                    "{behavior}"
+                );
+                assert_eq!(
+                    chat.count("turn/start")
+                        + chat.count("thread/queue/add")
+                        + chat.count("thread/resume"),
+                    0
+                );
+            }
+        }
+
+        #[tokio::test]
         async fn unload_before_the_last_probe_reply_cannot_pin_an_expired_cli() {
             let dir = tempfile::tempdir_in("/tmp").unwrap();
             let state = state(dir.path());
@@ -2820,7 +2942,7 @@ pub(super) mod tests {
             idle(&state, "hosted");
             assert_eq!(
                 sweep(&state, &chat, 3602).await,
-                vec![(AgentKind::Codex, "hosted".into(), false)]
+                vec![(AgentKind::Codex, "hosted".into(), EndReason::InactivityTtl)]
             );
             assert_eq!(chat.count("turn/start"), 0);
         }
@@ -2838,7 +2960,10 @@ pub(super) mod tests {
             state.agents.ttl_sweep_at(3602, hosts, &mut ended);
             closed.notified().await;
             ended.extend(sweep(&state, &chat, 3603).await);
-            assert_eq!(ended, vec![(AgentKind::Codex, "hosted".into(), false)]);
+            assert_eq!(
+                ended,
+                vec![(AgentKind::Codex, "hosted".into(), EndReason::InactivityTtl)]
+            );
             assert_eq!(chat.count("initialize"), 1);
             assert_eq!(record(&state, "hosted")["state"], "ended");
         }
@@ -2863,7 +2988,14 @@ pub(super) mod tests {
             );
             let mut ended = Vec::new();
             state.agents.ttl_sweep_at(3602, hosts, &mut ended);
-            assert_eq!(ended, vec![(AgentKind::Codex, "unloaded".into(), false)]);
+            assert_eq!(
+                ended,
+                vec![(
+                    AgentKind::Codex,
+                    "unloaded".into(),
+                    EndReason::InactivityTtl
+                )]
+            );
             assert!(state.agents.codex_host("hosted").is_none());
             assert_eq!(record(&state, "hosted")["state"], "working");
         }

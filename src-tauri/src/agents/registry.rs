@@ -57,6 +57,12 @@ pub enum AgentState {
     Ended,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EndReason {
+    Exit { abnormal: bool },
+    InactivityTtl,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FailureRetention {
@@ -863,6 +869,7 @@ impl AgentRegistry {
                         tag(&rec)
                     ));
                     stop_active(&mut rec, now);
+                    rec.detach();
                     rec.state = AgentState::Ended;
                     rec.ended_at = Some(now);
                     inner.ended.push_back(rec);
@@ -1909,7 +1916,7 @@ impl AgentRegistry {
     }
 
     /// 进程存活轮询（spec D5）：有 pid 且已死 → 结束。返回是否有变化。
-    pub fn poll_liveness(&self, ended: &mut Vec<(AgentKind, String, bool)>) -> bool {
+    pub fn poll_liveness(&self, ended: &mut Vec<(AgentKind, String, EndReason)>) -> bool {
         let now = now_secs();
         let mut inner = self.inner.lock().unwrap();
         let dead: Vec<AgentRecord> = drain_where(&mut inner.active, |r| {
@@ -1917,7 +1924,13 @@ impl AgentRegistry {
         });
         let changed = !dead.is_empty();
         for mut r in dead {
-            ended.push((r.kind, r.session_id.clone(), r.state == AgentState::Working));
+            ended.push((
+                r.kind,
+                r.session_id.clone(),
+                EndReason::Exit {
+                    abnormal: r.state == AgentState::Working,
+                },
+            ));
             note(format_args!(
                 "{} ended: its process {} is gone (it was {})",
                 tag(&r),
@@ -1967,7 +1980,14 @@ impl AgentRegistry {
     }
 
     #[cfg(test)]
-    pub fn ttl_sweep(&self, ended: &mut Vec<(AgentKind, String, bool)>) -> bool {
+    pub fn age_for_test(&self, seconds: u64) {
+        for rec in &mut self.inner.lock().unwrap().active {
+            rec.last_activity = rec.last_activity.saturating_sub(seconds);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn ttl_sweep(&self, ended: &mut Vec<(AgentKind, String, EndReason)>) -> bool {
         self.ttl_sweep_at(now_secs(), Vec::new(), ended)
     }
 
@@ -1975,7 +1995,7 @@ impl AgentRegistry {
         &self,
         now: u64,
         hosted: Vec<(AgentRecord, super::codex_cli::Hosted)>,
-        ended: &mut Vec<(AgentKind, String, bool)>,
+        ended: &mut Vec<(AgentKind, String, EndReason)>,
     ) -> bool {
         let mut inner = self.inner.lock().unwrap();
         for (candidate, host) in hosted {
@@ -1997,7 +2017,7 @@ impl AgentRegistry {
         let changed = !expired.is_empty();
         for mut r in expired {
             r.codex_host = None;
-            ended.push((r.kind, r.session_id.clone(), r.state == AgentState::Working));
+            ended.push((r.kind, r.session_id.clone(), EndReason::InactivityTtl));
             note(format_args!(
                 "{} ended: nothing from it for {} s and it has no process to watch",
                 tag(&r),
@@ -2778,12 +2798,13 @@ impl AgentRegistry {
             .collect()
     }
 
-    /// Read the active supervisor `(kind, session_id)` of a session if any.
+    /// Dynamic supervision also belongs to an inactive, resumable conversation.
     pub fn supervisor_of(&self, kind: AgentKind, session_id: &str) -> Option<(AgentKind, String)> {
         let inner = self.inner.lock().unwrap();
         let rec = inner
             .active
             .iter()
+            .chain(&inner.ended)
             .find(|r| r.kind == kind && r.session_id == session_id)?;
         Some((rec.supervisor_kind?, rec.supervisor_session_id.clone()?))
     }
@@ -2866,7 +2887,8 @@ impl AgentRegistry {
     ) -> Vec<(AgentKind, String)> {
         let mut inner = self.inner.lock().unwrap();
         let mut detached = Vec::new();
-        for rec in &mut inner.active {
+        let Inner { active, ended, .. } = &mut *inner;
+        for rec in active.iter_mut().chain(ended) {
             if rec.supervisor_session_id.as_deref() == Some(supervisor_id)
                 && !skip
                     .iter()
@@ -2896,6 +2918,7 @@ impl AgentRegistry {
         inner
             .active
             .iter()
+            .chain(&inner.ended)
             .filter_map(|rec| {
                 let id = rec.supervisor_session_id.as_ref()?;
                 let live = inner.active.iter().any(|parent| {
@@ -3819,6 +3842,15 @@ fn trim_ended(active: &[AgentRecord], ended: &mut VecDeque<AgentRecord>, now_ms:
                 path.push(current);
             }
             let node = &ended[current];
+            // An adopted conversation may have no birth parent in this tree.
+            if let Some(supervisor) = node
+                .supervisor_kind
+                .zip(node.supervisor_session_id.as_deref())
+                .filter(|sup| roots.contains(sup))
+            {
+                root = Some(supervisor);
+                break;
+            }
             let Some(parent) = node.parent_kind.zip(node.parent_session_id.as_deref()) else {
                 break;
             };
@@ -5995,7 +6027,10 @@ mod tests {
         );
         let mut ended = Vec::new();
         let changed = r.ttl_sweep(&mut ended);
-        assert_eq!(ended, vec![(AgentKind::Claude, "nopid".into(), true)]);
+        assert_eq!(
+            ended,
+            vec![(AgentKind::Claude, "nopid".into(), EndReason::InactivityTtl)]
+        );
         assert!(changed);
         let arr = r.snapshot();
         let arr = arr.as_array().unwrap();
@@ -6634,6 +6669,69 @@ mod tests {
         r.apply_event(Codex, LifecycleEvent::SessionEnd, "root", None, None, 401);
         assert_eq!(r.inner.lock().unwrap().ended.len(), MAX_ENDED);
         assert!(!r.knows_session(Cursor, "bridge"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn issue45_review_cold_start_detaches_dead_pid_with_live_supervisor() {
+        use AgentKind::{Claude, Codex};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("agents.json");
+        let r = reg();
+        let child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        let pid = child.id();
+        child.wait_with_output().unwrap();
+        r.upsert_working(Claude, "lead", Some(std::process::id()), None);
+        r.upsert_working(Codex, "dead", Some(pid), None);
+        r.set_supervisor(Codex, "dead", Claude, "lead").unwrap();
+        r.persist_with(|json| crate::integrations::hook_edit::atomic_write(&file, json))
+            .unwrap();
+
+        let restored = AgentRegistry::load_file(&file, &[]);
+        assert!(restored.has_active_session(Claude, "lead"));
+        assert!(restored.knows_session(Codex, "dead"));
+        assert!(!restored.has_active_session(Codex, "dead"));
+        assert_eq!(restored.supervisor_of(Codex, "dead"), None);
+        restored.upsert_working(Codex, "dead", None, None);
+        assert_eq!(
+            restored
+                .active_record(Codex, "dead")
+                .unwrap()
+                .supervision_source,
+            None
+        );
+    }
+
+    #[test]
+    fn issue45_adoptions_share_the_active_supervisors_bounded_history_budget() {
+        let root = failed_record("supervisor");
+        let mut ended = VecDeque::new();
+        for i in 0..=MAX_ENDED_PER_ACTIVE_PARENT {
+            let mut rec = history_child(
+                &format!("adopted-{i}"),
+                AgentKind::Claude,
+                "previous",
+                i as u64,
+            );
+            rec.kind = AgentKind::Codex;
+            rec.supervisor_kind = Some(root.kind);
+            rec.supervisor_session_id = Some(root.session_id.clone());
+            rec.supervision_source = Some(SupervisionSource::Adopt);
+            ended.push_back(rec);
+        }
+        for i in 0..12 {
+            ended.push_back(history_child(
+                &format!("other-{i}"),
+                AgentKind::Claude,
+                "unrelated",
+                100 + i,
+            ));
+        }
+        trim_ended(&[root], &mut ended, 0);
+        assert_eq!(ended.len(), MAX_ENDED_PER_ACTIVE_PARENT + MAX_ENDED);
+        assert_eq!(ended[0].session_id, "adopted-1");
+        trim_ended(&[], &mut ended, 0);
+        assert_eq!(ended.len(), MAX_ENDED);
     }
 
     #[test]

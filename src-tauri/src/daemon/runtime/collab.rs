@@ -15,7 +15,7 @@ use crate::agents::messenger::{DeliveryOutcome, EffectiveState, Transport};
 use crate::agents::{
     collab::close_coord::{CloseTrigger, DispatchedGuard, ProbeGuard},
     registry::{
-        AgentRecord, AgentRegistry, AgentState, LaunchProcessOwnership, OwnedRexBlock,
+        AgentRecord, AgentRegistry, AgentState, EndReason, LaunchProcessOwnership, OwnedRexBlock,
         SupervisionSource,
     },
     result::TurnOutcome,
@@ -338,7 +338,10 @@ pub(super) fn quiescence(state: &ServerState, r: &Value) -> Quiescence {
 
 fn status(state: &ServerState, r: &Value) -> Value {
     let q = quiescence(state, r);
-    json!({"kind":r["kind"],"sessionId":r["sessionId"],"title":r["title"],"cwd":r["cwd"],
+    let can_wake = check_send(q, false, true) == Ok(true)
+        && agent_control::messenger(state, r, &agent_control::cached_chat)
+            .is_some_and(|m| m.state.wakes() && m.can_send(&Sender::human("preview")).is_ok());
+    json!({"kind":r["kind"],"canWake":can_wake,"sessionId":r["sessionId"],"title":r["title"],"cwd":r["cwd"],
         "silent":r["silent"].as_bool().unwrap_or(false),
         "spawnedByCollab":r["spawnedByCollab"].as_bool().unwrap_or(false),
         "parentSessionId":r["parentSessionId"],"parentKind":r["parentKind"],"spawnLabel":r["spawnLabel"],
@@ -4098,7 +4101,9 @@ pub(super) fn observe_lifecycle(
             on_turn_end_auto_close_check(state, kind, id);
             return turn_ended(state, kind, id, failed);
         }
-        LifecycleEvent::SessionEnd => session_ended(state, kind, id, failed),
+        LifecycleEvent::SessionEnd => {
+            session_ended(state, kind, id, EndReason::Exit { abnormal: failed })
+        }
         _ => {}
     }
     false
@@ -4646,15 +4651,12 @@ fn converge_ended_session(
             None,
             now_secs(),
         );
-        let intentional = outcome.accepted.then_some(trigger);
-        let cleanup = end_under_routing(
-            state,
-            &mut routing,
-            kind,
-            id,
-            !outcome.accepted,
-            intentional,
-        );
+        let end = if outcome.accepted {
+            EndDisposition::Closed(trigger)
+        } else {
+            EndDisposition::Exited { unexpected: true }
+        };
+        let cleanup = end_under_routing(state, &mut routing, kind, id, end);
         (cleanup, launch)
     };
     if let Some(launch) = launch {
@@ -4915,7 +4917,27 @@ fn cancel_child_request(state: &ServerState, entry: &RequestEntry) {
         .cancel_request("Child exited".into(), "childExited");
 }
 
-pub(super) fn session_ended(state: &Arc<ServerState>, kind: AgentKind, id: &str, abnormal: bool) {
+enum EndDisposition {
+    Inactive { resumable: bool },
+    Exited { unexpected: bool },
+    Closed(CloseTrigger),
+}
+
+pub(super) fn session_ended(
+    state: &Arc<ServerState>,
+    kind: AgentKind,
+    id: &str,
+    reason: EndReason,
+) {
+    // Native availability can read the Desktop database. Probe outside the routing lock.
+    let can_resume = reason == EndReason::InactivityTtl
+        && state.agents.supervisor_of(kind, id).is_some()
+        && state
+            .agents
+            .message_record(Some(kind), id)
+            .is_some_and(|r| {
+                r["state"] == "ended" && agent_control::can_continue_failure(state, &r)
+            });
     let (cleanup, launch) = {
         let mut routing = state.collab_supervision.routing.lock().unwrap();
         // The registry already ended this process. An active record belongs to a revival.
@@ -4927,10 +4949,19 @@ pub(super) fn session_ended(state: &Arc<ServerState>, kind: AgentKind, id: &str,
         let dispatch = state.close_coord.dispatched_snapshot(kind, id);
         let intentional =
             dispatch.and_then(|(_, _, trigger, accepted)| accepted.then_some(trigger));
-        let unexpected =
-            probing || dispatch.is_some() || (abnormal && !state.agents.is_approved_end(kind, id));
+        let end = match (intentional, reason) {
+            (Some(trigger), _) => EndDisposition::Closed(trigger),
+            (None, EndReason::InactivityTtl) => EndDisposition::Inactive {
+                resumable: can_resume && active_supervisor(state, &(kind, id.to_owned())).is_some(),
+            },
+            (None, EndReason::Exit { abnormal }) => EndDisposition::Exited {
+                unexpected: probing
+                    || dispatch.is_some()
+                    || (abnormal && !state.agents.is_approved_end(kind, id)),
+            },
+        };
         (
-            end_under_routing(state, &mut routing, kind, id, unexpected, intentional),
+            end_under_routing(state, &mut routing, kind, id, end),
             launch,
         )
     };
@@ -4947,8 +4978,7 @@ fn end_under_routing(
     routing: &mut Routing,
     kind: AgentKind,
     id: &str,
-    unexpected: bool,
-    intentional: Option<CloseTrigger>,
+    end: EndDisposition,
 ) -> Vec<AgentRecord> {
     state.agents.clear_pid_cache(id);
     if kind == AgentKind::Antigravity {
@@ -4962,7 +4992,11 @@ fn end_under_routing(
     let store = &state.collab_supervision;
     let child = (kind, id.to_owned());
     let approved = state.agents.is_approved_end(kind, id);
-    let supervisor = state.agents.clear_supervisor(kind, id);
+    let supervisor = if matches!(end, EndDisposition::Inactive { resumable: true }) {
+        None
+    } else {
+        state.agents.clear_supervisor(kind, id)
+    };
     let mut entries = state.registry.in_flight_for_session(kind, id);
     store.forget(&child, entries.iter().map(|e| e.request_id.as_str()));
     if supervisor.is_none() {
@@ -4978,8 +5012,8 @@ fn end_under_routing(
     if let Some(sup) = &supervisor {
         let result = state.agents.last_turn_result(kind, id);
         let failed = result.as_ref().is_some_and(|r| r.outcome.needs_attention());
-        let crashed = intentional.is_none()
-            && (failed || unexpected || (!approved && !entries.is_empty()))
+        let crashed = matches!(end, EndDisposition::Exited { unexpected }
+            if failed || unexpected || (!approved && !entries.is_empty()))
             && state.agents.has_active_session(sup.0, &sup.1);
         let error = crashed.then(|| {
             let summary = result
@@ -4992,8 +5026,8 @@ fn end_under_routing(
             )
         });
         if matches!(
-            intentional,
-            Some(
+            end,
+            EndDisposition::Closed(
                 CloseTrigger::AutoGrace
                     | CloseTrigger::PressureQuota
                     | CloseTrigger::PressureLayout
@@ -7085,6 +7119,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn issue45_read_list_wait_project_native_wake_independently_of_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        state
+            .config
+            .lock()
+            .unwrap()
+            .agent_collaboration
+            .default_policy = CollabPolicy::Deny;
+        let caller = VerifiedCaller::Agent {
+            kind: AgentKind::Claude,
+            session_id: "lead".into(),
+            title: None,
+        };
+        let desktop = "desktop-wake-123";
+        let bridge = crate::codex_desktop::shared();
+        bridge.sessions.lock().unwrap().insert(
+            desktop.into(),
+            crate::codex_desktop::Session {
+                connected: true,
+                ..Default::default()
+            },
+        );
+        let cases = [
+            (AgentKind::Codex, desktop, true),
+            (AgentKind::Claude, "ended-claude-123", false),
+            (AgentKind::Codex, "unloaded-cli-123", false),
+        ];
+        for (kind, sid, _) in cases {
+            end_session(&state, kind, sid, None);
+        }
+        state.agents.set_terminal_for_test(desktop, "codex-app");
+        let snapshot = state.agents.snapshot();
+        let rows = snapshot.as_array().unwrap();
+        let all = list(&state, &caller, rows, true, false, None, 50);
+        let mut actual = Vec::new();
+        for (_, sid, _) in cases {
+            let row = resolve_target(rows, sid).unwrap();
+            assert_eq!(row["state"], "ended");
+            let read = read(&state, row, None, None, false).await.unwrap();
+            let wait = wait(&state, &caller, Some(sid.into()), false, 1)
+                .await
+                .unwrap();
+            let item = all["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["sessionId"] == sid)
+                .unwrap();
+            actual.push(json!([
+                read["status"]["canWake"],
+                item["canWake"],
+                wait["session"]["status"]["canWake"]
+            ]));
+        }
+        bridge.sessions.lock().unwrap().remove(desktop);
+        assert_eq!(
+            actual,
+            cases.map(|(_, _, wake)| json!([wake, wake, wake])),
+            "read, list --all, wait"
+        );
+    }
+
+    #[tokio::test]
     async fn ended_send_resolves_ended_records_and_wakes_native_channels() {
         let dir = tempfile::tempdir().unwrap();
         let state = super::super::test_state(dir.path());
@@ -7674,7 +7772,7 @@ mod supervision_tests {
             None,
             0,
         ));
-        session_ended(state, kind, id, abnormal);
+        session_ended(state, kind, id, EndReason::Exit { abnormal });
     }
 
     #[tokio::test]
@@ -10129,6 +10227,377 @@ mod supervision_tests {
             ipc::read_msg(&mut BufReader::new(client)).await.unwrap()
         }
 
+        const DESKTOP: &str = "10000000-0000-4000-8000-000000000045";
+
+        fn desktop_awaiting_ttl_cleanup(
+            dir: &std::path::Path,
+            source: SupervisionSource,
+        ) -> Arc<ServerState> {
+            let state = fixture(dir);
+            let kind = AgentKind::Codex;
+            state
+                .agents
+                .apply_event(kind, LifecycleEvent::TurnStart, DESKTOP, None, None, 100);
+            state.agents.set_terminal_for_test(DESKTOP, "codex-app");
+            crate::codex_desktop::shared()
+                .sessions
+                .lock()
+                .unwrap()
+                .insert(
+                    DESKTOP.into(),
+                    crate::codex_desktop::Session {
+                        connected: true,
+                        ..Default::default()
+                    },
+                );
+            match source {
+                SupervisionSource::Spawn => {
+                    let sup = caller().session().unwrap();
+                    assert!(state.agents.bind_collab_spawn(
+                        kind,
+                        DESKTOP,
+                        Some(0),
+                        Some(sup.clone()),
+                        None,
+                        1,
+                        Some(sup),
+                        None,
+                        Some("codex-app".into()),
+                        false,
+                        SpawnPermission::AgentDefault,
+                        None,
+                        None
+                    ));
+                }
+                SupervisionSource::Adopt => assert!(state
+                    .agents
+                    .set_supervisor(kind, DESKTOP, PARENT, SID)
+                    .unwrap()),
+            }
+            let mut observation = observed(TurnOutcome::Failed);
+            observation.result.as_mut().unwrap().reason = Some("usage limit reached".into());
+            assert!(
+                state
+                    .agents
+                    .apply_observed(
+                        kind,
+                        LifecycleEvent::TurnEnd,
+                        DESKTOP,
+                        None,
+                        None,
+                        101,
+                        Some(&observation)
+                    )
+                    .accepted
+            );
+            assert!(turn_ended(&state, kind, DESKTOP, true));
+            let notices = state.collab_supervision.drain_notices(PARENT, SID);
+            assert_eq!(notices[0].kind, NoticeKind::Failed);
+            let mut expired = Vec::new();
+            state.agents.ttl_sweep_at(3702, vec![], &mut expired);
+            assert_eq!(
+                expired,
+                [(kind, DESKTOP.to_owned(), EndReason::InactivityTtl)]
+            );
+            state
+        }
+
+        fn expired_desktop(dir: &std::path::Path, source: SupervisionSource) -> Arc<ServerState> {
+            let state = desktop_awaiting_ttl_cleanup(dir, source);
+            session_ended(&state, AgentKind::Codex, DESKTOP, EndReason::InactivityTtl);
+            state
+        }
+
+        #[tokio::test]
+        async fn issue45_review_ttl_does_not_keep_an_inactive_supervisor() {
+            isolated!(issue45_review_ttl_does_not_keep_an_inactive_supervisor);
+            let dir = tempfile::tempdir().unwrap();
+            let state = desktop_awaiting_ttl_cleanup(dir.path(), SupervisionSource::Adopt);
+            // The parent left the registry before its own cleanup could detach the child.
+            assert!(state.agents.apply_event(
+                PARENT,
+                LifecycleEvent::SessionEnd,
+                SID,
+                None,
+                None,
+                3703
+            ));
+            session_ended(&state, AgentKind::Codex, DESKTOP, EndReason::InactivityTtl);
+            assert_eq!(state.agents.supervisor_of(AgentKind::Codex, DESKTOP), None);
+        }
+
+        async fn wake_desktop(
+            dir: &std::path::Path,
+            source: SupervisionSource,
+        ) -> Arc<ServerState> {
+            let state = expired_desktop(dir, source);
+            let sup = caller().session().unwrap();
+            let kind = AgentKind::Codex;
+            let notices = state.collab_supervision.notices(&sup);
+            assert!(notices.is_empty(), "TTL emitted {:?}", notices[0].kind);
+            for i in 0..12 {
+                let id = format!("unrelated-{i}");
+                state.agents.apply_event(
+                    CHILD,
+                    LifecycleEvent::SessionStart,
+                    &id,
+                    None,
+                    None,
+                    3800 + i,
+                );
+                state.agents.apply_event(
+                    CHILD,
+                    LifecycleEvent::SessionEnd,
+                    &id,
+                    None,
+                    None,
+                    3900 + i,
+                );
+            }
+            state.agents.ttl_sweep_at(14501, vec![], &mut Vec::new());
+            let snapshot = state.agents.snapshot();
+            let row = resolve_target(snapshot.as_array().unwrap(), "codex:10000000").unwrap();
+            assert_eq!(row["state"], "ended");
+            assert_eq!(row["supervisorSessionId"], SID);
+            assert_eq!(row["spawnedByCollab"], source == SupervisionSource::Spawn);
+            assert_eq!(
+                row["parentSessionId"].as_str(),
+                (source == SupervisionSource::Spawn).then_some(SID)
+            );
+            let mut cfg = AppConfig::default();
+            cfg.agent_collaboration.default_policy = CollabPolicy::Allow;
+            let action = CollabAction::Send {
+                target: DESKTOP.into(),
+                message: "continue".into(),
+                attachments: vec![],
+                no_wake: false,
+                idle_only: true,
+                dry_run: false,
+            };
+            let caller = caller();
+            let sent = crate::codex_desktop::with_test_queue(
+                DESKTOP,
+                send_with(&state, &cfg, &caller, row, action, agent_control::LiveChats),
+            )
+            .await
+            .unwrap();
+            assert_eq!(sent["delivery"]["status"], "nativeQueued", "{sent}");
+            agent_control::apply(
+                &state,
+                kind,
+                DESKTOP,
+                LifecycleEvent::TurnStart,
+                Observation {
+                    turn_id: Some("resumed".into()),
+                    ..Default::default()
+                },
+                None,
+            );
+            assert_eq!(
+                state
+                    .agents
+                    .active_record(kind, DESKTOP)
+                    .unwrap()
+                    .supervision_source,
+                Some(source)
+            );
+            state
+        }
+
+        #[tokio::test]
+        async fn issue45_review_revived_child_crash_notifies_original_supervisor() {
+            isolated!(issue45_review_revived_child_crash_notifies_original_supervisor);
+            let dir = tempfile::tempdir().unwrap();
+            let state = wake_desktop(dir.path(), SupervisionSource::Adopt).await;
+            end_session(&state, AgentKind::Codex, DESKTOP, true);
+            let notices = state
+                .collab_supervision
+                .notices(&caller().session().unwrap());
+            assert_eq!(notices.len(), 1);
+            assert_eq!(notices[0].kind, NoticeKind::ChildExitedError);
+            assert_eq!(state.agents.supervisor_of(AgentKind::Codex, DESKTOP), None);
+        }
+
+        async fn resume_desktop(source: SupervisionSource) {
+            let dir = tempfile::tempdir().unwrap();
+            let state = wake_desktop(dir.path(), source).await;
+            let kind = AgentKind::Codex;
+            let sup = caller().session().unwrap();
+            for next in [false, true] {
+                let mut request = task(DESKTOP, next);
+                request.agent_kind = Some("codex".into());
+                let (entry, mut rx, supervised) = submit(&state, request);
+                assert!(supervised);
+                assert_eq!(
+                    state.registry.supervised_requests_for(PARENT, SID)[0].request_id,
+                    entry.request_id
+                );
+                assert_eq!(
+                    answer(&state, &entry.request_id, json!({"message":"continue"}))["ok"],
+                    true
+                );
+                let result = rx.recv().await.unwrap();
+                assert!(result
+                    .stdout
+                    .contains("answered_by: supervisor claude:supervis"));
+                finish_answer(&state, &entry, result);
+            }
+            let done = serde_json::from_value(
+                json!({"turnId":"resumed","result":{"turnId":"resumed","outcome":"completed"}}),
+            )
+            .unwrap();
+            agent_control::apply(&state, kind, DESKTOP, LifecycleEvent::TurnEnd, done, None);
+            let notices = state.collab_supervision.notices(&sup);
+            assert_eq!(notices.len(), 1);
+            assert_eq!(notices[0].kind, NoticeKind::TurnEnd);
+        }
+
+        #[tokio::test]
+        async fn issue45_spawned_desktop_keeps_supervision_on_four_hour_resume() {
+            isolated!(issue45_spawned_desktop_keeps_supervision_on_four_hour_resume);
+            resume_desktop(SupervisionSource::Spawn).await;
+        }
+
+        #[tokio::test]
+        async fn issue45_adopted_desktop_keeps_supervision_on_four_hour_resume() {
+            isolated!(issue45_adopted_desktop_keeps_supervision_on_four_hour_resume);
+            resume_desktop(SupervisionSource::Adopt).await;
+        }
+
+        #[tokio::test]
+        async fn issue45_unavailable_ttl_drops_supervision_without_inventing_a_crash() {
+            isolated!(issue45_unavailable_ttl_drops_supervision_without_inventing_a_crash);
+            let dir = tempfile::tempdir().unwrap();
+            let state = fixture(dir.path());
+            let kind = AgentKind::Codex;
+            let id = "unloaded";
+            state.agents.apply_observed(
+                kind,
+                LifecycleEvent::TurnEnd,
+                id,
+                None,
+                None,
+                100,
+                Some(&observed(TurnOutcome::Failed)),
+            );
+            state.agents.set_supervisor(kind, id, PARENT, SID).unwrap();
+            let mut expired = Vec::new();
+            state.agents.ttl_sweep_at(3701, vec![], &mut expired);
+            assert_eq!(expired, [(kind, id.to_owned(), EndReason::InactivityTtl)]);
+            for (kind, id, reason) in expired {
+                session_ended(&state, kind, &id, reason);
+            }
+            let snapshot = state.agents.snapshot();
+            let row = resolve_target(snapshot.as_array().unwrap(), id).unwrap();
+            assert_eq!(row["state"], "ended");
+            assert!(row["supervisorSessionId"].is_null());
+            assert!(state
+                .collab_supervision
+                .notices(&caller().session().unwrap())
+                .is_empty());
+        }
+
+        #[tokio::test]
+        async fn issue45_dormant_adoption_ends_on_detach_or_supervisor_exit() {
+            isolated!(issue45_dormant_adoption_ends_on_detach_or_supervisor_exit);
+            let dir = tempfile::tempdir().unwrap();
+            for detach_child in [true, false] {
+                let state = expired_desktop(dir.path(), SupervisionSource::Adopt);
+                if detach_child {
+                    assert_eq!(
+                        detach(&state, &caller(), (AgentKind::Codex, DESKTOP.into()))["ok"],
+                        true
+                    );
+                } else {
+                    end_session(&state, PARENT, SID, false);
+                }
+                state
+                    .agents
+                    .upsert_working(AgentKind::Codex, DESKTOP, None, None);
+                assert!(state
+                    .agents
+                    .supervisor_of(AgentKind::Codex, DESKTOP)
+                    .is_none());
+            }
+        }
+
+        #[tokio::test]
+        async fn issue45_confirmed_exit_and_approved_rex_close_clear_supervision() {
+            isolated!(issue45_confirmed_exit_and_approved_rex_close_clear_supervision);
+            let dir = tempfile::tempdir().unwrap();
+            for (id, working) in [("normal", false), ("crash", true)] {
+                let state = fixture(dir.path());
+                let dead = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+                let pid = dead.id();
+                dead.wait_with_output().unwrap();
+                state.agents.apply_event(
+                    AgentKind::Codex,
+                    if working {
+                        LifecycleEvent::TurnStart
+                    } else {
+                        LifecycleEvent::SessionStart
+                    },
+                    id,
+                    Some(pid),
+                    None,
+                    100,
+                );
+                state
+                    .agents
+                    .set_supervisor(AgentKind::Codex, id, PARENT, SID)
+                    .unwrap();
+                let mut ended = Vec::new();
+                state.agents.poll_liveness(&mut ended);
+                assert_eq!(
+                    ended,
+                    [(
+                        AgentKind::Codex,
+                        id.into(),
+                        EndReason::Exit { abnormal: working }
+                    )]
+                );
+                for (kind, id, reason) in ended {
+                    session_ended(&state, kind, &id, reason);
+                }
+                let notices = state
+                    .collab_supervision
+                    .notices(&caller().session().unwrap());
+                assert_eq!(
+                    notices.iter().map(|n| n.kind).collect::<Vec<_>>(),
+                    if working {
+                        vec![NoticeKind::ChildExitedError]
+                    } else {
+                        vec![]
+                    }
+                );
+                state
+                    .agents
+                    .upsert_working(AgentKind::Codex, id, None, None);
+                assert!(state.agents.supervisor_of(AgentKind::Codex, id).is_none());
+            }
+            let state = fixture(dir.path());
+            let child = completed(&state, "approved", SID);
+            turn_ended(&state, CHILD, "approved", false);
+            assert!(converge_ended_session(
+                &state,
+                CHILD,
+                "approved",
+                child.process_gen,
+                CloseTrigger::AutoGrace,
+                false,
+                &success()
+            ));
+            assert_eq!(
+                state
+                    .collab_supervision
+                    .notices(&caller().session().unwrap())[0]
+                    .kind,
+                NoticeKind::TurnEnd
+            );
+            state.agents.upsert_working(CHILD, "approved", None, None);
+            assert!(state.agents.supervisor_of(CHILD, "approved").is_none());
+        }
+
         #[tokio::test]
         async fn unauthenticated_ipc_cannot_adopt_a_session() {
             isolated!(unauthenticated_ipc_cannot_adopt_a_session);
@@ -10210,7 +10679,7 @@ mod supervision_tests {
             let (entry, _rx, supervised) = submit(&state, task(id, true));
             assert!(supervised);
 
-            session_ended(&state, CHILD, id, true);
+            session_ended(&state, CHILD, id, EndReason::Exit { abnormal: true });
 
             assert_eq!(
                 state.agents.supervisor_of(CHILD, id),

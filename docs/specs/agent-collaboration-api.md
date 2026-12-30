@@ -134,6 +134,7 @@ AskHuman agents dock [--json]
    - **即使宿主尚未 flush JSONL 到磁盘，也能零延迟看到本回合实时进展**。
 2. **真实静默态（Quiescence，对齐 T3 Code）**：
    - `agents list` 与 `agents read` 输出精确的 `quiescence` 字段：`working` | `parkedOnBackground` | `waitingChildren` | `waitingSupervisor` | `waitingHuman` | `idle` | `failed` | `ended`；绝不把仍有后台任务或活跃子会话的会话误报成 `idle`。
+   - `list`、`read` 和 `wait` 的只读字段 `canWake` 表示当前投递计划能否唤醒目标。`ended` 会话仍可能通过原生通道续跑。用 `send --dry-run` 检查实时通道和授权策略。
 3. **`agents read <target>` 三段式有界响应（对齐 Orca `worker-show/read` + T3 `t3_thread_read`）**：
    - `status`：真实静默态、已运行耗时、当前工具、后台任务数、活跃子会话数、挂起中的待答请求（`pendingRequest`）、`lastTurnResult`；
    - `activity`：来自 `ActivityTimeline` 的最近动作轨（默认最近 10 条，实时可见）；

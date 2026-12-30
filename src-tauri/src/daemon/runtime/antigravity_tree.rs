@@ -156,9 +156,8 @@ struct Inner {
     sent: HashMap<(String, String), Sent>,
     /// (reader, sender) → messages read.
     read: HashMap<(String, String), u32>,
-    /// conversation → (background task id → last seen time). Tracks non-subagent background work
-    /// (`run_command`, `schedule`, etc.) so `Stop(fullyIdle == false)` never settles while a
-    /// background task is still running.
+    /// The orphan grace starts at the last heartbeat or a known timer deadline, whichever
+    /// is later. A completion message or final Stop removes the task immediately.
     tasks: HashMap<String, HashMap<String, Instant>>,
     /// Conversations whose last report was a `Stop` that left work running, and when. Any
     /// conversation, in a tree or not: it is what the conversation did last that matters, and the
@@ -236,8 +235,9 @@ impl Inner {
             tasks.retain(|_, seen| now.duration_since(*seen) < TASK_STALE);
             keep(id) && !tasks.is_empty()
         });
-        self.paused
-            .retain(|id, at| keep(id) && now.duration_since(*at) < TASK_STALE);
+        self.paused.retain(|id, at| {
+            keep(id) && (now.duration_since(*at) < TASK_STALE || self.tasks.contains_key(id))
+        });
         self.tails.retain(|id, _| {
             keep(id) && (self.nodes.contains_key(id) || self.early_finals.contains_key(id))
         });
@@ -349,13 +349,14 @@ impl Inner {
         })
     }
 
+    fn is_paused(&self, id: &str) -> bool {
+        self.paused.get(id).is_some_and(|at| {
+            self.now().saturating_duration_since(*at) < TASK_STALE || self.running_tasks(id)
+        })
+    }
+
     fn parking_blocker(&self, root: &str) -> Option<&'static str> {
-        let now = self.now();
-        if self
-            .paused
-            .get(root)
-            .is_none_or(|at| now.saturating_duration_since(*at) >= TASK_STALE)
-        {
+        if !self.is_paused(root) {
             Some("working")
         } else if !self.running_tasks(root) {
             Some("pausedNoTrackedTasks")
@@ -372,12 +373,7 @@ impl Inner {
     /// [`Self::parking_blocker`], running built-in sub-agents keep the root wakeable as
     /// `EffectiveState::Parked` because `Stop(fullyIdle == false)` no longer holds the hook.
     fn wake_parking_blocker(&self, root: &str) -> Option<&'static str> {
-        let now = self.now();
-        if self
-            .paused
-            .get(root)
-            .is_none_or(|at| now.saturating_duration_since(*at) >= TASK_STALE)
-        {
+        if !self.is_paused(root) {
             Some("working")
         } else if self.unread(root) {
             Some("pausedUnreadTreeMessage")
@@ -586,7 +582,14 @@ impl Trees {
         let now = inner.now();
         let wall = now_ms();
         inner.prune(now);
-        let timestamp = |seen| wall.saturating_sub(now.duration_since(seen).as_millis() as u64);
+        let millis = |duration: Duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+        let timestamp = |seen: Instant| {
+            if seen > now {
+                wall.saturating_add(millis(seen.duration_since(now)))
+            } else {
+                wall.saturating_sub(millis(now.duration_since(seen)))
+            }
+        };
         let timestamps = |entries: &HashMap<String, Instant>| {
             entries
                 .iter()
@@ -714,7 +717,20 @@ impl Trees {
             tasks: checkpoint
                 .tasks
                 .into_iter()
-                .map(|(id, tasks)| (id, instants(tasks)))
+                .map(|(id, tasks)| {
+                    let tasks = tasks
+                        .into_iter()
+                        .map(|(task, ms)| {
+                            let at = if ms > wall {
+                                future_task_time(now, Duration::from_millis(ms - wall))
+                            } else {
+                                instant(ms)
+                            };
+                            (task, at)
+                        })
+                        .collect();
+                    (id, tasks)
+                })
                 .collect(),
             tails: checkpoint.tails,
             seq: 0,
@@ -934,7 +950,10 @@ impl Trees {
             if age.is_some_and(|age| age >= TASK_STALE) {
                 continue;
             }
-            let seen = age.and_then(|age| now.checked_sub(age)).unwrap_or(now);
+            let seen = match at.and_then(|at| at.duration_since(now_sys).ok()) {
+                Some(remaining) => future_task_time(now, remaining),
+                None => age.and_then(|age| now.checked_sub(age)).unwrap_or(now),
+            };
             inner
                 .tasks
                 .entry(id.to_string())
@@ -944,7 +963,7 @@ impl Trees {
         for task_id in found.tasks_active {
             if let Some(tasks) = inner.tasks.get_mut(id) {
                 if let Some(seen) = tasks.get_mut(&task_id) {
-                    *seen = now;
+                    *seen = (*seen).max(now);
                 }
             }
         }
@@ -1137,12 +1156,7 @@ impl Trees {
     /// Whether `id`'s last report was a non-final `Stop(fullyIdle == false)` that left background
     /// work or sub-agents running within the same logical turn.
     pub fn is_paused(&self, id: &str) -> bool {
-        let inner = self.lock();
-        let now = inner.now();
-        inner
-            .paused
-            .get(id)
-            .is_some_and(|at| now.saturating_duration_since(*at) < TASK_STALE)
+        self.lock().is_paused(id)
     }
 
     /// Keeps existing paused state, tracked background tasks, and tree liveness fresh for sessions
@@ -1162,7 +1176,7 @@ impl Trees {
             }
             if let Some(tasks) = inner.tasks.get_mut(id) {
                 for seen in tasks.values_mut() {
-                    *seen = now;
+                    *seen = (*seen).max(now);
                     hit = true;
                 }
             }
@@ -1211,7 +1225,7 @@ pub(super) struct Found {
     pub sent: Vec<(String, Option<SystemTime>)>,
     /// Senders of the messages it read.
     pub read: Vec<String>,
-    /// Background tasks this conversation started, with each step's `created_at` timestamp.
+    /// The task deadline for one-shot timers, otherwise the creation time.
     pub tasks_started: Vec<(String, Option<SystemTime>)>,
     /// Background tasks that emitted a progress heartbeat (still running).
     pub tasks_active: Vec<String>,
@@ -1235,8 +1249,8 @@ use crate::agents::activity::ANTIGRAVITY_BG_TASK_STILL_RUNNING as BG_TASK_STILL_
 use crate::agents::activity::{
     antigravity_normalized_uuid as normalized, antigravity_parse_system_messages,
     antigravity_started_task as started_task, antigravity_strip_step_timestamps,
-    AntigravitySystemMessage, ANTIGRAVITY_BG_TASK_STARTED as BG_TASK_STARTED,
-    ANTIGRAVITY_SYSTEM_MESSAGE_PREFIX as MESSAGE,
+    antigravity_task_description, AntigravitySystemMessage,
+    ANTIGRAVITY_BG_TASK_STARTED as BG_TASK_STARTED, ANTIGRAVITY_SYSTEM_MESSAGE_PREFIX as MESSAGE,
 };
 
 /// The result of an `invoke_subagent` call begins with this line (after the step's timestamps).
@@ -1246,6 +1260,39 @@ fn step_time(step: &Value) -> Option<SystemTime> {
     let raw = step.get("created_at")?.as_str()?.trim();
     let parsed = chrono::DateTime::parse_from_rfc3339(raw).ok()?;
     Some(SystemTime::from(parsed))
+}
+
+fn timer_deadline(step: &Value, created: Option<SystemTime>) -> Option<SystemTime> {
+    let description = antigravity_task_description(step)?.strip_prefix("Timer: ")?;
+    let mut duration = description.split(", Prompt: ").next()?.trim();
+    let mut seconds = 0u64;
+    for (unit, scale) in [('d', 86_400), ('h', 3600), ('m', 60), ('s', 1)] {
+        if let Some((n, rest)) = duration.split_once(unit) {
+            seconds = seconds.checked_add(n.parse::<u64>().ok()?.checked_mul(scale)?)?;
+            duration = rest.trim_start();
+        }
+    }
+    // Timers longer than the tree retention window get only the ordinary orphan grace.
+    if !duration.is_empty() || seconds == 0 || seconds > FORGET_AFTER.as_secs() {
+        return None;
+    }
+    // Some step logs only include the creation timestamp in the tool result header.
+    let created = created.or_else(|| {
+        let header = step["content"]
+            .as_str()?
+            .lines()
+            .next()?
+            .strip_prefix("Created At: ")?;
+        chrono::DateTime::parse_from_rfc3339(header.trim())
+            .ok()
+            .map(SystemTime::from)
+    })?;
+    created.checked_add(Duration::from_secs(seconds))
+}
+
+// Bound the grace period's starting point even with clock skew or a damaged checkpoint.
+fn future_task_time(now: Instant, remaining: Duration) -> Instant {
+    now.checked_add(remaining.min(FORGET_AFTER)).unwrap_or(now)
 }
 
 fn step_age(at: Option<SystemTime>, now_sys: SystemTime) -> Option<Duration> {
@@ -1321,7 +1368,10 @@ fn scan_line(line: &str, found: &mut Found) {
         && matches!(status, Some("RUNNING" | "DONE"))
     {
         if let Some(task_id) = started_task(&step) {
-            found.tasks_started.push((task_id, step_at));
+            // Only a known deadline can move the start of the orphan grace into the future.
+            let at = timer_deadline(&step, step_at)
+                .or_else(|| step_at.filter(|at| *at <= SystemTime::now()));
+            found.tasks_started.push((task_id, at));
         }
     }
     // Other step types are counted once they are done.
@@ -2095,6 +2145,238 @@ mod tests {
         trees.record(CHILD, Seen::Final);
         assert!(is_skip(&trees.gate(ROOT, false)));
         assert!(is_card(&trees.gate(ROOT, true)));
+    }
+
+    fn task_step(description: &str, age_minutes: i64, header_only: bool) -> Value {
+        let at = (chrono::Utc::now() - chrono::Duration::minutes(age_minutes)).to_rfc3339();
+        let mut step = serde_json::json!({
+            "type":"GENERIC","status":"RUNNING",
+            "content":format!("Created At: {at}\n{BG_TASK_STARTED}{ROOT}/task-1\nTask Description: {description}")
+        });
+        if !header_only {
+            step["created_at"] = Value::String(at);
+        }
+        step
+    }
+
+    #[test]
+    fn issue45_review_timer_parses_spaced_units_but_not_spaces_inside_units() {
+        let created = SystemTime::UNIX_EPOCH;
+        for (duration, seconds) in [
+            ("3h 45m", 13_500),
+            ("9h 57m 45s", 35_865),
+            ("56m 15s", 3_375),
+            ("3h45m", 13_500),
+            ("1d", 86_400),
+        ] {
+            let step = task_step(&format!("Timer: {duration}, Prompt: Check CI"), 0, false);
+            assert_eq!(
+                timer_deadline(&step, Some(created)),
+                Some(created + Duration::from_secs(seconds)),
+                "{duration}"
+            );
+        }
+        for duration in ["4 h", "4h bogus", "4h 5 m", "0s", "45m 3h"] {
+            let step = task_step(&format!("Timer: {duration}"), 0, false);
+            assert_eq!(timer_deadline(&step, Some(created)), None, "{duration}");
+        }
+        let step = serde_json::json!({"content":format!(
+            "Created At:   1970-01-01T00:00:00Z  \n{BG_TASK_STARTED}{ROOT}/task-1\nTask Description: Timer: 3h 45m"
+        )});
+        assert_eq!(
+            timer_deadline(&step, None),
+            Some(created + Duration::from_secs(13_500))
+        );
+    }
+
+    #[test]
+    fn issue45_review_oversized_timers_use_the_ordinary_orphan_grace() {
+        for duration in ["999999999h", "87600h", "1d 1s"] {
+            let step = task_step(&format!("Timer: {duration}"), 0, false);
+            let trees = Trees::default();
+            let mut found = Found::default();
+            scan_line(&step.to_string(), &mut found);
+            trees.apply(ROOT, found, 1, false);
+            trees.record(ROOT, Seen::Waiting(end(TurnOutcome::Completed)));
+            assert!(trees.parked_on_tasks(ROOT));
+            trees.age_for_test(TASK_STALE);
+            trees.sweep();
+            assert!(!trees.parked_on_tasks(ROOT), "{duration}");
+        }
+    }
+
+    #[test]
+    fn issue45_review_future_task_times_are_bounded_on_scan_and_restore() {
+        for restore in [true, false] {
+            let trees = Trees::default();
+            trees.park_for_test(ROOT);
+            let task = format!("{ROOT}/task-1");
+            if restore {
+                let mut checkpoint = trees.checkpoint();
+                checkpoint
+                    .tasks
+                    .get_mut(ROOT)
+                    .unwrap()
+                    .insert(task.clone(), u64::MAX);
+                trees.restore(checkpoint);
+            } else {
+                let mut found = Found::default();
+                found
+                    .tasks_started
+                    .push((task.clone(), Some(SystemTime::now() + 2 * FORGET_AFTER)));
+                trees.apply(ROOT, found, 1, false);
+            }
+            let saved = trees.checkpoint().tasks[ROOT][&task];
+            assert!(
+                saved.saturating_sub(now_ms()) <= 86_400_000,
+                "restore={restore}, saved={saved}"
+            );
+            trees.age_for_test(FORGET_AFTER + TASK_STALE + Duration::from_secs(1));
+            trees.sweep();
+            assert!(!trees.parked_on_tasks(ROOT));
+            assert!(trees.checkpoint().tasks.is_empty());
+        }
+    }
+
+    #[test]
+    fn issue45_timer_uses_creation_time_across_late_scan_and_handoff() {
+        for (description, header_only) in [
+            ("Timer: 4h", false),
+            ("Timer: 240m, Prompt: Check CI", true),
+            ("Timer: 3h 45m, Prompt: Check CI", false),
+        ] {
+            let trees = Trees::default();
+            let mut found = Found::default();
+            scan_line(
+                &task_step(description, 150, header_only).to_string(),
+                &mut found,
+            );
+            trees.apply(ROOT, found, 1, false);
+            trees.record(ROOT, Seen::Waiting(end(TurnOutcome::Completed)));
+            assert!(trees.parked_on_tasks(ROOT), "late scan: {description}");
+            let restored = Trees::default();
+            restored.restore(trees.checkpoint());
+            restored.age_for_test(Duration::from_secs(85 * 60));
+            restored.sweep();
+            assert!(restored.parked_for_wakeup(ROOT), "3h55m: {description}");
+            restored.age_for_test(TASK_STALE + Duration::from_secs(6 * 60));
+            restored.sweep();
+            assert!(
+                !restored.parked_on_tasks(ROOT),
+                "deadline plus grace: {description}"
+            );
+        }
+    }
+
+    #[test]
+    fn issue45_ordinary_tasks_and_unknown_timers_still_expire_in_two_hours() {
+        for description in [
+            "build",
+            "Timer: later",
+            "build Timer: 4h",
+            "Timer: 4h bogus",
+        ] {
+            let trees = Trees::default();
+            let mut found = Found::default();
+            scan_line(&task_step(description, 0, false).to_string(), &mut found);
+            trees.apply(ROOT, found, 1, false);
+            trees.record(ROOT, Seen::Waiting(end(TurnOutcome::Completed)));
+            assert!(trees.parked_on_tasks(ROOT));
+            trees.age_for_test(TASK_STALE);
+            trees.sweep();
+            assert!(!trees.parked_for_wakeup(ROOT), "{description}");
+            assert!(trees.parked_session_ids().is_empty());
+        }
+    }
+
+    #[test]
+    fn issue45_timer_fire_or_final_stop_cancels_the_extended_wait() {
+        for final_stop in [false, true] {
+            let trees = Trees::default();
+            let mut found = Found::default();
+            scan_line(&task_step("Timer: 4h", 0, true).to_string(), &mut found);
+            trees.apply(ROOT, found, 1, false);
+            trees.record(ROOT, Seen::Waiting(end(TurnOutcome::Completed)));
+            trees.age_for_test(Duration::from_secs(3 * 3600));
+            trees.sweep();
+            assert!(trees.parked_on_tasks(ROOT));
+            if final_stop {
+                trees.record(ROOT, Seen::Final);
+            } else {
+                let mut fired = Found::default();
+                parse_system_messages(
+                    &format!(
+                        "[Message] timestamp=t sender={ROOT}/task-1 priority=P content=Check CI"
+                    ),
+                    &mut fired,
+                );
+                trees.apply(ROOT, fired, 2, false);
+            }
+            assert!(!trees.parked_on_tasks(ROOT));
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn issue45_pidless_timer_keeps_supervision_until_the_orphan_deadline() {
+        use crate::agents::registry::WORKING_BACKSTOP_SECS;
+        use crate::onboarding::testutil;
+        use AgentKind::{Antigravity, Codex};
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "issue45_pidless_timer_keeps_supervision_until_the_orphan_deadline",
+            );
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        state.config.lock().unwrap().agent_collaboration.enabled = true;
+        let trees = &state.antigravity_trees;
+        trees.look_in(dir.path());
+        let step = task_step("Timer: 4h, Prompt: Check CI", 0, true);
+        write(&task_transcript(dir.path()), &format!("{step}\n"));
+        state.agents.upsert_working(Antigravity, ROOT, None, None);
+        state
+            .agents
+            .upsert_working(Codex, CHILD, Some(std::process::id()), None);
+        state
+            .agents
+            .set_supervisor(Codex, CHILD, Antigravity, ROOT)
+            .unwrap();
+        trees.record(ROOT, Seen::Waiting(end(TurnOutcome::Completed)));
+        refresh(&state, vec![ROOT.into()]).await;
+        assert!(trees.parked_on_tasks(ROOT));
+        let mut elapsed = 0;
+        for minute in [60, 121, 151, 181, 235, 240, 359, 361, 422] {
+            let delta = (minute - elapsed) * 60;
+            elapsed = minute;
+            trees.age_for_test(Duration::from_secs(delta));
+            state.agents.age_for_test(delta);
+            trees.sweep();
+            assert!(super::super::refresh_in_flight_keepalive(&state).is_empty());
+            let mut ended = Vec::new();
+            state.agents.ttl_sweep(&mut ended);
+            state.agents.working_backstop_sweep(WORKING_BACKSTOP_SECS);
+            for (kind, id, reason) in ended {
+                super::super::collab::session_ended(&state, kind, &id, reason);
+            }
+            if minute <= 359 {
+                assert!(
+                    state.agents.session_working(Antigravity, ROOT),
+                    "demoted or expired at {minute}m"
+                );
+                assert!(trees.is_paused(ROOT) && trees.parked_for_wakeup(ROOT));
+                assert_eq!(
+                    state.agents.supervisor_of(Codex, CHILD),
+                    Some((Antigravity, ROOT.into()))
+                );
+            } else {
+                assert!(!trees.parked_on_tasks(ROOT));
+            }
+        }
+        assert!(!state.agents.has_active_session(Antigravity, ROOT));
+        assert!(state.agents.has_active_session(Codex, CHILD));
+        assert_eq!(state.agents.supervisor_of(Codex, CHILD), None);
     }
 
     #[test]
