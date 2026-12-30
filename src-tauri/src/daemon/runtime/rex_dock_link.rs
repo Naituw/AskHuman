@@ -26,22 +26,59 @@ pub(in crate::daemon) struct RexDockManager {
     connected: AtomicUsize,
 }
 
-#[derive(Default)]
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+struct HandoffPeer {
+    pid: u32,
+    birth: String,
+    instance_id: String,
+    dock_block_id: String,
+}
+
+impl HandoffPeer {
+    fn capture(info: &DockCheckIn) -> Option<Self> {
+        Some(Self {
+            pid: info.pid,
+            birth: crate::daemon::recovery::process_birth(info.pid)?,
+            instance_id: info.instance_id.clone(),
+            dock_block_id: info.dock_block_id.clone(),
+        })
+    }
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 struct Window {
     master_block_id: String,
     dock_block_id: Option<String>,
+    // The live connection supplies the next checkpoint. Only a restored slot can be claimed.
+    handoff_peer: Option<HandoffPeer>,
+    #[serde(skip)]
     disconnected_dock_id: Option<String>,
+    #[serde(skip)]
     dock_instance_id: Option<String>,
+    #[serde(skip)]
     dock_tx: Option<mpsc::UnboundedSender<Down>>,
     active_block_id: Option<String>,
     detail_open: bool,
+    #[serde(skip)]
     closing_intentionally: bool,
     child_blocks: Vec<TrackedWindowChild>,
+    #[serde(skip)]
     events_abort: Option<tokio::task::AbortHandle>,
+    #[serde(skip)]
     changed: Arc<Notify>,
+    #[serde(skip)]
     toast: Option<String>,
     // A pending launch or a late hook must not resurrect a block Rex already removed.
     live_blocks: Option<Vec<String>>,
+}
+
+fn check_in_key(info: &DockCheckIn) -> RexWindowKey {
+    (
+        info.server.clone(),
+        info.session_id.clone(),
+        info.window_id.clone(),
+    )
 }
 
 fn block_key(block: &OwnedRexBlock) -> RexWindowKey {
@@ -62,6 +99,16 @@ fn parent_window(key: &RexWindowKey, master: &str) -> ParentRexWindow {
 }
 
 impl Window {
+    fn snapshot(&mut self, handoff: bool) -> DockSnapshot {
+        DockSnapshot {
+            items: self.child_blocks.clone(),
+            active_block_id: self.active_block_id.clone(),
+            detail_open: self.detail_open,
+            toast: self.toast.take(),
+            handoff,
+        }
+    }
+
     // Check-in and EOF can both arrive while a Rex command is in flight.
     #[cfg(any(target_os = "macos", test))]
     fn record_dock(&mut self, id: Option<&str>) {
@@ -112,12 +159,51 @@ impl Window {
 }
 
 impl RexDockManager {
+    // The caller has checked the kernel socket PID. An atomic install can remove the
+    // executable path of the still-running pane, but cannot change its process birth.
+    pub(super) fn claim_handoff(&self, info: &DockCheckIn) -> bool {
+        let Some(peer) = HandoffPeer::capture(info) else {
+            return false;
+        };
+        let mut windows = self.windows.lock().unwrap();
+        let Some(w) = windows.get_mut(&check_in_key(info)) else {
+            return false;
+        };
+        if w.dock_tx.is_some()
+            || w.master_block_id != info.master_block_id
+            || w.dock_block_id.as_ref() != Some(&info.dock_block_id)
+            || w.handoff_peer.as_ref() != Some(&peer)
+        {
+            return false;
+        }
+        w.handoff_peer = None;
+        true
+    }
+
+    pub(super) fn checkpoint(&self, store: &crate::daemon::recovery::Store) -> anyhow::Result<()> {
+        // JSON object keys cannot represent the (server, session, window) tuple.
+        let windows = self.windows.lock().unwrap();
+        store.set_metadata("rex_docks_checkpoint", &windows.iter().collect::<Vec<_>>())
+    }
+
+    pub(super) fn restore(&self, store: &crate::daemon::recovery::Store) -> anyhow::Result<()> {
+        if let Some(saved) = store
+            .metadata::<Option<Vec<(RexWindowKey, Window)>>>("rex_docks_checkpoint")?
+            .flatten()
+        {
+            *self.windows.lock().unwrap() = saved.into_iter().collect();
+            store.set_metadata("rex_docks_checkpoint", &Option::<()>::None)?;
+        }
+        Ok(())
+    }
+
     fn register(
         &self,
         key: &RexWindowKey,
         info: &DockCheckIn,
         tx: mpsc::UnboundedSender<Down>,
     ) -> Option<Arc<Notify>> {
+        let peer = HandoffPeer::capture(info);
         let mut windows = self.windows.lock().unwrap();
         let w = windows.entry(key.clone()).or_default();
         if w.closing_intentionally && w.disconnected_dock_id.as_ref() == Some(&info.dock_block_id) {
@@ -135,6 +221,7 @@ impl RexDockManager {
             self.connected.fetch_add(1, Ordering::Relaxed);
         }
         w.dock_instance_id = Some(info.instance_id.clone());
+        w.handoff_peer = peer;
         w.master_block_id.clone_from(&info.master_block_id);
         w.dock_block_id = Some(info.dock_block_id.clone());
         w.closing_intentionally = false;
@@ -152,10 +239,24 @@ impl RexDockManager {
         };
         w.stop_events();
         w.dock_instance_id = None;
+        w.handoff_peer = None;
         w.dock_tx = None;
         w.disconnected_dock_id = w.dock_block_id.take();
         self.connected.fetch_sub(1, Ordering::Relaxed);
         !w.closing_intentionally
+    }
+
+    #[cfg(target_os = "macos")]
+    fn expire_unclaimed(&self, key: &RexWindowKey, dock: &str) -> bool {
+        let mut windows = self.windows.lock().unwrap();
+        let w = windows.get_mut(key).unwrap();
+        if w.dock_tx.is_some() || w.dock_block_id.as_deref() != Some(dock) {
+            return false;
+        }
+        w.closing_intentionally = true;
+        w.handoff_peer = None;
+        w.disconnected_dock_id = w.dock_block_id.take();
+        true
     }
 
     // Retire the slot before releasing the window permit. The next spawn can
@@ -171,6 +272,7 @@ impl RexDockManager {
         w.stop_events();
         w.disconnected_dock_id = w.dock_block_id.take();
         w.dock_instance_id = None;
+        w.handoff_peer = None;
         let Some(tx) = w.dock_tx.take() else {
             return false;
         };
@@ -324,12 +426,7 @@ fn build_snapshot(state: &ServerState, key: &RexWindowKey) -> DockSnapshot {
         let Some(w) = windows.get_mut(key) else {
             return DockSnapshot::default();
         };
-        DockSnapshot {
-            items: w.child_blocks.clone(),
-            active_block_id: w.active_block_id.clone(),
-            detail_open: w.detail_open,
-            toast: w.toast.take(),
-        }
+        w.snapshot(false)
     };
     let parents: HashMap<_, _> = snapshot
         .items
@@ -365,11 +462,7 @@ pub(super) async fn handle_dock(
     state: &Arc<ServerState>,
     info: DockCheckIn,
 ) {
-    let key = (
-        info.server.clone(),
-        info.session_id.clone(),
-        info.window_id.clone(),
-    );
+    let key = check_in_key(&info);
     let (tx, mut rx) = mpsc::unbounded_channel();
     let Some(changed) = state.rex_docks.register(&key, &info, tx) else {
         let _ = ipc::write_msg(&mut writer, &ServerMsg::RexDock { frame: Down::Close }).await;
@@ -419,23 +512,36 @@ pub(super) async fn handle_dock(
                     continue;
                 }
             };
-            let close = matches!(frame, Down::Close);
+            let last = matches!(
+                frame,
+                Down::Close | Down::State(DockSnapshot { handoff: true, .. })
+            );
             if ipc::write_msg(&mut writer, &ServerMsg::RexDock { frame })
                 .await
                 .is_err()
-                || close
+                || last
             {
                 break;
             }
         }
     }
-    if state.rex_docks.unregister(&key, &info.instance_id) {
-        #[cfg(target_os = "macos")]
-        if let Some(window) = state.rex_docks.window(&key) {
-            tokio::spawn(recover(state.clone(), window, false));
-        }
-    }
     state.active.fetch_add(1, Ordering::SeqCst);
+    #[cfg(target_os = "macos")]
+    if !state.closing.load(Ordering::SeqCst) {
+        let windows = state.rex_docks.windows.lock().unwrap();
+        if let Some(w) = windows
+            .get(&key)
+            .filter(|w| w.dock_instance_id.as_ref() == Some(&info.instance_id))
+        {
+            tokio::spawn(recover(
+                state.clone(),
+                parent_window(&key, &w.master_block_id),
+                Recovery::Disconnected(info.instance_id),
+            ));
+        }
+        return;
+    }
+    state.rex_docks.unregister(&key, &info.instance_id);
 }
 
 #[cfg(target_os = "macos")]
@@ -524,8 +630,19 @@ pub(super) fn owned_window(state: &ServerState, record: &AgentRecord) -> Option<
 /// Share the fallback launcher's window lock through placement and commit.
 #[cfg(target_os = "macos")]
 pub(super) async fn begin_window(state: &ServerState, window: ParentRexWindow) -> WindowPlacement {
+    let guard = terminal_placement::rex_window_lock(&window.key())
+        .lock_owned()
+        .await;
+    window_placement(state, window, guard)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn window_placement(
+    state: &ServerState,
+    window: ParentRexWindow,
+    guard: tokio::sync::OwnedMutexGuard<()>,
+) -> WindowPlacement {
     let key = window.key();
-    let guard = terminal_placement::rex_window_lock(&key).lock_owned().await;
     {
         let mut windows = state.rex_docks.windows.lock().unwrap();
         windows.entry(key.clone()).or_insert_with(|| Window {
@@ -571,18 +688,41 @@ pub(super) fn record_spawn_outcome(
 }
 
 #[cfg(target_os = "macos")]
+pub(super) async fn admit_layout(
+    state: &ServerState,
+) -> Result<Option<tokio::sync::OwnedRwLockReadGuard<()>>, String> {
+    let Some(runtime) = &state.recovery else {
+        return Ok(None);
+    };
+    let permit = runtime.admit().await;
+    if runtime.committed.load(Ordering::SeqCst) {
+        return Err("daemonDraining".into());
+    }
+    Ok(Some(permit))
+}
+
+#[cfg(target_os = "macos")]
 async fn run_layout<T: Send + 'static>(
     state: &Arc<ServerState>,
     window: ParentRexWindow,
     work: impl FnOnce(&ServerState, &WindowPlacement) -> anyhow::Result<T> + Send + 'static,
 ) -> Result<T, String> {
-    let context = begin_window(state, window).await;
+    // Queue behind the window owner before taking admission. A rollback can change
+    // the dock and detail while we wait, so read the placement only after admission.
+    let guard = terminal_placement::rex_window_lock(&window.key())
+        .lock_owned()
+        .await;
+    let admission = admit_layout(state).await?;
+    let context = window_placement(state, window, guard);
     let state = state.clone();
-    // Keep the window guard in the worker even if the IPC reader disconnects.
-    tokio::task::spawn_blocking(move || work(&state, &context))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())
+    // Hold both guards through the Rex mutation and its in-memory commit, even on IPC EOF.
+    tokio::task::spawn_blocking(move || {
+        let _admission = admission;
+        work(&state, &context)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(target_os = "macos")]
@@ -680,15 +820,24 @@ fn dispatch(state: &Arc<ServerState>, key: &RexWindowKey, instance: &str, frame:
 }
 
 #[cfg(target_os = "macos")]
-async fn recover(state: Arc<ServerState>, window: ParentRexWindow, shutdown: bool) {
+enum Recovery {
+    Shutdown,
+    Disconnected(String),
+    Unclaimed(String),
+}
+
+#[cfg(target_os = "macos")]
+async fn recover(state: Arc<ServerState>, window: ParentRexWindow, reason: Recovery) {
     let result = run_layout(&state, window, move |state, c| {
         let w = &c.window;
-        if !shutdown
-            && state.rex_docks.windows.lock().unwrap()[&w.key()]
-                .dock_tx
-                .as_ref()
-                .is_some_and(|tx| !tx.is_closed())
-        {
+        // Retire the exact slot under the same admission permit as recovery. A checkpoint
+        // taken while waiting for the window must still name the dock awaiting recovery.
+        let needed = match reason {
+            Recovery::Shutdown => true,
+            Recovery::Disconnected(instance) => state.rex_docks.unregister(&w.key(), &instance),
+            Recovery::Unclaimed(dock) => state.rex_docks.expire_unclaimed(&w.key(), &dock),
+        };
+        if !needed {
             return Ok(());
         }
         layout::recover_on_dock_disconnect(
@@ -706,6 +855,48 @@ async fn recover(state: Arc<ServerState>, window: ParentRexWindow, shutdown: boo
     }
 }
 
+/// Called only after commit, with the old listener closed. Leave every Rex block in place.
+pub(super) async fn handoff(state: &ServerState) {
+    let mut senders = Vec::new();
+    for w in state.rex_docks.windows.lock().unwrap().values_mut() {
+        w.stop_events();
+        w.closing_intentionally = true;
+        if let Some(tx) = w.dock_tx.clone() {
+            let _ = tx.send(Down::State(w.snapshot(true)));
+            senders.push(tx);
+        }
+    }
+    // Each handler drops its receiver after flushing the final frame. A stuck pane must
+    // not hold up exec. Its unclaimed checkpoint gets the same protection as an old TUI.
+    let flushed = futures_util::future::join_all(senders.iter().map(|tx| tx.closed()));
+    if tokio::time::timeout(Duration::from_secs(2), flushed)
+        .await
+        .is_err()
+    {
+        log("Timed out notifying Rex docks of daemon replacement");
+    }
+}
+
+/// Only docks that existed before accept starts need a check-in deadline. Legacy TUIs
+/// exit on EOF and hence have no new socket whose disconnect could trigger recovery.
+#[cfg(target_os = "macos")]
+pub(super) fn await_restored_docks(
+    state: &Arc<ServerState>,
+    tasks: &mut Vec<tokio::task::JoinHandle<()>>,
+) {
+    for (key, w) in state.rex_docks.windows.lock().unwrap().iter() {
+        let Some(dock) = w.dock_block_id.clone() else {
+            continue;
+        };
+        let window = parent_window(key, &w.master_block_id);
+        let state = state.clone();
+        tasks.push(tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            recover(state, window, Recovery::Unclaimed(dock)).await;
+        }));
+    }
+}
+
 pub(super) async fn recover_all_on_shutdown(state: &Arc<ServerState>) {
     #[cfg(not(target_os = "macos"))]
     let _ = state;
@@ -714,7 +905,7 @@ pub(super) async fn recover_all_on_shutdown(state: &Arc<ServerState>) {
         let recovery = async {
             let mut jobs = tokio::task::JoinSet::new();
             for window in state.rex_docks.shutdown_windows() {
-                jobs.spawn(recover(state.clone(), window, true));
+                jobs.spawn(recover(state.clone(), window, Recovery::Shutdown));
             }
             while jobs.join_next().await.is_some() {}
         };
@@ -1000,6 +1191,167 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn aborted_live_update_keeps_the_same_rex_dock_and_discards_the_checkpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let path = dir.path().join("requests.sqlite3");
+        let runtime = live_update::Runtime::open_at(&path, &state.registry).unwrap();
+        let key = (None, "rex".into(), "tab".into());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let changed = state
+            .rex_docks
+            .register(&key, &check_in("live"), tx)
+            .unwrap();
+        runtime.checkpoint_handoff_state(&state).unwrap();
+        assert!(runtime
+            .store
+            .metadata::<Value>("rex_docks_checkpoint")
+            .unwrap()
+            .is_some_and(|snapshot| !snapshot.is_null()));
+        runtime.resume_surfaces(&state).await;
+        assert_eq!(
+            runtime
+                .store
+                .metadata::<Value>("rex_docks_checkpoint")
+                .unwrap(),
+            Some(Value::Null)
+        );
+        assert!(matches!(
+            rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        push_all_docks(&state);
+        changed.notified().await;
+        assert!(state.rex_docks.unregister(&key, "live"));
+    }
+
+    #[tokio::test]
+    async fn live_update_preserves_rex_dock_and_detail_through_check_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("requests.sqlite3");
+        let state = test_state(dir.path());
+        let runtime = live_update::Runtime::open_at(&path, &state.registry).unwrap();
+        let key = (None, "rex".into(), "tab".into());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        state
+            .rex_docks
+            .register(&key, &check_in("live"), tx)
+            .unwrap();
+        {
+            let mut windows = state.rex_docks.windows.lock().unwrap();
+            let w = windows.get_mut(&key).unwrap();
+            for id in ["detail", "hidden"] {
+                w.child_blocks.push(DockItem {
+                    block_id: id.into(),
+                    session_id: None,
+                    launch_id: Some(format!("launch-{id}")),
+                    parent_block_id: Some("master".into()),
+                    parent_session_id: None,
+                    agent: "pi".into(),
+                    label: id.into(),
+                    status: DockStatus::Idle,
+                    detached_supervision: false,
+                    depth: 0,
+                });
+            }
+            w.active_block_id = Some("detail".into());
+            w.detail_open = true;
+            w.retain_live(vec!["detail".into(), "hidden".into()]);
+        }
+        let before = build_snapshot(&state, &key);
+        runtime.checkpoint_handoff_state(&state).unwrap();
+        assert!(matches!(
+            rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        tokio::join!(handoff(&state), async {
+            let Some(Down::State(mut last)) = rx.recv().await else {
+                panic!("replacement closed a live Rex dock");
+            };
+            assert!(std::mem::take(&mut last.handoff));
+            assert_eq!(last, before);
+            assert!(!state.rex_docks.unregister(&key, "live"));
+            drop(rx);
+        });
+        drop(runtime);
+
+        let next = test_state(dir.path());
+        let runtime = live_update::Runtime::open_at(&path, &next.registry).unwrap();
+        runtime.restore_handoff_state(&next).unwrap();
+        assert_eq!(build_snapshot(&next, &key), before);
+        assert_eq!(next.rex_docks.connected.load(Ordering::Relaxed), 0);
+        {
+            let windows = next.rex_docks.windows.lock().unwrap();
+            let w = &windows[&key];
+            assert_eq!(w.master_block_id, "master");
+            assert_eq!(w.dock_block_id.as_deref(), Some("dock"));
+            assert_eq!(w.live_blocks.as_ref().unwrap(), &["detail", "hidden"]);
+            assert!(w.dock_tx.is_none() && w.events_abort.is_none());
+        }
+        let (tx, _rx) = mpsc::unbounded_channel();
+        next.rex_docks.register(&key, &check_in("new"), tx).unwrap();
+        #[cfg(target_os = "macos")]
+        assert!(!next.rex_docks.expire_unclaimed(&key, "dock"));
+        assert_eq!(next.rex_docks.connected.load(Ordering::Relaxed), 1);
+        assert_eq!(build_snapshot(&next, &key), before);
+        assert!(next.rex_docks.unregister(&key, "new"));
+        let later = test_state(dir.path());
+        runtime.restore_handoff_state(&later).unwrap();
+        assert!(later.rex_docks.windows.lock().unwrap().is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn legacy_dock_without_a_second_check_in_releases_the_slot_for_recovery() {
+        let manager = RexDockManager::default();
+        let key = (None, "rex".into(), "tab".into());
+        let mut window = Window::default();
+        window.record_dock(Some("dock"));
+        manager.windows.lock().unwrap().insert(key.clone(), window);
+        assert!(manager.expire_unclaimed(&key, "dock"));
+        assert!(!manager.expire_unclaimed(&key, "dock"));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        assert!(manager
+            .register(&key, &check_in("late"), tx.clone())
+            .is_none());
+        let mut new = check_in("next");
+        new.dock_block_id = "replacement".into();
+        manager.register(&key, &new, tx).unwrap();
+        assert_eq!(manager.connected.load(Ordering::Relaxed), 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_disconnect_queued_behind_the_checkpoint_leaves_recovery_to_the_successor() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = test_state(dir.path());
+        let path = dir.path().join("requests.sqlite3");
+        let runtime = live_update::Runtime::open_at(&path, &state.registry).unwrap();
+        Arc::get_mut(&mut state).unwrap().recovery = Some(runtime.clone());
+        let key = (None, "rex".into(), "tab".into());
+        let (tx, rx) = mpsc::unbounded_channel();
+        state
+            .rex_docks
+            .register(&key, &check_in("live"), tx)
+            .unwrap();
+        let admission = runtime.close_admission().await;
+        drop(rx);
+        let window = parent_window(&key, "master");
+        let operation = run_layout(&state, window, |_, _| -> anyhow::Result<()> {
+            panic!("the old daemon changed Rex after committing the handoff")
+        });
+        tokio::pin!(operation);
+        assert!(futures_util::poll!(&mut operation).is_pending());
+        runtime.checkpoint_handoff_state(&state).unwrap();
+        runtime.committed.store(true, Ordering::SeqCst);
+        drop(admission);
+        assert_eq!(operation.await.unwrap_err(), "daemonDraining");
+        let next = test_state(dir.path());
+        runtime.restore_handoff_state(&next).unwrap();
+        assert!(next.rex_docks.expire_unclaimed(&key, "dock"));
+    }
+
     #[test]
     fn only_layout_events_trigger_reconciliation() {
         for name in ["session_view_changed", "block_closed", "window_closed"] {
@@ -1123,9 +1475,29 @@ mod tests {
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
+    async fn accepts_dock(state: &Arc<ServerState>, info: &DockCheckIn, pid: u32) -> bool {
+        use tokio::io::{duplex, split};
+        let (mut client, daemon) = duplex(4096);
+        let (read, write) = split(daemon);
+        let mut reader: Reader = Box::new(BufReader::new(read));
+        let mut writer: Writer = Box::new(write);
+        ipc::write_msg(
+            &mut client,
+            &ClientMsg::RexDock {
+                frame: crate::integrations::rex_dock::Up::CheckIn(info.clone()),
+            },
+        )
+        .await
+        .unwrap();
+        matches!(
+            control_loop_from(&mut reader, &mut writer, state, Ok(pid)).await,
+            Control::RexDock(_)
+        )
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[tokio::test]
     async fn dock_requires_the_socket_pid_and_daemon_executable() {
-        use tokio::io::{duplex, split};
         let dir = tempfile::tempdir().unwrap();
         let mut state = test_state(dir.path());
         let exe = std::env::current_exe()
@@ -1141,21 +1513,118 @@ mod tests {
             Arc::get_mut(&mut state).unwrap().exe_path = path.into();
             let mut info = check_in("live");
             info.pid = claimed;
-            let (mut client, daemon) = duplex(4096);
-            let (read, write) = split(daemon);
-            let mut reader: Reader = Box::new(BufReader::new(read));
-            let mut writer: Writer = Box::new(write);
-            ipc::write_msg(
-                &mut client,
-                &ClientMsg::RexDock {
-                    frame: crate::integrations::rex_dock::Up::CheckIn(info),
-                },
-            )
-            .await
-            .unwrap();
-            let control = control_loop_from(&mut reader, &mut writer, &state, Ok(pid)).await;
-            assert_eq!(matches!(control, Control::RexDock(_)), accepted);
+            assert_eq!(accepts_dock(&state, &info, pid).await, accepted);
         }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn handoff_authenticates_only_the_original_dock_after_binary_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut old = test_state(dir.path());
+        Arc::get_mut(&mut old).unwrap().exe_path = std::env::current_exe()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let mut info = check_in("same-pane");
+        info.pid = std::process::id();
+        let key = (None, info.session_id.clone(), info.window_id.clone());
+        assert!(accepts_dock(&old, &info, info.pid).await);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        old.rex_docks.register(&key, &info, tx).unwrap();
+        let path = dir.path().join("requests.sqlite3");
+        let runtime = live_update::Runtime::open_at(&path, &old.registry).unwrap();
+        runtime.checkpoint_handoff_state(&old).unwrap();
+        let saved = runtime
+            .store
+            .metadata::<Value>("rex_docks_checkpoint")
+            .unwrap()
+            .unwrap();
+        let mut next = test_state(dir.path());
+        Arc::get_mut(&mut next).unwrap().exe_path = "replacement".into();
+        assert!(!accepts_dock(&next, &info, info.pid).await);
+        runtime.restore_handoff_state(&next).unwrap();
+        assert!(!accepts_dock(&next, &info, info.pid + 1).await);
+        for wrong in [
+            DockCheckIn {
+                instance_id: "other".into(),
+                ..info.clone()
+            },
+            DockCheckIn {
+                dock_block_id: "other".into(),
+                ..info.clone()
+            },
+            DockCheckIn {
+                window_id: "other".into(),
+                ..info.clone()
+            },
+            DockCheckIn {
+                master_block_id: "other".into(),
+                ..info.clone()
+            },
+        ] {
+            assert!(!accepts_dock(&next, &wrong, info.pid).await);
+        }
+        assert!(accepts_dock(&next, &info, info.pid).await);
+        assert!(!accepts_dock(&next, &info, info.pid).await);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        next.rex_docks.register(&key, &info, tx).unwrap();
+        assert!(!accepts_dock(&next, &info, info.pid).await);
+        assert!(next.rex_docks.unregister(&key, &info.instance_id));
+        assert!(!accepts_dock(&next, &info, info.pid).await);
+
+        let mut stale = saved;
+        stale[0][1]["handoff_peer"]["birth"] = json!("previous-process");
+        runtime
+            .store
+            .set_metadata("rex_docks_checkpoint", &stale)
+            .unwrap();
+        runtime.restore_handoff_state(&next).unwrap();
+        assert!(!accepts_dock(&next, &info, info.pid).await);
+    }
+
+    #[test]
+    fn handoff_accepts_older_window_fields() {
+        let window: Window = serde_json::from_value(json!({"master_block_id":"master"})).unwrap();
+        assert!(!window.detail_open);
+        assert!(window.child_blocks.is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn handoff_rollback_refreshes_layout_after_admission() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = test_state(dir.path());
+        let runtime =
+            live_update::Runtime::open_at(&dir.path().join("requests.sqlite3"), &state.registry)
+                .unwrap();
+        Arc::get_mut(&mut state).unwrap().recovery = Some(runtime.clone());
+        let key = (None, "rex".into(), "rollback".into());
+        let admission = runtime.close_admission().await;
+        let operation = run_layout(&state, parent_window(&key, "master"), |_, c| {
+            Ok((
+                c.dock_block_id.clone(),
+                c.active_detail_block_id.clone(),
+                c.detail_open,
+            ))
+        });
+        tokio::pin!(operation);
+        assert!(futures_util::poll!(&mut operation).is_pending());
+        assert!(terminal_placement::rex_window_lock(&key)
+            .try_lock_owned()
+            .is_err());
+        {
+            let mut windows = state.rex_docks.windows.lock().unwrap();
+            let w = windows.entry(key).or_default();
+            w.record_dock(Some("replacement"));
+            w.active_block_id = Some("detail".into());
+            w.detail_open = true;
+        }
+        drop(admission);
+        assert_eq!(
+            operation.await.unwrap(),
+            (Some("replacement".into()), Some("detail".into()), true)
+        );
     }
 
     #[cfg(target_os = "macos")]

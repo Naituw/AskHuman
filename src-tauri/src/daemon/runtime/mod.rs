@@ -1932,6 +1932,8 @@ async fn serve(
     if first_serve {
         super::handoff::healthy(startup_fp);
     }
+    #[cfg(target_os = "macos")]
+    rex_dock_link::await_restored_docks(&state, &mut background_tasks);
     let mut connections = Vec::<tokio::task::JoinHandle<()>>::new();
     loop {
         tokio::select! {
@@ -2043,7 +2045,12 @@ async fn serve(
     state.fs_router.invalidate();
     state.tg_router.invalidate();
     state.sl_router.invalidate();
-    rex_dock_link::recover_all_on_shutdown(&state).await;
+    if handing_off {
+        drop(listener);
+        rex_dock_link::handoff(&state).await;
+    } else {
+        rex_dock_link::recover_all_on_shutdown(&state).await;
+    }
     for connection in &connections {
         connection.abort();
     }
@@ -2640,16 +2647,17 @@ async fn control_loop_from(
                     return Control::Closed;
                 }
                 let shared = state.clone();
-                let pid = info.pid;
-                if !tokio::task::spawn_blocking(move || {
-                    collab::authenticated_dock_peer(&shared, pid)
+                return tokio::task::spawn_blocking(move || {
+                    if collab::authenticated_dock_peer(&shared, info.pid)
+                        || shared.rex_docks.claim_handoff(&info)
+                    {
+                        Control::RexDock(info)
+                    } else {
+                        Control::Closed
+                    }
                 })
                 .await
-                .unwrap_or(false)
-                {
-                    return Control::Closed;
-                }
-                return Control::RexDock(info);
+                .unwrap_or(Control::Closed);
             }
             ClientMsg::RexDock { .. } => {}
             ClientMsg::AgentMessage { message } => {

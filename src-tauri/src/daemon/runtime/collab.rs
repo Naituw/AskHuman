@@ -2303,6 +2303,16 @@ async fn place_and_bind(
     window: Option<super::task_launch::WindowPlacement>,
 ) -> Result<super::task_launch::SpawnStarted, String> {
     let state = &reservation.state;
+    // A dock checkpoint must include the child if its Rex placement has started.
+    #[cfg(target_os = "macos")]
+    let _admission =
+        if window.is_some() || prepared.spawn.request.parent_terminal.as_deref() == Some("rex") {
+            rex_dock_link::admit_layout(state).await?
+        } else {
+            None
+        };
+    #[cfg(target_os = "macos")]
+    let window = window.map(|c| rex_dock_link::window_placement(state, c.window, c._guard));
     let started = super::task_launch::start_collab_spawn(
         state,
         prepared,

@@ -197,6 +197,9 @@ gtk = "0.18"
 # 需 NSResponder：预览控制者作为 NSResponder 子类插入弹窗响应链，方可经 QLPreviewPanelController
 # 协议（acceptsPreviewPanelControl/begin/end）控制面板，从而触发 previewPanel:handleEvent: 回调。
 [target.'cfg(target_os = "macos")'.dependencies]
+# Use the vnode backend only for dock handoff. notify's macos_kqueue feature
+# would replace FSEvents for every directory watcher in the application.
+kqueue = "1.2"
 # The same patched event loop Tauri uses. Background windows opt out of process activation.
 tao = { version = "=0.35.3", default-features = false }
 objc2 = "0.6"

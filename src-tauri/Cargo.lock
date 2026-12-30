@@ -2197,6 +2197,7 @@ dependencies = [
  "image",
  "jsonc-parser",
  "keyring",
+ "kqueue",
  "libc",
  "memchr",
  "notify",

@@ -11,7 +11,7 @@ pub use unix::run;
 #[cfg(unix)]
 mod unix {
     use super::super::protocol::{DockCheckIn, DockItem, DockSnapshot, DockStatus, Down, Up};
-    use crate::ipc::{write_msg, ClientMsg, MessageReader, ServerMsg};
+    use crate::ipc::{transport, write_msg, ClientMsg, MessageReader, ServerMsg};
     use std::borrow::Cow;
     use std::collections::HashMap;
     use std::fs::File;
@@ -19,6 +19,8 @@ mod unix {
     use std::os::fd::AsFd;
     use tokio::io::{unix::AsyncFd, BufReader, Interest};
     use tokio::signal::unix::{signal, SignalKind};
+    #[cfg(any(not(target_os = "macos"), test))]
+    use tokio::sync::Notify;
     use tokio::time::{sleep_until, Duration, Instant};
 
     pub fn run(args: &[String]) -> i32 {
@@ -174,23 +176,155 @@ mod unix {
         }
     }
 
-    async fn connected(check_in: DockCheckIn) -> io::Result<()> {
-        let (reader, mut writer) = crate::client::connect_stream().await?.into_split();
+    type Link = (
+        MessageReader<BufReader<transport::OwnedReadHalf>>,
+        transport::OwnedWriteHalf,
+    );
+
+    async fn check_in(stream: transport::Stream, info: &DockCheckIn) -> io::Result<Option<Link>> {
+        let (reader, mut writer) = stream.into_split();
         let mut daemon = MessageReader::new(BufReader::new(reader));
         write_msg(
             &mut writer,
             &ClientMsg::RexDock {
-                frame: Up::CheckIn(check_in),
+                frame: Up::CheckIn(info.clone()),
             },
         )
         .await?;
         match daemon.read::<ServerMsg>().await? {
             Some(ServerMsg::RexDock {
                 frame: Down::Welcome,
-            }) => {}
-            None | Some(ServerMsg::RexDock { frame: Down::Close }) => return Ok(()),
-            _ => return Err(io::Error::other("expected Rex dock welcome")),
+            }) => Ok(Some((daemon, writer))),
+            Some(ServerMsg::RexDock { frame: Down::Close }) => Ok(None),
+            None => Err(io::ErrorKind::UnexpectedEof.into()),
+            _ => Err(io::Error::other("expected Rex dock welcome")),
         }
+    }
+
+    // Watch the directory before connecting. Publication replaces the socket inode.
+    // Use the same EVFILT_VNODE backend as notify::KqueueWatcher without switching
+    // unrelated macOS watchers away from their filename-aware FSEvents backend.
+    #[cfg(target_os = "macos")]
+    fn successor_watcher(dir: &std::path::Path) -> io::Result<AsyncFd<kqueue::Watcher>> {
+        let mut watcher = kqueue::Watcher::new()?;
+        watcher.add_filename(
+            dir,
+            kqueue::EventFilter::EVFILT_VNODE,
+            kqueue::FilterFlag::NOTE_WRITE,
+        )?;
+        watcher.watch()?;
+        // SAFETY: Watcher owns the same kqueue descriptor until AsyncFd drops it.
+        unsafe {
+            Ok(AsyncFd::register_with_interest(
+                watcher,
+                Interest::READABLE,
+            )?)
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    async fn reconnect(info: &DockCheckIn) -> io::Result<Option<Link>> {
+        let watcher = successor_watcher(&crate::paths::config_dir())?;
+        wait_for_successor(
+            info,
+            async || {
+                let mut ready = watcher.readable().await?;
+                // Consume the single coalesced directory event, then recheck even on an error.
+                let _ = watcher.get_ref().poll(None);
+                ready.clear_ready();
+                Ok(())
+            },
+            crate::client::connect_stream,
+        )
+        .await
+    }
+
+    #[cfg(any(not(target_os = "macos"), test))]
+    fn successor_event(event: notify::Result<notify::Event>) -> bool {
+        use crate::daemon::config_watch::is_file_change;
+        use notify::Watcher;
+        let Ok(e) = event else { return true };
+        e.need_rescan()
+            || is_file_change(&e, "daemon.sock")
+            || is_file_change(&e, "daemon.json")
+            // A directory vnode event may omit or misidentify the changed child.
+            || (notify::RecommendedWatcher::kind() == notify::WatcherKind::Kqueue
+                && !matches!(e.kind, notify::EventKind::Access(_)))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    async fn reconnect(info: &DockCheckIn) -> io::Result<Option<Link>> {
+        use notify::{RecursiveMode, Watcher};
+        // Subscribe before the first connect so a fast exec cannot race the socket publication.
+        let ready = std::sync::Arc::new(Notify::new());
+        let notify = ready.clone();
+        // RecommendedWatcher is notify::KqueueWatcher on the BSDs.
+        let mut watcher =
+            notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                if successor_event(event) {
+                    notify.notify_one();
+                }
+            })
+            .map_err(io::Error::other)?;
+        watcher
+            .watch(&crate::paths::config_dir(), RecursiveMode::NonRecursive)
+            .map_err(io::Error::other)?;
+        wait_for_successor(
+            info,
+            async || {
+                ready.notified().await;
+                Ok(())
+            },
+            crate::client::connect_stream,
+        )
+        .await
+    }
+
+    async fn wait_for_successor(
+        info: &DockCheckIn,
+        mut wait: impl AsyncFnMut() -> io::Result<()>,
+        mut connect: impl AsyncFnMut() -> io::Result<transport::Stream>,
+    ) -> io::Result<Option<Link>> {
+        use io::ErrorKind::{ConnectionRefused, NotFound};
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                match connect().await {
+                    Ok(stream) => return check_in(stream, info).await,
+                    Err(e) if matches!(e.kind(), NotFound | ConnectionRefused) => wait().await?,
+                    Err(e) => return Err(e),
+                }
+            }
+        })
+        .await?
+    }
+
+    // The successor normally owns recovery, but it may never have started.
+    #[cfg(target_os = "macos")]
+    fn recover_detached(info: &DockCheckIn, snapshot: DockSnapshot) {
+        let children: Vec<_> = snapshot
+            .items
+            .into_iter()
+            .map(|item| item.block_id)
+            .collect();
+        if let Err(e) = super::super::layout::recover_on_dock_disconnect(
+            info.server.as_deref(),
+            &info.session_id,
+            &info.window_id,
+            &info.master_block_id,
+            &children,
+        ) {
+            eprintln!("Cannot recover detached Rex children: {e}");
+        }
+    }
+
+    async fn connected(info: DockCheckIn) -> io::Result<()> {
+        let (mut daemon, mut writer) =
+            match check_in(crate::client::connect_stream().await?, &info).await {
+                Ok(Some(link)) => link,
+                Ok(None) => return Ok(()),
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+                Err(e) => return Err(e),
+            };
 
         let mut resize = signal(SignalKind::window_change())?;
         let terminal = Terminal::enter().await?;
@@ -208,6 +342,21 @@ mod unix {
                 message = daemon.read::<ServerMsg>() => match message? {
                     None | Some(ServerMsg::RexDock { frame: Down::Close }) => return Ok(()),
                     Some(ServerMsg::RexDock { frame: Down::State(snapshot) }) => {
+                        if snapshot.handoff {
+                            // Keep the same PTY, filters and rendered rows while the daemon replaces itself.
+                            match reconnect(&info).await {
+                                Ok(Some(link)) => (daemon, writer) = link,
+                                Ok(None) => return Ok(()),
+                                Err(e) => {
+                                    drop(terminal);
+                                    eprintln!("Cannot reconnect Rex dock: {e}");
+                                    #[cfg(target_os = "macos")]
+                                    recover_detached(&info, snapshot);
+                                    return Ok(());
+                                }
+                            }
+                            continue;
+                        }
                         if view.working == 0 {
                             next_tick = Instant::now() + FRAME_TIME;
                         }
@@ -980,6 +1129,87 @@ mod unix {
     mod tests {
         use super::*;
 
+        #[cfg(target_os = "macos")]
+        #[tokio::test]
+        async fn handoff_waits_on_kernel_vnode_events() {
+            let dir = tempfile::tempdir().unwrap();
+            let _: AsyncFd<kqueue::Watcher> = successor_watcher(dir.path()).unwrap();
+        }
+
+        #[test]
+        fn handoff_rechecks_after_a_rescan_or_watcher_error() {
+            use notify::event::{Event, EventKind, Flag};
+            let rescan = Event::new(EventKind::Other)
+                .add_path("config".into())
+                .set_flag(Flag::Rescan);
+            assert!(successor_event(Ok(rescan)));
+            assert!(successor_event(Err(notify::Error::generic("watch lost"))));
+            for name in ["daemon.sock", "daemon.json"] {
+                assert!(successor_event(Ok(
+                    Event::new(EventKind::Any).add_path(name.into())
+                )));
+            }
+            assert!(!successor_event(Ok(Event::new(EventKind::Access(
+                notify::event::AccessKind::Read
+            ))
+            .add_path("daemon.json".into()))));
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn handoff_checks_in_on_publication_and_honors_close_and_timeout() {
+            let info = DockCheckIn {
+                server: None,
+                session_id: "session".into(),
+                window_id: "tab".into(),
+                dock_block_id: "dock".into(),
+                master_block_id: "master".into(),
+                instance_id: "pane".into(),
+                pid: std::process::id(),
+            };
+            let ready = Notify::new();
+            let wait = async || {
+                ready.notified().await;
+                Ok(())
+            };
+            for reply in [Down::Welcome, Down::Close] {
+                let (client, server) = std::os::unix::net::UnixStream::pair().unwrap();
+                let mut attempts = [
+                    Err(io::ErrorKind::ConnectionRefused.into()),
+                    transport::Stream::from_std_unix(client),
+                ]
+                .into_iter();
+                let mut server = BufReader::new(transport::Stream::from_std_unix(server).unwrap());
+                let (result, ()) = tokio::join!(
+                    wait_for_successor(&info, wait, async || attempts.next().unwrap()),
+                    async {
+                        ready.notify_one();
+                        assert!(matches!(crate::ipc::read_msg(&mut server).await.unwrap(),
+                            Some(ClientMsg::RexDock { frame: Up::CheckIn(sent) }) if sent == info));
+                        write_msg(
+                            server.get_mut(),
+                            &ServerMsg::RexDock {
+                                frame: reply.clone(),
+                            },
+                        )
+                        .await
+                        .unwrap();
+                    }
+                );
+                assert_eq!(result.unwrap().is_some(), reply == Down::Welcome);
+            }
+            let result =
+                wait_for_successor(&info, wait, async || Err(io::ErrorKind::NotFound.into())).await;
+            assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::TimedOut));
+        }
+
+        #[test]
+        fn old_snapshots_do_not_request_handoff() {
+            let legacy = serde_json::json!({"type":"state","items":[],"detailOpen":false});
+            let frame = serde_json::from_value::<Down>(legacy.clone()).unwrap();
+            assert_eq!(frame, Down::State(DockSnapshot::default()));
+            assert_eq!(serde_json::to_value(frame).unwrap(), legacy);
+        }
+
         fn item(id: &str, parent: Option<&str>, status: DockStatus) -> DockItem {
             DockItem {
                 block_id: id.into(),
@@ -1119,6 +1349,7 @@ mod unix {
                 active_block_id: Some("a".into()),
                 detail_open: true,
                 toast: None,
+                handoff: false,
             });
             view
         }

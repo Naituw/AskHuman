@@ -87,4 +87,7 @@ pub struct DockSnapshot {
     pub detail_open: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub toast: Option<String>,
+    /// Final state from a committed replacement. Older panes ignore this field and exit on EOF.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub handoff: bool,
 }
