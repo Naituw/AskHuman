@@ -216,7 +216,7 @@
         "behavior": "An inline chip showing Agent logo, tiny live status dot (working, waiting, idle, ended, gone), and live latest session title. Clicking an active or ended session opens and focuses it in the Agents Console; gone and ambiguous references render as non-clickable chips (ambiguous shows a tooltip and falls back to the author's label)."
       },
       "phone": {
-        "status": "planned",
+        "status": "shipped",
         "behavior": "An inline chip in WebMarkdown (and plain link in native fallback) showing Agent logo, status dot, and live latest session title; tapping navigates to native AgentDetailScreen for (macId, resolvedId). Ended sessions remain tappable with muted styling; gone and ambiguous references are non-clickable. Peers without Hello.agentRefs receive plain text."
       },
       "im": {
@@ -250,7 +250,23 @@
         "src-tauri/src/ios/gateway/peer_client.rs",
         "src-tauri/src/daemon/runtime/ios_multiplex.rs",
         "src-tauri/src/commands.rs",
-        "src-tauri/src/app/agent_refs_watch.rs"
+        "src-tauri/src/app/agent_refs_watch.rs",
+        "ios/AskHuman/Resources/WebMarkdown/render.js",
+        "ios/AskHuman/Resources/WebMarkdown/link-icons.css",
+        "ios/Packages/AskHumanKit/Sources/AHProtocol/Messages.swift",
+        "ios/Packages/AskHumanKit/Sources/AHMarkdown/AgentRef.swift",
+        "ios/Packages/AskHumanKit/Sources/AHMarkdown/LinkPolicy.swift",
+        "ios/Packages/AskHumanKit/Sources/AHCore/AgentRefs.swift",
+        "ios/AskHuman/Views/Markdown/AgentRefsEnvironment.swift",
+        "ios/AskHuman/Views/Markdown/LinkPresenter.swift",
+        "ios/AskHuman/Views/Markdown/WebMarkdownView.swift",
+        "ios/AskHuman/Views/Markdown/WebPage.swift",
+        "android/core-protocol/src/main/kotlin/com/naituw/humaninloop/protocol/Messages.kt",
+        "android/core-markdown/src/main/kotlin/com/naituw/humaninloop/markdown/AgentRefs.kt",
+        "android/core-markdown/src/main/kotlin/com/naituw/humaninloop/markdown/LinkPolicy.kt",
+        "android/app/src/main/kotlin/com/naituw/humaninloop/android/ui/request/AgentRefResolver.kt",
+        "android/app/src/main/kotlin/com/naituw/humaninloop/android/webview/WebMarkdownView.kt",
+        "android/app/src/main/kotlin/com/naituw/humaninloop/android/ui/request/RequestMarkdown.kt"
       ]
     },
     {

@@ -156,27 +156,29 @@ test('renders all 5 states, ambiguous, and missing agentRefs with exact DOM attr
   assert.equal(found[6].title, 'Session not found');
 });
 
-test('escapes live titles, falls back to author label or short ID, and keeps non-text decoration out of textContent', t => {
+test('escapes live titles, collapses internal newlines, falls back to author label or short ID, and keeps non-text decoration out of textContent', t => {
   const { render, chips, root } = page(t);
   render(
-    'check [old](askhuman://agent/codex:abcd1234) and [](askhuman://agent/claude:a1b2c3d4-0000-4000-8000-000000000001) and [](askhuman://agent/cursor:0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b) and [author **bold**](askhuman://agent/grok:12345678)',
+    'check [old](askhuman://agent/codex:abcd1234) and [ml](askhuman://agent/pi:11223344) and [](askhuman://agent/claude:a1b2c3d4-0000-4000-8000-000000000001) and [](askhuman://agent/cursor:0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b) and [author **bold**](askhuman://agent/grok:12345678)',
     {
       'codex:abcd1234': { agentKind: 'codex', title: '<img src=x onerror=alert(1)> & Fix', state: 'working' },
-      'claude:a1b2c3d4-0000-4000-8000-000000000001': { agentKind: 'claude', title: '   ', state: 'idle' },
+      'pi:11223344': { agentKind: 'pi', title: '  Line one\r\n\nLine two\n  ', state: 'working' },
+      'claude:a1b2c3d4-0000-4000-8000-000000000001': { agentKind: 'claude', title: ' \r\n  ', state: 'idle' },
       'cursor:0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b': { agentKind: 'cursor', title: null, state: 'working' },
       'grok:12345678': { agentKind: 'grok', title: null, state: 'idle' },
     }
   );
   const found = chips();
-  assert.equal(found.length, 4);
+  assert.equal(found.length, 5);
   assert.equal(found[0].textContent, '<img src=x onerror=alert(1)> & Fix');
   assert.equal(root.querySelectorAll('img').length, 0, 'HTML in live title must be escaped, never parsed');
-  assert.equal(found[1].textContent, 'a1b2c3d4', 'empty author label with UUIDv4 falls back to 8-char short ID');
-  assert.equal(found[2].textContent, '0195a1b2-3c4d-7e8f', 'empty author label with UUIDv7 falls back to 18-char short ID');
-  assert.equal(found[3].textContent, 'author bold', 'author formatting stays intact when no live title');
+  assert.equal(found[1].textContent, 'Line one Line two', 'internal CR/LF in live title must collapse to a single space');
+  assert.equal(found[2].textContent, 'a1b2c3d4', 'empty author label with UUIDv4 falls back to 8-char short ID');
+  assert.equal(found[3].textContent, '0195a1b2-3c4d-7e8f', 'empty author label with UUIDv7 falls back to 18-char short ID');
+  assert.equal(found[4].textContent, 'author bold', 'author formatting stays intact when no live title');
   assert.equal(
     root.textContent.trim(),
-    'check <img src=x onerror=alert(1)> & Fix and a1b2c3d4 and 0195a1b2-3c4d-7e8f and author bold'
+    'check <img src=x onerror=alert(1)> & Fix and Line one Line two and a1b2c3d4 and 0195a1b2-3c4d-7e8f and author bold'
   );
 });
 

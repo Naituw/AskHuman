@@ -180,7 +180,9 @@
       if (close >= list.length) break;
       const entry = Object.prototype.hasOwnProperty.call(agentRefs, target.key) ? agentRefs[target.key] : null;
       const ambiguous = !!(entry && entry.ambiguous);
-      const liveTitle = !ambiguous && entry && typeof entry.title === 'string' ? entry.title.trim() : '';
+      const liveTitle = !ambiguous && entry && typeof entry.title === 'string'
+        ? entry.title.replace(/[\r\n]+/g, ' ').trim()
+        : '';
       let replacement = liveTitle;
       if (!replacement) {
         let hasVisible = false;

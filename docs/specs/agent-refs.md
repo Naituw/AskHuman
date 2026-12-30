@@ -1,6 +1,6 @@
 # Inline Agent Session References (`agent-ref`)
 
-Status: Stage 1 (Foundation, Wire, IM, Desktop IPC, CLI/MCP) shipped; Desktop/iOS/Android UI rendering planned for Stage 2.
+Status: Shipped across Rust Core/Wire/IM/Desktop IPC/CLI/MCP, Desktop (Vue + `@` mention + Mac Multiplex), iOS (Shared WebMarkdown + SwiftPM + SwiftUI), and Android (Shared WebMarkdown + Kotlin/Compose).
 
 ## 1. Goal
 
