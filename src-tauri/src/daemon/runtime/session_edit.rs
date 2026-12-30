@@ -113,7 +113,7 @@ async fn resolve_agent_refs(
         .collect();
     let resolved = tokio::task::spawn_blocking(move || {
         let explicit = crate::agents::session_titles::entries_snapshot();
-        let history = crate::history::load(None, true);
+        let history = crate::history::own_session_summaries();
         let index =
             crate::agent_refs::ResolutionIndex::from_local(&records, &waiting, &explicit, &history);
         deduped
@@ -144,7 +144,8 @@ async fn agent_mention_list(
         .collect();
     let items = tokio::task::spawn_blocking(move || {
         let explicit = crate::agents::session_titles::entries_snapshot();
-        crate::agent_refs::ResolutionIndex::from_local(&records, &waiting, &explicit, &[])
+        let history = crate::history::own_session_summaries();
+        crate::agent_refs::ResolutionIndex::from_local(&records, &waiting, &explicit, &history)
             .mention_items()
     })
     .await
@@ -1075,10 +1076,11 @@ mod tests {
             None,
             100,
         );
-        // Seed a paired remote Mac's live AgentView snapshot.
+        // Seed a paired remote Mac's live AgentView snapshot and mark it online.
         let mut remote_agent =
             crate::ios::gateway::testkit::sample_agent("antigravity:remote9999-full", "waiting");
         remote_agent.title = "Remote iOS Tree Fix".into();
+        state.remote.connection("mac-b", true);
         state.remote.agents("mac-b", &[remote_agent]);
 
         // Local resolution via daemon Op.
@@ -1160,5 +1162,35 @@ mod tests {
         assert_eq!(remote_mentions.len(), 1);
         assert_eq!(remote_mentions[0].session_id, "remote9999-full");
         assert_eq!(remote_mentions[0].state, AgentRefState::Waiting);
+
+        // Once the paired remote Mac disconnects, stale cached agents must not be reported live.
+        state.remote.connection("mac-b", false);
+        let offline_refs: Vec<AgentRefStateView> = serde_json::from_value(
+            rt.block_on(handle(
+                &state,
+                Op::ResolveAgentRefs {
+                    ids: vec!["antigravity:remote99".into()],
+                    host_id: Some("mac-b".into()),
+                },
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(offline_refs.len(), 1);
+        assert_eq!(offline_refs[0].state, AgentRefState::Gone);
+        assert_eq!(offline_refs[0].resolved_id, None);
+        assert_eq!(offline_refs[0].title, None);
+
+        let offline_mentions: Vec<AgentMentionItem> = serde_json::from_value(
+            rt.block_on(handle(
+                &state,
+                Op::AgentMentionList {
+                    host_id: Some("mac-b".into()),
+                },
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(offline_mentions.is_empty());
     }
 }

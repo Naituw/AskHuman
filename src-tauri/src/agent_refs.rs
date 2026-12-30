@@ -17,8 +17,9 @@ use serde::{Deserialize, Serialize};
 use crate::agents::registry::{AgentRecord, AgentRegistry, AgentState};
 use crate::agents::session_titles::StoredTitle;
 use crate::agents::AgentKind;
-use crate::history::HistoryEntry;
+use crate::history::OwnSessionSummary;
 use crate::ios::wire::{AgentView, RefView, SESSION_TITLE_MAX_CHARS};
+use crate::ref_markdown;
 
 /// The start of every inline agent session reference target.
 pub const PREFIX: &str = "askhuman://agent/";
@@ -34,8 +35,6 @@ pub const LABEL_CHARS: usize = 30;
 pub const SHORT_ID_DEFAULT_CHARS: usize = 8;
 /// Starting unique prefix length for UUIDv7 session IDs (`xxxxxxxx-xxxx-7xxx`).
 pub const SHORT_ID_UUIDV7_CHARS: usize = 18;
-/// Longest label, in bytes, the Markdown scanner reads before giving up on a bracket.
-const MAX_LABEL_BYTES: usize = 500;
 
 /// Parsed target of an inline agent session reference (`askhuman://agent/<kind>:<id_or_prefix>`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -252,40 +251,25 @@ pub fn short_id<'a>(
 /// Sanitize a session's title as a Markdown link label: single line, syntax-breaking characters
 /// neutralized, capped at [`LABEL_CHARS`] (30) Unicode scalar values, defaulting to `"session"`.
 pub fn label_for(text: &str) -> String {
-    let mut label = String::new();
-    let mut chars = 0;
-    let mut pending_space = false;
-    for c in text.chars() {
-        if c.is_whitespace() {
-            pending_space = !label.is_empty();
-            continue;
-        }
-        if chars + usize::from(pending_space) + 1 > LABEL_CHARS {
-            label.push('…');
-            return label;
-        }
-        if pending_space {
-            label.push(' ');
-            chars += 1;
-            pending_space = false;
-        }
-        label.push(match c {
-            '[' => '(',
-            ']' => ')',
-            '\\' => '/',
-            '`' => '\'',
-            other => other,
-        });
-        chars += 1;
-    }
-    if label.is_empty() {
-        "session".to_string()
-    } else {
-        label
-    }
+    ref_markdown::sanitize_label(text, LABEL_CHARS, "session")
+}
+
+/// Build the ready-to-paste Markdown reference `[label](askhuman://agent/<kind>:<short_id>)` only
+/// when `id_or_short` satisfies [`is_valid_id`]. Returns `None` for non-referenceable IDs (such as
+/// `dev-relay:...` containing colons, or IDs shorter than 4 / longer than 128 chars).
+pub fn try_link(kind: AgentKind, id_or_short: &str, title: Option<&str>) -> Option<String> {
+    is_valid_id(id_or_short).then(|| {
+        format!(
+            "[{}]({})",
+            label_for(title.unwrap_or("")),
+            href(kind, id_or_short)
+        )
+    })
 }
 
 /// Build the ready-to-paste Markdown reference `[label](askhuman://agent/<kind>:<short_id>)`.
+/// Callers with untrusted or runtime session IDs should prefer [`try_link`].
+#[cfg(test)]
 pub fn link(kind: AgentKind, id_or_short: &str, title: Option<&str>) -> String {
     format!(
         "[{}]({})",
@@ -304,19 +288,13 @@ pub struct Found {
     pub range: Range<usize>,
 }
 
-struct Span {
-    range: Range<usize>,
-    label: Range<usize>,
-    target: AgentRefTarget,
-}
-
 /// Find every inline agent session reference in `text`, in order.
 /// Code spans, fenced code blocks, and images are ignored.
 pub fn find(text: &str) -> Vec<Found> {
     find_spans(text)
         .into_iter()
         .map(|span| Found {
-            label: unescape(&text[span.label]),
+            label: ref_markdown::unescape(&text[span.label]),
             target: span.target,
             range: span.range,
         })
@@ -325,11 +303,7 @@ pub fn find(text: &str) -> Vec<Found> {
 
 /// Cheap pre-scan check so texts without `askhuman://agent/` skip full Markdown scanning.
 pub fn may_contain(text: &str) -> bool {
-    text.len() >= PREFIX.len()
-        && text
-            .as_bytes()
-            .windows(PREFIX.len())
-            .any(|window| window.eq_ignore_ascii_case(PREFIX.as_bytes()))
+    ref_markdown::may_contain_prefix(text, PREFIX)
 }
 
 /// Distinct agent reference targets across `texts`, in order of first appearance.
@@ -403,19 +377,22 @@ pub fn flatten(text: &str) -> Cow<'_, str> {
 
 /// Prefix of `text` of at most `max_chars` characters that never splits an `agent-ref` link.
 pub fn prefix(text: &str, max_chars: usize) -> &str {
-    let mut end = text
-        .char_indices()
-        .nth(max_chars)
-        .map_or(text.len(), |(at, _)| at);
-    if end < text.len() && may_contain(text) {
-        if let Some(split) = find(text)
-            .into_iter()
-            .find(|reference| reference.range.start < end && end < reference.range.end)
-        {
-            end = split.range.start;
-        }
+    if !may_contain(text) {
+        return ref_markdown::prefix_without_splitting(text, max_chars, std::iter::empty());
     }
-    &text[..end]
+    ref_markdown::prefix_without_splitting(
+        text,
+        max_chars,
+        find(text).into_iter().map(|reference| reference.range),
+    )
+}
+
+fn find_spans(text: &str) -> Vec<ref_markdown::Span<AgentRefTarget>> {
+    ref_markdown::find_spans(
+        text,
+        PREFIX.len() + MAX_KIND_CHARS + 1 + MAX_ID_CHARS + 16,
+        |raw, _| parse_href(raw),
+    )
 }
 
 fn clean_title_single_line(raw: &str) -> Option<String> {
@@ -443,135 +420,6 @@ fn clip_wire_title(raw: &str) -> Option<String> {
         .take(SESSION_TITLE_MAX_CHARS.saturating_sub(1))
         .collect();
     Some(format!("{}…", truncated.trim_end()))
-}
-
-fn unescape(label: &str) -> String {
-    let mut out = String::with_capacity(label.len());
-    let mut chars = label.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\\' && chars.peek().is_some_and(char::is_ascii_punctuation) {
-            out.extend(chars.next());
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-fn find_spans(text: &str) -> Vec<Span> {
-    let bytes = text.as_bytes();
-    let mut spans = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        let at_line_start = i == 0 || bytes[i - 1] == b'\n';
-        if at_line_start {
-            if let Some(end) = fenced_block_end(text, i) {
-                i = end;
-                continue;
-            }
-        }
-        match bytes[i] {
-            b'\\' => i += 2,
-            b'`' => i = code_span_end(bytes, i),
-            b'[' if i > 0 && bytes[i - 1] == b'!' => i += 1,
-            b'[' => match reference_at(text, i) {
-                Some(span) => {
-                    i = span.range.end;
-                    spans.push(span);
-                }
-                None => i += 1,
-            },
-            _ => i += 1,
-        }
-    }
-    spans
-}
-
-fn fenced_block_end(text: &str, start: usize) -> Option<usize> {
-    let line = &text[start..];
-    let indent = line.bytes().take_while(|&byte| byte == b' ').count();
-    if indent > 3 {
-        return None;
-    }
-    let rest = &line[indent..];
-    let marker = rest
-        .bytes()
-        .next()
-        .filter(|&byte| byte == b'`' || byte == b'~')?;
-    let length = rest.bytes().take_while(|&byte| byte == marker).count();
-    if length < 3 {
-        return None;
-    }
-    let mut position = start + line.find('\n').map_or(line.len(), |newline| newline + 1);
-    while position < text.len() {
-        let next = text[position..]
-            .find('\n')
-            .map_or(text.len(), |newline| position + newline + 1);
-        let candidate = text[position..next].trim_start_matches(' ');
-        let run = candidate.bytes().take_while(|&byte| byte == marker).count();
-        if run >= length && candidate[run..].trim().is_empty() {
-            return Some(next);
-        }
-        position = next;
-    }
-    Some(text.len())
-}
-
-fn code_span_end(bytes: &[u8], start: usize) -> usize {
-    let length = bytes[start..]
-        .iter()
-        .take_while(|&&byte| byte == b'`')
-        .count();
-    let mut i = start + length;
-    while i < bytes.len() {
-        if bytes[i] != b'`' {
-            i += 1;
-            continue;
-        }
-        let run = bytes[i..].iter().take_while(|&&byte| byte == b'`').count();
-        if run == length {
-            return i + run;
-        }
-        i += run;
-    }
-    start + length
-}
-
-fn reference_at(text: &str, open: usize) -> Option<Span> {
-    let bytes = text.as_bytes();
-    let mut i = open + 1;
-    let label_start = i;
-    loop {
-        if i - label_start > MAX_LABEL_BYTES {
-            return None;
-        }
-        match *bytes.get(i)? {
-            b'\\' => i += 2,
-            b']' => break,
-            b'[' | b'\n' => return None,
-            _ => i += 1,
-        }
-    }
-    let label = label_start..i;
-    i += 1;
-    if *bytes.get(i)? != b'(' {
-        return None;
-    }
-    i += 1;
-    let target_start = i;
-    let reach = bytes
-        .len()
-        .min(target_start + PREFIX.len() + MAX_KIND_CHARS + 1 + MAX_ID_CHARS + 16);
-    let close = bytes[target_start..reach]
-        .iter()
-        .position(|&byte| byte == b')')?
-        + target_start;
-    let target = parse_href(&text[target_start..close])?;
-    Some(Span {
-        range: open..close + 1,
-        label,
-        target,
-    })
 }
 
 // ---------------------------------------------------------------- resolution & pinning
@@ -612,12 +460,12 @@ pub struct ResolutionIndex {
 
 impl ResolutionIndex {
     /// Build an index from local `AgentRegistry` records, live waiting session IDs, explicit titles,
-    /// and recent own history entries.
+    /// and compact own historical session summaries (`history::own_session_summaries`).
     pub fn from_local(
         records: &[AgentRecord],
         waiting_session_ids: &HashSet<String>,
         explicit_titles: &[StoredTitle],
-        history_entries: &[HistoryEntry],
+        history_summaries: &[OwnSessionSummary],
     ) -> Self {
         let mut index = Self::default();
         for rec in records {
@@ -682,48 +530,41 @@ impl ResolutionIndex {
                     in_registry: false,
                 });
         }
-        for h in history_entries {
-            if !crate::history::is_own(h) {
+        for summary in history_summaries {
+            let sid = summary.session_id.trim();
+            if sid.is_empty() {
                 continue;
             }
-            let Some(kind) = h.agent_kind.as_deref().and_then(AgentKind::parse) else {
-                continue;
-            };
-            let Some(sid) = h
-                .agent_session_id
+            let hist_title = summary
+                .session_title
                 .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
-                continue;
-            };
-            let hist_title = h.session_title.as_deref().and_then(clean_title_single_line);
+                .and_then(clean_title_single_line);
             index
                 .entries
-                .entry((kind, sid.to_string()))
+                .entry((summary.agent_kind, sid.to_string()))
                 .and_modify(|entry| {
                     if let Some(title) = hist_title.as_ref() {
                         let newer = entry
                             .historical_title
                             .as_ref()
-                            .is_none_or(|(ts, _)| h.timestamp_ms >= *ts);
+                            .is_none_or(|(ts, _)| summary.timestamp_ms >= *ts);
                         if newer {
-                            entry.historical_title = Some((h.timestamp_ms, title.clone()));
+                            entry.historical_title = Some((summary.timestamp_ms, title.clone()));
                         }
                     }
                 })
                 .or_insert_with(|| SessionEntry {
-                    kind,
+                    kind: summary.agent_kind,
                     session_id: sid.to_string(),
                     state: AgentRefState::Gone,
                     explicit_title: None,
                     observed_title: None,
                     spawn_label: None,
-                    historical_title: hist_title.map(|t| (h.timestamp_ms, t)),
+                    historical_title: hist_title.map(|t| (summary.timestamp_ms, t)),
                     parent_session_id: None,
                     supervisor_session_id: None,
                     cwd: None,
-                    last_activity: u64::try_from(h.timestamp_ms.max(0)).unwrap_or(0) / 1000,
+                    last_activity: u64::try_from(summary.timestamp_ms.max(0)).unwrap_or(0) / 1000,
                     in_registry: false,
                 });
         }
@@ -735,7 +576,7 @@ impl ResolutionIndex {
     pub fn load_local_from_disk() -> Self {
         let records = AgentRegistry::read_persisted_records();
         let explicit = crate::agents::session_titles::entries_snapshot();
-        let history = crate::history::load(None, true);
+        let history = crate::history::own_session_summaries();
         Self::from_local(&records, &HashSet::new(), &explicit, &history)
     }
 
@@ -866,7 +707,9 @@ impl ResolutionIndex {
         (!resolved.ambiguous).then_some(resolved.title).flatten()
     }
 
-    /// Build the candidate list for Desktop `@` mention (registry sessions only, newest first).
+    /// Build the candidate list for Desktop `@` mention (valid referenceable registry sessions only,
+    /// newest first). Peer collision sets include all entries in this index (live, explicit titles,
+    /// and historical own sessions) so generated short IDs never resolve ambiguously.
     pub fn mention_items(&self) -> Vec<AgentMentionItem> {
         let mut peers_by_kind: HashMap<AgentKind, Vec<&str>> = HashMap::new();
         for entry in self.entries.values() {
@@ -878,16 +721,20 @@ impl ResolutionIndex {
         let mut items: Vec<AgentMentionItem> = self
             .entries
             .values()
-            .filter(|entry| entry.in_registry && entry.state != AgentRefState::Gone)
-            .map(|entry| {
+            .filter(|entry| {
+                entry.in_registry
+                    && entry.state != AgentRefState::Gone
+                    && is_valid_id(&entry.session_id)
+            })
+            .filter_map(|entry| {
                 let peers = peers_by_kind
                     .get(&entry.kind)
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
                 let short = short_id(&entry.session_id, peers.iter().copied());
                 let title = entry.effective_title();
-                let reference = link(entry.kind, &short, title.as_deref());
-                AgentMentionItem {
+                let reference = try_link(entry.kind, &short, title.as_deref())?;
+                Some(AgentMentionItem {
                     kind: entry.kind,
                     session_id: entry.session_id.clone(),
                     short_id: short,
@@ -899,7 +746,7 @@ impl ResolutionIndex {
                     spawn_label: entry.spawn_label.clone(),
                     cwd: entry.cwd.clone(),
                     last_activity: entry.last_activity,
-                }
+                })
             })
             .collect();
         items.sort_by(|a, b| {
@@ -915,7 +762,6 @@ impl ResolutionIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{ChannelAction, MessagePrompt};
     use serde_json::Value;
 
     fn fixture() -> Value {
@@ -1046,38 +892,16 @@ mod tests {
     }
 
     fn sample_history(
-        kind: &str,
+        kind: AgentKind,
         session_id: &str,
         title: Option<&str>,
         timestamp_ms: i64,
-    ) -> HistoryEntry {
-        HistoryEntry {
-            winner_device: None,
-            device_name: None,
-            platform: None,
-            id: format!("h-{session_id}-{timestamp_ms}"),
-            timestamp_ms,
-            asked_at_ms: None,
-            project: "/work/app".into(),
-            source: "Codex".into(),
-            agent_kind: Some(kind.into()),
-            agent_session_id: Some(session_id.into()),
+    ) -> OwnSessionSummary {
+        OwnSessionSummary {
+            agent_kind: kind,
+            session_id: session_id.into(),
             session_title: title.map(str::to_string),
-            mcp_instance_id: None,
-            channel: "popup".into(),
-            action: ChannelAction::Send,
-            is_markdown: true,
-            message: MessagePrompt::default(),
-            questions: Vec::new(),
-            answers: Vec::new(),
-            annotations: Vec::new(),
-            attachment_annotations: Vec::new(),
-            draft: None,
-            r#async: false,
-            note_id: None,
-            away_report: false,
-            note_reply: None,
-            remote: None,
+            timestamp_ms,
         }
     }
 
@@ -1121,8 +945,13 @@ mod tests {
             },
         ];
         let history = vec![
-            sample_history("dsh", "ffff4444-hist", Some("Older title"), 1_000),
-            sample_history("dsh", "ffff4444-hist", Some("Newer history title"), 2_000),
+            sample_history(AgentKind::Dsh, "ffff4444-hist", Some("Older title"), 1_000),
+            sample_history(
+                AgentKind::Dsh,
+                "ffff4444-hist",
+                Some("Newer history title"),
+                2_000,
+            ),
         ];
 
         let index = ResolutionIndex::from_local(
@@ -1215,5 +1044,45 @@ mod tests {
         assert_eq!(view.title.as_deref(), Some("Fix login test"));
         assert_eq!(view.state, "working");
         assert!(!view.ambiguous);
+    }
+
+    #[test]
+    fn try_link_and_mention_items_skip_invalid_session_ids_and_avoid_history_collisions() {
+        assert!(try_link(AgentKind::Codex, "dev-relay:12345678", Some("Dev")).is_none());
+        assert!(try_link(AgentKind::Codex, "abc", Some("Too short")).is_none());
+        assert!(try_link(AgentKind::Codex, "abcd..ef", Some("DotDot")).is_none());
+        assert!(try_link(AgentKind::Codex, "abcd1234", Some("Valid")).is_some());
+
+        let valid = sample_record(
+            AgentKind::Codex,
+            "deadbeef-1111-4000-8000-000000000001",
+            AgentState::Working,
+        );
+        let dev_relay = sample_record(AgentKind::Codex, "dev-relay:9999", AgentState::Working);
+        let too_short = sample_record(AgentKind::Claude, "ab", AgentState::Idle);
+        // Historical session shares the first 8 chars ("deadbeef") with `valid`.
+        let hist = sample_history(
+            AgentKind::Codex,
+            "deadbeef-2222-4000-8000-000000000002",
+            Some("Old session"),
+            1_000,
+        );
+
+        let index = ResolutionIndex::from_local(
+            &[valid, dev_relay, too_short],
+            &HashSet::new(),
+            &[],
+            &[hist],
+        );
+        let items = index.mention_items();
+        assert_eq!(items.len(), 1, "invalid session IDs must be omitted");
+        assert_eq!(items[0].short_id, "deadbeef-1");
+        let parsed = target_of_reference(&items[0].reference).expect("generated ref must parse");
+        let resolved = index.resolve_raw(&parsed);
+        assert!(!resolved.ambiguous, "generated ref must resolve uniquely");
+        assert_eq!(
+            resolved.resolved_id.as_deref(),
+            Some("codex:deadbeef-1111-4000-8000-000000000001")
+        );
     }
 }

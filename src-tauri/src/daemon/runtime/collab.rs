@@ -358,44 +358,132 @@ fn session_ref_from_peers(
     session_id: &str,
     title: Option<&str>,
     spawn_label: Option<&str>,
-) -> (String, String) {
+) -> (String, Option<String>) {
     let short = crate::agent_refs::short_id(session_id, peers.iter().map(String::as_str));
     let label = title
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .or_else(|| spawn_label.map(str::trim).filter(|s| !s.is_empty()));
-    let reference = crate::agent_refs::link(kind, &short, label);
+    let reference = crate::agent_refs::is_valid_id(session_id)
+        .then(|| crate::agent_refs::try_link(kind, &short, label))
+        .flatten();
     (short, reference)
 }
 
-fn peers_for_kind_from_rows(rows: &[Value], kind: AgentKind) -> Vec<String> {
-    let mut ids: Vec<String> = rows
-        .iter()
-        .filter(|r| r["kind"].as_str() == Some(kind.as_str()))
-        .filter_map(|r| r["sessionId"].as_str().map(str::to_owned))
-        .collect();
-    for stored in crate::agents::session_titles::entries_snapshot() {
-        if stored.kind == kind && !ids.contains(&stored.session_id) {
-            ids.push(stored.session_id);
-        }
-    }
-    ids
+/// Cached per-kind session ID sets matching the 3-source universe (`AgentRegistry ∪
+/// session-titles.json ∪ own history.jsonl`) so every generated `shortId`/`ref` resolves uniquely.
+struct PeerIdCache {
+    by_kind: HashMap<AgentKind, Vec<String>>,
 }
 
-fn peers_for_kind_from_state(state: &ServerState, kind: AgentKind) -> Vec<String> {
-    let mut ids: Vec<String> = state
-        .agents
-        .records_snapshot()
-        .into_iter()
-        .filter(|r| r.kind == kind)
-        .map(|r| r.session_id)
-        .collect();
-    for stored in crate::agents::session_titles::entries_snapshot() {
-        if stored.kind == kind && !ids.contains(&stored.session_id) {
-            ids.push(stored.session_id);
+impl PeerIdCache {
+    fn from_live_ids(live: impl IntoIterator<Item = (AgentKind, String)>) -> Self {
+        let mut seen: HashMap<AgentKind, HashSet<String>> = HashMap::new();
+        let mut by_kind: HashMap<AgentKind, Vec<String>> = HashMap::new();
+        let mut push = |kind: AgentKind, id: String| {
+            if !id.is_empty() && seen.entry(kind).or_default().insert(id.clone()) {
+                by_kind.entry(kind).or_default().push(id);
+            }
+        };
+        for (kind, id) in live {
+            push(kind, id);
+        }
+        for stored in crate::agents::session_titles::entries_snapshot() {
+            push(stored.kind, stored.session_id);
+        }
+        for summary in crate::history::own_session_summaries() {
+            push(summary.agent_kind, summary.session_id);
+        }
+        Self { by_kind }
+    }
+
+    fn from_rows(rows: &[Value]) -> Self {
+        Self::from_live_ids(rows.iter().filter_map(|r| {
+            Some((
+                AgentKind::parse(r["kind"].as_str()?)?,
+                r["sessionId"].as_str()?.to_owned(),
+            ))
+        }))
+    }
+
+    fn from_records(records: &[crate::agents::registry::AgentRecord]) -> Self {
+        Self::from_live_ids(records.iter().map(|r| (r.kind, r.session_id.clone())))
+    }
+
+    fn peers(&self, kind: AgentKind) -> &[String] {
+        self.by_kind.get(&kind).map(Vec::as_slice).unwrap_or(&[])
+    }
+}
+
+/// Resolve a `--session` filter for `CollabAction::History`, accepting inline `agent-ref` links,
+/// bare `askhuman://agent/...` URLs, `kind:prefix`, or bare prefixes. Fails closed on ambiguity
+/// across both live sessions and evicted historical/audit sessions.
+fn resolve_history_session(state: &ServerState, raw: &str) -> Result<String, Value> {
+    let unwrapped = crate::agent_refs::target_of_reference(raw);
+    let candidate = unwrapped.as_deref().unwrap_or_else(|| raw.trim());
+    let snapshot = state.agents.snapshot();
+    let rows = snapshot.as_array().map(Vec::as_slice).unwrap_or(&[]);
+    match resolve_target(rows, candidate) {
+        Ok(row) => return Ok(row["sessionId"].as_str().unwrap_or(candidate).to_owned()),
+        Err(err) if err["code"].as_str() == Some("ambiguousTarget") => return Err(err),
+        Err(_) => {}
+    }
+
+    let (kind_filter, prefix) = match candidate.split_once(':') {
+        Some((k, id)) => match AgentKind::parse(k) {
+            Some(kind) => (Some(kind), id),
+            None => (None, candidate),
+        },
+        None => (None, candidate),
+    };
+    if prefix.is_empty() {
+        return Ok(candidate.to_owned());
+    }
+
+    let mut known: Vec<(Option<AgentKind>, String)> =
+        crate::agents::session_titles::entries_snapshot()
+            .into_iter()
+            .map(|stored| (Some(stored.kind), stored.session_id))
+            .collect();
+    known.extend(
+        crate::history::own_session_summaries()
+            .into_iter()
+            .map(|summary| (Some(summary.agent_kind), summary.session_id)),
+    );
+    known.extend(state.collab_audit.known_sessions());
+
+    let mut exact = None;
+    let mut prefix_matches: Vec<String> = Vec::new();
+    let mut seen = HashSet::new();
+    for (entry_kind, sid) in known {
+        if let Some(want) = kind_filter {
+            if entry_kind != Some(want) {
+                continue;
+            }
+        }
+        if sid == prefix {
+            exact = Some(sid);
+            break;
+        }
+        if sid.starts_with(prefix) && seen.insert(sid.clone()) {
+            prefix_matches.push(sid);
         }
     }
-    ids
+    if let Some(sid) = exact {
+        return Ok(sid);
+    }
+    match prefix_matches.as_slice() {
+        [only] => Ok(only.clone()),
+        [] => Ok(prefix.to_owned()),
+        _ => {
+            prefix_matches.sort();
+            Err(json!({
+                "ok": false,
+                "code": "ambiguousTarget",
+                "candidates": prefix_matches,
+            }))
+        }
+    }
 }
 
 fn list(
@@ -454,7 +542,7 @@ fn list(
         rows = tree_rows;
     }
     let counts = state.registry.pending_inbox_counts();
-    let mut peers_cache: HashMap<AgentKind, Vec<String>> = HashMap::new();
+    let peers_cache = PeerIdCache::from_rows(source);
     let sessions: Vec<_> = rows
         .into_iter()
         .take(limit)
@@ -463,18 +551,17 @@ fn list(
             let mut item = status(state, r);
             item.as_object_mut().unwrap().remove("lastTurnResult");
             let (kind, id) = key(r);
-            let peers = peers_cache
-                .entry(kind)
-                .or_insert_with(|| peers_for_kind_from_rows(source, kind));
             let (short, reference) = session_ref_from_peers(
-                peers,
+                peers_cache.peers(kind),
                 kind,
                 id,
                 r["title"].as_str(),
                 r["spawnLabel"].as_str(),
             );
             item["shortId"] = json!(short);
-            item["ref"] = json!(reference);
+            if let Some(reference) = reference {
+                item["ref"] = json!(reference);
+            }
             item["isSelf"] = json!(caller.is_self(r));
             item["pendingInboxCount"] = json!(counts.get(id).copied().unwrap_or_default());
             if let Some(entry) = state.registry.supervised_for_child(kind,id).first() {
@@ -548,9 +635,9 @@ async fn read(
         result["transcriptError"] = json!(error);
         (vec![], 0, false)
     });
-    let peers = peers_for_kind_from_rows(rows, kind);
+    let peers_cache = PeerIdCache::from_rows(rows);
     let (short, reference) = session_ref_from_peers(
-        &peers,
+        peers_cache.peers(kind),
         kind,
         id,
         r["title"].as_str(),
@@ -558,11 +645,15 @@ async fn read(
     );
     let mut status_obj = status(state, r);
     status_obj["shortId"] = json!(short);
-    status_obj["ref"] = json!(reference);
-    result["ref"] = json!(reference);
+    if let Some(reference) = reference {
+        status_obj["ref"] = json!(reference);
+        result["ref"] = json!(reference);
+    }
     result["status"] = status_obj;
     if let Some(entry) = state.registry.supervised_for_child(kind, id).first() {
-        result["pendingRequest"] = request_view(state, entry, true, false);
+        let records = state.agents.records_snapshot();
+        result["pendingRequest"] =
+            request_view_with_cache(state, entry, true, false, &records, &peers_cache);
     }
     result["messages"] = json!(tail);
     result["clipped"] = json!(clipped);
@@ -2930,13 +3021,21 @@ async fn spawn(
         "sessionId":started.session_id,"launchId":started.launch_id,"placementLabel":started.placement_label,
         "parentSessionId":parent_id,"supervisorSessionId":supervisor.map(|(_,id)|id),"spawnDepth":depth});
     if let Some(sid) = started.session_id.as_deref() {
-        let peers = peers_for_kind_from_state(state, agent);
+        let records = state.agents.records_snapshot();
+        let peers_cache = PeerIdCache::from_records(&records);
         let live_title = state.agents.cached_session_title(agent, sid);
         let title_hint = live_title.as_deref().or(entry.title.as_deref());
-        let (short, reference) =
-            session_ref_from_peers(&peers, agent, sid, title_hint, entry.spawn_label.as_deref());
+        let (short, reference) = session_ref_from_peers(
+            peers_cache.peers(agent),
+            agent,
+            sid,
+            title_hint,
+            entry.spawn_label.as_deref(),
+        );
         result["shortId"] = json!(short);
-        result["ref"] = json!(reference);
+        if let Some(reference) = reference {
+            result["ref"] = json!(reference);
+        }
     }
     if let Some((trust_reason, notice)) = waiting_trust {
         result["waitingTrust"] = json!(true);
@@ -3002,20 +3101,13 @@ pub(super) async fn handle(
         }
         CollabAction::Reply { .. } => Ok(reply(state, &caller, action)),
         CollabAction::History { session, limit } => {
-            let resolved_session = session.as_deref().map(|raw| {
-                let unwrapped = crate::agent_refs::target_of_reference(raw);
-                let candidate = unwrapped.as_deref().unwrap_or_else(|| raw.trim());
-                let snapshot = state.agents.snapshot();
-                let rows = snapshot.as_array().map(Vec::as_slice).unwrap_or(&[]);
-                if let Ok(row) = resolve_target(rows, candidate) {
-                    row["sessionId"].as_str().unwrap_or(candidate).to_owned()
-                } else if let Some((_, sid)) = unwrapped.as_deref().and_then(|k| k.split_once(':'))
-                {
-                    sid.to_owned()
-                } else {
-                    candidate.to_owned()
-                }
-            });
+            let resolved_session = match session.as_deref() {
+                Some(raw) => match resolve_history_session(state, raw) {
+                    Ok(sid) => Some(sid),
+                    Err(err) => return Ok(err),
+                },
+                None => None,
+            };
             let rows = state
                 .collab_audit
                 .query(resolved_session.as_deref(), limit.unwrap_or(30))
@@ -5511,7 +5603,14 @@ fn reply_example(id: &str, request: &AskRequest, mcp: bool) -> String {
     }
 }
 
-fn request_view(state: &ServerState, entry: &RequestEntry, full: bool, mcp: bool) -> Value {
+fn request_view_with_cache(
+    state: &ServerState,
+    entry: &RequestEntry,
+    full: bool,
+    mcp: bool,
+    records: &[crate::agents::registry::AgentRecord],
+    peers_cache: &PeerIdCache,
+) -> Value {
     let req = entry.request();
     let child = child_of(entry);
     let mut clipped = false;
@@ -5540,29 +5639,30 @@ fn request_view(state: &ServerState, entry: &RequestEntry, full: bool, mcp: bool
         })
         .collect();
     let child_title = state.agents.cached_session_title(child.0, &child.1);
-    let child_spawn_label = state
-        .agents
-        .records_snapshot()
-        .into_iter()
+    let child_spawn_label = records
+        .iter()
         .find(|r| r.kind == child.0 && r.session_id == child.1)
-        .and_then(|r| r.spawn_label);
-    let peers = peers_for_kind_from_state(state, child.0);
+        .and_then(|r| r.spawn_label.as_deref());
     let (_, child_ref) = session_ref_from_peers(
-        &peers,
+        peers_cache.peers(child.0),
         child.0,
         &child.1,
         child_title.as_deref(),
-        child_spawn_label.as_deref(),
+        child_spawn_label,
     );
-    json!({
+    let mut view = json!({
         "reqId":entry.request_id, "childKind":child.0, "childSessionId":child.1,
-        "childTitle":child_title, "ref":child_ref,
+        "childTitle":child_title,
         "kind":request_kind(entry), "createdAt":entry.show.created_at_ms,
         "message":message, "clipped":clipped, "single":req.single, "selectOnly":req.select_only,
         "questions":questions, "files":req.message.files.iter().map(|f| &f.path).collect::<Vec<_>>(),
         "reworkRound":state.collab_supervision.rounds(&child),
         "replyExample":reply_example(&entry.request_id,req,mcp)
-    })
+    });
+    if let Some(child_ref) = child_ref {
+        view["ref"] = json!(child_ref);
+    }
+    view
 }
 
 pub(super) fn gui_read_supervisor_inbox(
@@ -5571,12 +5671,14 @@ pub(super) fn gui_read_supervisor_inbox(
     id: &str,
 ) -> Value {
     let _routing = state.collab_supervision.routing.lock().unwrap();
+    let records = state.agents.records_snapshot();
+    let peers_cache = PeerIdCache::from_records(&records);
     let items: Vec<_> = state
         .registry
         .supervised_requests_for(kind, id)
         .iter()
         .map(|e| {
-            let mut item = request_view(state, e, false, false);
+            let mut item = request_view_with_cache(state, e, false, false, &records, &peers_cache);
             let fields = item.as_object_mut().unwrap();
             let request_id = fields.remove("reqId").unwrap();
             fields.insert("requestId".into(), request_id);
@@ -5600,31 +5702,32 @@ fn inbox(
         return error("agentRequired");
     };
     let mut routing = state.collab_supervision.routing.lock().unwrap();
+    let records = state.agents.records_snapshot();
+    let peers_cache = PeerIdCache::from_records(&records);
     let items: Vec<_> = state
         .registry
         .supervised_requests_for(sup.0, &sup.1)
         .iter()
         .filter(|e| id.is_none_or(|id| id == e.request_id))
-        .map(|e| request_view(state, e, full, mcp))
+        .map(|e| request_view_with_cache(state, e, full, mcp, &records, &peers_cache))
         .collect();
     let notices: Vec<Value> = state
         .collab_supervision
         .drain_notices(sup.0, &sup.1)
         .into_iter()
         .map(|notice| {
-            let peers = peers_for_kind_from_state(state, notice.child_kind);
             let live_title = state
                 .agents
                 .cached_session_title(notice.child_kind, &notice.child_session_id);
             let (_, reference) = session_ref_from_peers(
-                &peers,
+                peers_cache.peers(notice.child_kind),
                 notice.child_kind,
                 &notice.child_session_id,
                 live_title.as_deref().or(notice.child_title.as_deref()),
                 None,
             );
             let mut val = json!(notice);
-            if let Some(obj) = val.as_object_mut() {
+            if let (Some(obj), Some(reference)) = (val.as_object_mut(), reference) {
                 obj.insert("ref".into(), json!(reference));
             }
             val
@@ -7333,6 +7436,98 @@ mod tests {
             cases.map(|(_, _, wake)| json!([wake, wake, wake])),
             "read, list --all, wait"
         );
+    }
+
+    #[test]
+    fn list_omits_ref_for_invalid_session_ids_and_history_session_fails_closed_on_ambiguity() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        // Session ID containing ':' cannot form a valid `askhuman://agent/<kind>:<id>` link.
+        state.agents.apply_event(
+            AgentKind::Codex,
+            LifecycleEvent::TurnStart,
+            "dev-relay:12345678",
+            None,
+            None,
+            100,
+        );
+        // Two live sessions sharing prefix "ambig" trigger fail-closed ambiguity.
+        state.agents.apply_event(
+            AgentKind::Claude,
+            LifecycleEvent::TurnStart,
+            "ambig-1111-first",
+            None,
+            None,
+            100,
+        );
+        state.agents.apply_event(
+            AgentKind::Claude,
+            LifecycleEvent::TurnStart,
+            "ambig-2222-second",
+            None,
+            None,
+            100,
+        );
+        let caller = VerifiedCaller::HumanScript;
+        let snapshot = state.agents.snapshot();
+        let rows = snapshot.as_array().unwrap();
+        let listed = list(&state, &caller, rows, true, false, None, 50);
+        let invalid_row = listed["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["sessionId"] == "dev-relay:12345678")
+            .expect("dev-relay session row");
+        assert!(
+            invalid_row.get("ref").is_none(),
+            "invalid sessionId must not emit a broken ref: {invalid_row}"
+        );
+
+        // Live ambiguous prefix fails closed in history resolution.
+        let ambig_err = resolve_history_session(&state, "claude:ambig").unwrap_err();
+        assert_eq!(ambig_err["ok"], false);
+        assert_eq!(ambig_err["code"], "ambiguousTarget");
+
+        // Evicted session only present in collab_audit resolves via ref link prefix.
+        let evicted_id = "0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b";
+        let audit_row: crate::agents::collab::PeerAuditEntry = serde_json::from_value(json!({
+            "id": "aud-1",
+            "at": 100,
+            "fromLabel": "parent",
+            "fromKind": "codex",
+            "fromSessionId": "parent-0001",
+            "toKind": "codex",
+            "toSessionId": evicted_id,
+            "action": "send",
+            "summary": "run tests",
+            "outcome": "delivered"
+        }))
+        .unwrap();
+        state.collab_audit.append(audit_row).unwrap();
+        let ref_link = "[Worker](askhuman://agent/codex:0195a1b2-3c4d-7e8f)";
+        assert_eq!(
+            resolve_history_session(&state, ref_link).unwrap(),
+            evicted_id
+        );
+
+        // Second evicted audit session with colliding prefix causes fail-closed ambiguity.
+        let audit_row2: crate::agents::collab::PeerAuditEntry = serde_json::from_value(json!({
+            "id": "aud-2",
+            "at": 101,
+            "fromLabel": "parent",
+            "fromKind": "codex",
+            "fromSessionId": "parent-0001",
+            "toKind": "codex",
+            "toSessionId": "0195a1b2-3c4d-7e8f-9999-ffffffffffff",
+            "action": "send",
+            "summary": "run tests 2",
+            "outcome": "delivered"
+        }))
+        .unwrap();
+        state.collab_audit.append(audit_row2).unwrap();
+        let evicted_ambig = resolve_history_session(&state, ref_link).unwrap_err();
+        assert_eq!(evicted_ambig["ok"], false);
+        assert_eq!(evicted_ambig["code"], "ambiguousTarget");
     }
 
     #[tokio::test]

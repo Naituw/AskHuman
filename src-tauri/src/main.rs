@@ -96,6 +96,7 @@ mod preview_line;
 mod project;
 mod project_info;
 mod prompts;
+mod ref_markdown;
 mod secrets;
 mod select;
 mod shell_safety;

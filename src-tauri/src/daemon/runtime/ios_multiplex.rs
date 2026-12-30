@@ -755,6 +755,7 @@ impl RemoteBridge {
             .unwrap()
             .hosts
             .get(origin)
+            .filter(|h| h.online)
             .map(|h| h.agents.clone())
     }
     pub(super) fn away(&self, origin: &str, state: &wire::AwayState) {

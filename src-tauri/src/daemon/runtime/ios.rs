@@ -1086,7 +1086,7 @@ pub(super) fn live_agent_ref_index(state: &ServerState) -> crate::agent_refs::Re
         .map(|(sid, _, _)| sid)
         .collect();
     let explicit = crate::agents::session_titles::entries_snapshot();
-    let history = crate::history::load(None, true);
+    let history = crate::history::own_session_summaries();
     crate::agent_refs::ResolutionIndex::from_local(&records, &waiting, &explicit, &history)
 }
 

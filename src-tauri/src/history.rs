@@ -285,6 +285,55 @@ pub fn load(project: Option<&str>, all: bool) -> Vec<HistoryEntry> {
     load_at(&paths::history_file(), project, all)
 }
 
+/// Compact projection of one own historical Agent session (no message bodies, questions, or attachments).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnSessionSummary {
+    pub agent_kind: crate::agents::AgentKind,
+    pub session_id: String,
+    pub session_title: Option<String>,
+    pub timestamp_ms: i64,
+}
+
+impl OwnSessionSummary {
+    pub(crate) fn from_entry(entry: &HistoryEntry) -> Option<Self> {
+        if !is_own(entry) {
+            return None;
+        }
+        let agent_kind = entry
+            .agent_kind
+            .as_deref()
+            .and_then(crate::agents::AgentKind::parse)?;
+        let session_id = entry
+            .agent_session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?
+            .to_string();
+        let session_title = entry
+            .session_title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        Some(Self {
+            agent_kind,
+            session_id,
+            session_title,
+            timestamp_ms: entry.timestamp_ms,
+        })
+    }
+}
+
+/// Deduplicated summaries of this Mac's own historical Agent sessions from the cached snapshot,
+/// avoiding cloning full [`HistoryEntry`] message bodies or attachments.
+pub fn own_session_summaries() -> Vec<OwnSessionSummary> {
+    own_session_summaries_at(&paths::history_file())
+}
+
+pub(crate) fn own_session_summaries_at(path: &Path) -> Vec<OwnSessionSummary> {
+    snapshot_for_window(path).own_sessions.clone()
+}
+
 /// Whether any recorded reply came from a real Agent (`agent_kind` set). A question typed by hand
 /// in a terminal carries no Agent family, so it does not count. Used as evidence by the setup
 /// wizard's "Agent domain already decided" check.
@@ -1018,6 +1067,7 @@ pub(crate) struct HistorySnapshot {
     pub(crate) entries: Vec<HistoryEntry>,
     pub(crate) projects: Vec<ProjectInfo>,
     pub(crate) requests: RequestIndex,
+    pub(crate) own_sessions: Vec<OwnSessionSummary>,
     has_own_agent_origin: bool,
     id_index: HashMap<String, usize>,
     attachments: HashMap<String, Vec<FileAttachment>>,
@@ -1060,11 +1110,30 @@ impl HistorySnapshot {
                 entry
             })
             .collect();
+        let mut own_session_index: HashMap<(crate::agents::AgentKind, String), usize> =
+            HashMap::new();
+        let mut own_sessions: Vec<OwnSessionSummary> = Vec::new();
+        for entry in &entries {
+            let Some(summary) = OwnSessionSummary::from_entry(entry) else {
+                continue;
+            };
+            let key = (summary.agent_kind, summary.session_id.clone());
+            if let Some(&idx) = own_session_index.get(&key) {
+                // `entries` is sorted newest-first, so only fill title if newer entries lacked one.
+                if own_sessions[idx].session_title.is_none() && summary.session_title.is_some() {
+                    own_sessions[idx].session_title = summary.session_title;
+                }
+            } else {
+                own_session_index.insert(key, own_sessions.len());
+                own_sessions.push(summary);
+            }
+        }
         Self {
             revision,
             requests: RequestIndex::new(&entries),
             entries,
             projects,
+            own_sessions,
             has_own_agent_origin,
             id_index,
             attachments,

@@ -1243,11 +1243,12 @@ pub async fn agent_mention_list(
     tauri::async_runtime::spawn_blocking(|| {
         let records = crate::agents::registry::AgentRegistry::read_persisted_records();
         let explicit = crate::agents::session_titles::entries_snapshot();
+        let history = crate::history::own_session_summaries();
         crate::agent_refs::ResolutionIndex::from_local(
             &records,
             &std::collections::HashSet::new(),
             &explicit,
-            &[],
+            &history,
         )
         .mention_items()
     })
