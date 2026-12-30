@@ -1063,12 +1063,16 @@ public final class AppStore {
         return drafts.hasDraft(key: id)
     }
 
-    /// The request shown first at the top of Inbox (newest project group, first projected row).
+    /// The request shown first at the top of Inbox under the active filter, falling back to `.all`
+    /// if the active filter currently has no matching items.
     public var topVisibleInboxItem: InboxItem? {
-        inboxSections(filter: .all)
-            .lazy
-            .compactMap { self.requestPages($0.items).rows.first?.anchor }
-            .first
+        func firstRow(for targetFilter: InboxFilter) -> InboxItem? {
+            inboxSections(filter: targetFilter)
+                .lazy
+                .compactMap { self.requestPages($0.items).rows.first?.anchor }
+                .first
+        }
+        return firstRow(for: filter) ?? (filter == .all ? nil : firstRow(for: .all))
     }
 
     /// A row can stand for several cards. The placement anchor is for navigation only.

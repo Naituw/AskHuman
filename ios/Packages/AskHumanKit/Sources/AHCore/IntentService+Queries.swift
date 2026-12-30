@@ -118,8 +118,6 @@ public struct PendingQuestionSnapshot: Identifiable, Sendable, Equatable {
     public var kind: String
     public var isNote: Bool
     public var isAwayReport: Bool
-    /// `false` only while an `ask` request's full body has not hydrated yet (`view == nil`).
-    public var isClassificationKnown: Bool
     public var isEscalated: Bool
     public var createdAt: Date
 
@@ -137,7 +135,6 @@ public struct PendingQuestionSnapshot: Identifiable, Sendable, Equatable {
         self.kind = item.summary.kind
         self.isNote = item.view?.ask?.isNote == true
         self.isAwayReport = item.view?.ask?.awayReport == true
-        self.isClassificationKnown = item.summary.kind != "ask" || item.view != nil
         self.isEscalated = item.view?.escalated ?? item.summary.escalated
         self.createdAt = item.createdAt
     }
@@ -156,7 +153,6 @@ public struct PendingQuestionSnapshot: Identifiable, Sendable, Equatable {
         self.kind = cached.summary.kind
         self.isNote = cached.view?.ask?.isNote == true
         self.isAwayReport = cached.view?.ask?.awayReport == true
-        self.isClassificationKnown = cached.summary.kind != "ask" || cached.view != nil
         self.isEscalated = cached.view?.escalated ?? cached.summary.escalated
         self.createdAt = Date(timeIntervalSince1970: TimeInterval(cached.summary.createdAt) / 1000)
     }
@@ -723,11 +719,12 @@ extension IntentService {
             }
 
             // Distinguish accepted note receipts from items that were lost/expired/answered elsewhere
-            // using the authoritative HistoryEntry recorded by PhoneEngine on settlement.
+            // using the authoritative HistoryEntry recorded by the backend (works in PhoneEngine and MockBackend).
             var acknowledged = 0
             var alreadyResolved = 0
             if !settledIds.isEmpty {
-                let historyById = Dictionary(store.history().map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                let historyEntries = await backend.history()
+                let historyById = Dictionary(historyEntries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
                 for id in settledIds {
                     if let entry = historyById[id], entry.outcome == .answered && entry.by == nil {
                         acknowledged += 1

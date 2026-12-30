@@ -429,16 +429,16 @@ enum IntentFormatting {
         let count = report.items.count
         var parts: [String] = []
         if includeNotes {
-            if count == 0 {
-                parts.append(String(localized: "No pending requests."))
-            } else {
+            if count > 0 {
                 parts.append(String(localized: "\(count) pending requests."))
+            } else if report.unclassifiedCount == 0 {
+                parts.append(String(localized: "No pending requests."))
             }
         } else {
-            if count == 0 {
-                parts.append(String(localized: "No pending questions."))
-            } else {
+            if count > 0 {
                 parts.append(String(localized: "\(count) pending questions."))
+            } else if report.unclassifiedCount == 0 {
+                parts.append(String(localized: "No pending questions."))
             }
         }
         if report.unclassifiedCount > 0 {
@@ -487,7 +487,7 @@ enum IntentFormatting {
             return IntentDialog("\(openTotal) open todos in \(name).")
         }
 
-        if openTotal == 0 && doneShown == 0 {
+        if openTotal == 0 && doneShown == 0 && doneTotal == 0 {
             return IntentDialog("No todos in \(name).")
         }
         if openTotal == 0 {
@@ -503,12 +503,10 @@ enum IntentFormatting {
         } else {
             parts.append(String(localized: "\(openTotal) open todos in \(name)."))
         }
-        if doneShown > 0 {
-            if doneTotal > UInt64(doneShown) {
-                parts.append(String(localized: "Showing \(doneShown) of \(doneTotal) completed."))
-            } else {
-                parts.append(String(localized: "\(doneShown) completed."))
-            }
+        if doneTotal > UInt64(doneShown) {
+            parts.append(String(localized: "Showing \(doneShown) of \(doneTotal) completed."))
+        } else if doneShown > 0 {
+            parts.append(String(localized: "\(doneShown) completed."))
         }
         return IntentDialogHelper.dialog(parts.joined(separator: " "))
     }

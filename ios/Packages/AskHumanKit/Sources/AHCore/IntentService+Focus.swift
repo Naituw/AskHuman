@@ -186,7 +186,11 @@ extension IntentService {
                     for id in priorAlwaysRestoreIds {
                         guard snapshot.readyMacIds.contains(id), let mac = macsById[id] else {
                             unreachableMacIds.append(id)
-                            if let record = priorDevices[id] { nextAppliedDevices[id] = record }
+                            if var record = priorDevices[id] {
+                                record.previousMode = "normal"
+                                record.previousNote = nil
+                                nextAppliedDevices[id] = record
+                            }
                             continue
                         }
                         guard mac.caps.away else { continue }
@@ -201,7 +205,11 @@ extension IntentService {
                             changedMacIds.append(id)
                         } catch {
                             unreachableMacIds.append(id)
-                            if let record = priorDevices[id] { nextAppliedDevices[id] = record }
+                            if var record = priorDevices[id] {
+                                record.previousMode = "normal"
+                                record.previousNote = nil
+                                nextAppliedDevices[id] = record
+                            }
                         }
                     }
 
@@ -349,71 +357,93 @@ extension IntentService {
         // 2. Restore computer modes only when needed (skip network if no devices were changed and not always-reset).
         let allDevices = await pairedDevices()
         let allIds = Set(allDevices.map(\.id))
-        let restoreIds: [String]
-        let leaseArg: Set<String>?
+        let alwaysRestoreOrdered: [String]
         if saved.alwaysRestoreNormal {
             if let targets = saved.targetMacIds, !targets.isEmpty {
-                restoreIds = targets.filter { allIds.contains($0) }
-                leaseArg = Set(restoreIds)
+                alwaysRestoreOrdered = targets.filter { allIds.contains($0) }
             } else {
-                restoreIds = allDevices.map(\.id)
-                leaseArg = nil
+                alwaysRestoreOrdered = allDevices.map(\.id)
             }
         } else {
-            restoreIds = saved.appliedDevices.keys.filter { allIds.contains($0) }.sorted()
-            leaseArg = Set(restoreIds)
+            alwaysRestoreOrdered = []
         }
+        let alwaysRestoreSet = Set(alwaysRestoreOrdered)
+        // Also smart-restore any carried-over Focus-owned devices outside a subset `targetMacIds`.
+        let smartRestoreIds = saved.appliedDevices.keys
+            .filter { allIds.contains($0) && !alwaysRestoreSet.contains($0) }
+            .sorted()
+        let restoreIds = alwaysRestoreOrdered + smartRestoreIds
+        let leaseArg: Set<String>? = (saved.alwaysRestoreNormal && (saved.targetMacIds?.isEmpty ?? true))
+            ? nil
+            : Set(restoreIds)
 
         var remainingAppliedDevices: [String: FocusAppliedDevice] = [:]
+        var remainingAlwaysRestoreIds: [String] = []
         if !restoreIds.isEmpty {
             try await backend.withBackgroundLease(macIds: leaseArg, readiness: .away, timeout: timeout) { snapshot in
                 let macsById = Dictionary(snapshot.state.macs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-                for id in restoreIds {
+                for id in alwaysRestoreOrdered {
                     guard snapshot.readyMacIds.contains(id), let mac = macsById[id] else {
                         unreachableMacIds.append(id)
-                        if let record = saved.appliedDevices[id] { remainingAppliedDevices[id] = record }
+                        remainingAlwaysRestoreIds.append(id)
+                        if var record = saved.appliedDevices[id] {
+                            record.previousMode = "normal"
+                            record.previousNote = nil
+                            remainingAppliedDevices[id] = record
+                        }
                         continue
                     }
                     guard mac.caps.away else { continue }
                     let remaining = max(2, timeout - clock.now().timeIntervalSince(startedAt))
-                    if saved.alwaysRestoreNormal {
-                        let current = Self.computerMode(of: mac)
-                        guard current != .normal else { continue }
-                        let muteAll: Bool? = mac.away?.muteAll != nil ? false : nil
-                        do {
-                            _ = try await backend.setAwayConfirmed(
-                                macId: id, on: false, note: nil, muteAll: muteAll, timeout: remaining
-                            )
-                            changedMacIds.append(id)
-                        } catch {
-                            unreachableMacIds.append(id)
-                            if let record = saved.appliedDevices[id] { remainingAppliedDevices[id] = record }
-                        }
-                    } else if let record = saved.appliedDevices[id] {
-                        switch await smartRestoreDevice(mac: mac, record: record, timeout: remaining) {
-                        case .restored:
-                            changedMacIds.append(id)
-                        case .skippedManual:
-                            skippedManualMacIds.append(id)
-                        case .failed:
-                            unreachableMacIds.append(id)
+                    let current = Self.computerMode(of: mac)
+                    guard current != .normal else { continue }
+                    let muteAll: Bool? = mac.away?.muteAll != nil ? false : nil
+                    do {
+                        _ = try await backend.setAwayConfirmed(
+                            macId: id, on: false, note: nil, muteAll: muteAll, timeout: remaining
+                        )
+                        changedMacIds.append(id)
+                    } catch {
+                        unreachableMacIds.append(id)
+                        remainingAlwaysRestoreIds.append(id)
+                        if var record = saved.appliedDevices[id] {
+                            record.previousMode = "normal"
+                            record.previousNote = nil
                             remainingAppliedDevices[id] = record
                         }
+                    }
+                }
+                for id in smartRestoreIds {
+                    guard let record = saved.appliedDevices[id] else { continue }
+                    guard snapshot.readyMacIds.contains(id), let mac = macsById[id] else {
+                        unreachableMacIds.append(id)
+                        remainingAppliedDevices[id] = record
+                        continue
+                    }
+                    let remaining = max(2, timeout - clock.now().timeIntervalSince(startedAt))
+                    switch await smartRestoreDevice(mac: mac, record: record, timeout: remaining) {
+                    case .restored:
+                        changedMacIds.append(id)
+                    case .skippedManual:
+                        skippedManualMacIds.append(id)
+                    case .failed:
+                        unreachableMacIds.append(id)
+                        remainingAppliedDevices[id] = record
                     }
                 }
             }
         }
 
-        if remainingAppliedDevices.isEmpty {
+        if remainingAppliedDevices.isEmpty && remainingAlwaysRestoreIds.isEmpty {
             store.saveFocusFilterState(nil)
         } else {
-            // Retain only unreachable Focus-applied devices so later Focus transitions can still
-            // smart-restore them without leaving an unconditional `alwaysRestoreNormal` armed.
+            // Preserve each unreachable device's exact restore intent: failed `alwaysReturnToNormal`
+            // targets stay scoped to `.normal` reset, while failed smart-restore devices keep their records.
             store.saveFocusFilterState(FocusFilterState(
                 appliedDevices: remainingAppliedDevices,
                 urgentNotificationsOverride: nil,
-                alwaysRestoreNormal: false,
-                targetMacIds: nil,
+                alwaysRestoreNormal: !remainingAlwaysRestoreIds.isEmpty,
+                targetMacIds: remainingAlwaysRestoreIds.isEmpty ? nil : remainingAlwaysRestoreIds,
                 updatedAt: clock.now()
             ))
         }

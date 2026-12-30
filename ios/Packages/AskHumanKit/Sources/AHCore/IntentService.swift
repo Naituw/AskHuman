@@ -19,6 +19,10 @@ public final class IntentPreferences: @unchecked Sendable {
             .flatMap { try? JSONDecoder().decode(QuickTodoTarget.self, from: $0) }
     }
 
+    public func clearQuickTodoTarget() {
+        defaults.removeObject(forKey: QuickTodoComposer.targetDefaultsKey)
+    }
+
     public func todoModes() -> [String: TodoMode] {
         guard let data = defaults.data(forKey: TodosStore.modesKey),
               let raw = try? JSONDecoder().decode([String: String].self, from: data)

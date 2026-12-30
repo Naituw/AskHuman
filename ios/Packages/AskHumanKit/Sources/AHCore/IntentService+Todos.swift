@@ -136,7 +136,10 @@ public struct TodoItemSnapshot: Identifiable, Sendable, Equatable {
     public var text: String
     public var project: TodoProjectTarget
     public var isCompleted: Bool
+    /// Active claim agent on a pending todo (`nil` for completed items).
     public var claimedBy: String?
+    /// Agent that completed a finished todo (`nil` for pending items).
+    public var doneBy: String?
     public var reminderOnly: Bool
 
     public static func entityId(projectEntityId: String, todoId: String) -> String {
@@ -150,6 +153,7 @@ public struct TodoItemSnapshot: Identifiable, Sendable, Equatable {
         self.project = project
         self.isCompleted = false
         self.claimedBy = item.claimedBy
+        self.doneBy = nil
         self.reminderOnly = item.reminderOnly
     }
 
@@ -159,7 +163,8 @@ public struct TodoItemSnapshot: Identifiable, Sendable, Equatable {
         self.text = item.text
         self.project = project
         self.isCompleted = true
-        self.claimedBy = item.doneBy
+        self.claimedBy = nil
+        self.doneBy = item.doneBy
         self.reminderOnly = false
     }
 }
@@ -192,36 +197,76 @@ public enum CompleteTodoOutcome: Sendable, Equatable {
 }
 
 extension IntentService {
-    /// Whether any per-Mac `TodoProjects` snapshot is cached locally on disk.
-    public func hasCachedTodoProjects() -> Bool {
-        !store.todoProjectSnapshots().isEmpty
+    /// Whether any currently paired Mac has a locally cached `TodoProjects` snapshot.
+    public func hasCachedTodoProjects() async -> Bool {
+        let pairedIds = Set(await pairedDevices().map(\.id))
+        guard !pairedIds.isEmpty else { return false }
+        return store.todoProjectSnapshots().keys.contains { pairedIds.contains($0) }
+    }
+
+    /// Paired Macs that support Todos (`caps.todos == true`) and do not yet have any cached snapshot.
+    public func missingTodoSnapshotMacIds() async -> [String] {
+        let devices = await pairedDevices()
+        let cachedIds = Set(store.todoProjectSnapshots().keys)
+        return devices.filter { $0.caps.todos && !cachedIds.contains($0.id) }.map(\.id)
     }
 
     /// Flat list of all projected Todo projects across cached per-Mac snapshots (including empty
-    /// projects and a valid remembered Quick Todo target), used for `entities(for:)` resolution.
+    /// projects and a valid remembered Quick Todo target).
     public func cachedProjectedTodoProjects() async -> [ProjectedTodoProject] {
         let context = await todoProjectionContext()
-        var byId: [String: ProjectedTodoProject] = [:]
-        var ordered: [ProjectedTodoProject] = []
-        for source in context.sources {
-            let sections = TodoRows.sections(listed: source.listed, source: source.kind, query: "", emptyExpanded: true)
-            for section in sections {
-                for listed in section.rows {
-                    let projected = ProjectedTodoProject(listed: listed, source: source.kind)
-                    if byId[projected.id] == nil {
-                        byId[projected.id] = projected
-                        ordered.append(projected)
-                    }
+        let built = buildTodoProjection(context: context, query: "", includeEmpty: true)
+        var out = built.orderedItems
+        if let validDefault = validQuickTodoTarget(devices: context.devices) {
+            let defaultId = TodoProjectTarget(quickTarget: validDefault).entityId
+            let matchedExisting = built.byId[defaultId] != nil
+                || (!validDefault.viaICloud && built.byMacProject[Self.macProjectLookupKey(validDefault.macId, validDefault.projectId)] != nil)
+            if !matchedExisting && shouldSynthesizeDefault(validDefault, context: context) {
+                out.insert(synthesizedProjectedProject(from: validDefault), at: 0)
+            }
+        }
+        return out
+    }
+
+    /// Resolves specific `TodoProjectEntity` identifiers from local snapshots, supporting both
+    /// canonical `icloud|<repo>` / `mac|<macId>|<projectId>` keys and Mac-scoped IDs for projects
+    /// on a syncing Mac (e.g. chosen via `.mac(macId)` on a single Mac).
+    public func resolveCachedTodoProjects(identifiers: [String]) async -> [ProjectedTodoProject] {
+        guard !identifiers.isEmpty else { return [] }
+        let context = await todoProjectionContext()
+        let built = buildTodoProjection(context: context, query: "", includeEmpty: true)
+        let validDefault = validQuickTodoTarget(devices: context.devices)
+        let synthesizedDefault: ProjectedTodoProject? = validDefault.flatMap { target in
+            shouldSynthesizeDefault(target, context: context) ? synthesizedProjectedProject(from: target) : nil
+        }
+
+        return identifiers.compactMap { identifier in
+            if let hit = built.byId[identifier] { return hit }
+            if let (macId, projectId) = Self.splitLocalProjectKey(identifier) {
+                if let hit = built.byMacProject[Self.macProjectLookupKey(macId, projectId)] {
+                    var macScoped = hit
+                    macScoped.target.icloudRepo = nil
+                    return macScoped
+                }
+                if let snap = context.snapshots[macId],
+                   let row = snap.projects.projects.first(where: { $0.id == projectId }) {
+                    let macName = context.macStates.first(where: { $0.id == macId })?.name ?? snap.macName
+                    let target = TodoProjectTarget(
+                        macId: macId, macName: macName, projectId: row.id,
+                        projectName: row.name, projectHint: row.hint, icloudRepo: nil
+                    )
+                    return ProjectedTodoProject(
+                        target: target, pending: row.pending, history: row.history,
+                        scope: row.scope, section: row.section, macs: row.macs,
+                        isOnlyOnItsMac: row.scope == "localOnly" || row.scope == "local"
+                    )
                 }
             }
-        }
-        if let validDefault = validQuickTodoTarget(devices: context.devices) {
-            let target = TodoProjectTarget(quickTarget: validDefault)
-            if byId[target.entityId] == nil, shouldSynthesizeDefault(validDefault, context: context) {
-                ordered.insert(synthesizedProjectedProject(from: validDefault), at: 0)
+            if let synthesizedDefault, synthesizedDefault.id == identifier {
+                return synthesizedDefault
             }
+            return nil
         }
-        return ordered
     }
 
     /// Sectioned Todo project projection derived from per-Mac cached `TodoProjects` snapshots via
@@ -235,20 +280,27 @@ extension IntentService {
         let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let searching = !trimmedQuery.isEmpty
 
-        let defaultItem = resolveDefaultProjectedItem(context: context, query: trimmedQuery)
-        var sections = buildTodoSections(
-            context: context, query: trimmedQuery, emptyExpanded: searching, excludingId: defaultItem?.id
-        )
+        let built = buildTodoProjection(context: context, query: trimmedQuery, includeEmpty: searching)
+        let defaultMatch = resolveDefaultMatch(context: context, built: built, query: trimmedQuery)
+
+        var sections: [ProjectedTodoSection]
+        if let excludeId = defaultMatch?.dedupeId {
+            sections = built.sections.compactMap { section in
+                let remaining = section.items.filter { $0.id != excludeId }
+                guard !remaining.isEmpty else { return nil }
+                return ProjectedTodoSection(id: section.id, kind: section.kind, items: remaining)
+            }
+        } else {
+            sections = built.sections
+        }
 
         // When not searching and no non-empty destinations (including Default Project) exist,
         // reveal the empty section so users are not shown a blank picker.
-        if !searching && defaultItem == nil && sections.isEmpty {
-            sections = buildTodoSections(
-                context: context, query: "", emptyExpanded: true, excludingId: nil
-            )
+        if !searching && defaultMatch == nil && sections.isEmpty && !built.hiddenEmptyItems.isEmpty {
+            sections = [ProjectedTodoSection(id: "empty", kind: .empty, items: built.hiddenEmptyItems)]
         }
 
-        if let defaultItem {
+        if let defaultItem = defaultMatch?.item {
             sections.insert(
                 ProjectedTodoSection(id: "default", kind: .defaultProject, items: [defaultItem]),
                 at: 0
@@ -257,16 +309,26 @@ extension IntentService {
         return sections
     }
 
-    /// Refreshes per-Mac `TodoProjects` snapshots concurrently from all reachable Macs supporting
-    /// `caps.todos`. Never mutates `lastICloudMacId`; `RemoteBackend.todoProjects` owns caching.
+    /// Refreshes per-Mac `TodoProjects` snapshots concurrently from reachable targeted Macs (`macIds == nil`
+    /// targets all paired Macs) supporting `caps.todos`. Never mutates `lastICloudMacId`; `RemoteBackend.todoProjects`
+    /// owns caching.
     @discardableResult
-    public func refreshTodoProjects(timeout: TimeInterval = 10) async -> [ProjectedTodoProject] {
+    public func refreshTodoProjects(macIds: Set<String>? = nil, timeout: TimeInterval = 10) async -> [ProjectedTodoProject] {
         let devices = await pairedDevices()
         guard !devices.isEmpty else { return [] }
+        let pairedIds = Set(devices.map(\.id))
+        let scopedLease: Set<String>?
+        if let macIds {
+            let valid = macIds.intersection(pairedIds)
+            guard !valid.isEmpty else { return await cachedProjectedTodoProjects() }
+            scopedLease = valid
+        } else {
+            scopedLease = nil
+        }
         let _: Void? = try? await backend.withBackgroundLease(
-            macIds: nil, readiness: .todos, timeout: timeout
+            macIds: scopedLease, readiness: .todos, timeout: timeout
         ) { snapshot in
-            await fetchTodoProjectsConcurrently(snapshot: snapshot)
+            await fetchTodoProjectsConcurrently(snapshot: snapshot, scopedMacIds: scopedLease)
         }
         return await cachedProjectedTodoProjects()
     }
@@ -302,8 +364,14 @@ extension IntentService {
             throw IntentServiceError.todoTooLong(limit: Wire.todoTextMaxChars)
         }
 
-        guard case .resolved(let target) = try await resolveTodoTarget(explicit: project) else {
-            throw IntentServiceError.noTodoProjectSelected
+        let target: TodoProjectTarget
+        if let project {
+            target = project
+        } else {
+            guard case .resolved(let resolved) = try await resolveTodoTarget(explicit: nil) else {
+                throw IntentServiceError.noTodoProjectSelected
+            }
+            target = resolved
         }
         let leaseIds: Set<String>? = target.viaICloud ? nil : [target.macId]
 
@@ -321,6 +389,7 @@ extension IntentService {
                 )
                 return AddedTodoResult(todoId: ack.todoId ?? msgId, text: body, project: resolvedProject)
             case "notFound":
+                clearQuickTodoTargetIfMatching(target)
                 throw IntentServiceError.todoProjectGone(target.viaICloud ? nil : route.macName)
             case "rejected":
                 throw IntentServiceError.todoRefused(ack.reason ?? "")
@@ -331,18 +400,29 @@ extension IntentService {
     }
 
     /// Reads pending (and optionally recently completed) todos for a project.
+    /// Pass `recordPreferredICloudMac: false` for passive picker browsing so opening a picker never
+    /// changes the user's preferred iCloud serving Mac.
     public func getTodos(
         project: TodoProjectTarget? = nil,
         includeCompleted: Bool = false,
+        recordPreferredICloudMac: Bool = true,
         timeout: TimeInterval = 13
     ) async throws -> ProjectTodosResult {
-        guard case .resolved(let target) = try await resolveTodoTarget(explicit: project) else {
-            throw IntentServiceError.noTodoProjectSelected
+        let target: TodoProjectTarget
+        if let project {
+            target = project
+        } else {
+            guard case .resolved(let resolved) = try await resolveTodoTarget(explicit: nil) else {
+                throw IntentServiceError.noTodoProjectSelected
+            }
+            target = resolved
         }
 
         let leaseIds: Set<String>? = target.viaICloud ? nil : [target.macId]
         return try await backend.withBackgroundLease(macIds: leaseIds, readiness: .todos, timeout: timeout) { snapshot in
-            let route = try await resolveTodoRoute(for: target, snapshot: snapshot, recordPreferredICloudMac: true)
+            let route = try await resolveTodoRoute(
+                for: target, snapshot: snapshot, recordPreferredICloudMac: recordPreferredICloudMac
+            )
             let list: ProjectTodos
             do {
                 list = try await backend.todoList(macId: route.macId, projectId: route.projectId)
@@ -359,6 +439,7 @@ extension IntentService {
             }
 
             guard list.found else {
+                clearQuickTodoTargetIfMatching(target)
                 throw IntentServiceError.todoProjectGone(target.viaICloud ? nil : route.macName)
             }
             let resolvedProject = Self.resolvedProjectTarget(target: target, route: route, listName: list.name)
@@ -392,8 +473,8 @@ extension IntentService {
         }
         guard !orderedProjects.isEmpty else { return [] }
 
-        let initialCached = await cachedProjectedTodoProjects()
-        var cachedById = Dictionary(initialCached.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let initialResolved = await resolveCachedTodoProjects(identifiers: orderedProjects)
+        var cachedById = Dictionary(initialResolved.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
         // Scope lease to specific Macs when every requested project is a known local Mac project.
         var localLeaseMacs = Set<String>()
@@ -401,7 +482,7 @@ extension IntentService {
         for projectKey in orderedProjects {
             if let cached = cachedById[projectKey], !cached.target.viaICloud {
                 localLeaseMacs.insert(cached.target.macId)
-            } else if let macId = Self.macIdFromLocalProjectKey(projectKey) {
+            } else if let (macId, _) = Self.splitLocalProjectKey(projectKey) {
                 localLeaseMacs.insert(macId)
             } else {
                 needsAllMacs = true
@@ -414,8 +495,8 @@ extension IntentService {
             macIds: leaseMacIds, readiness: .todos, timeout: timeout
         ) { snapshot in
             if orderedProjects.contains(where: { cachedById[$0] == nil }) {
-                await fetchTodoProjectsConcurrently(snapshot: snapshot)
-                let refreshed = await cachedProjectedTodoProjects()
+                await fetchTodoProjectsConcurrently(snapshot: snapshot, scopedMacIds: leaseMacIds)
+                let refreshed = await resolveCachedTodoProjects(identifiers: orderedProjects)
                 cachedById = Dictionary(refreshed.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             }
 
@@ -460,6 +541,7 @@ extension IntentService {
                 return .completed
             case "notFound":
                 if ack.reason == "unknownProject" {
+                    clearQuickTodoTargetIfMatching(project)
                     throw IntentServiceError.todoProjectGone(project.viaICloud ? nil : route.macName)
                 }
                 return .notOpen
@@ -471,7 +553,7 @@ extension IntentService {
         }
     }
 
-    // MARK: projection helpers
+    // MARK: single-pass projection helpers
 
     private struct ProjectionSource {
         var kind: TodoSource
@@ -485,6 +567,23 @@ extension IntentService {
         var snapshots: [String: CachedMacTodoProjects]
         var sources: [ProjectionSource]
         var icloudServingMacId: String?
+    }
+
+    private struct BuiltTodoProjection {
+        var sections: [ProjectedTodoSection]
+        var hiddenEmptyItems: [ProjectedTodoProject]
+        var orderedItems: [ProjectedTodoProject]
+        var byId: [String: ProjectedTodoProject]
+        var byMacProject: [String: ProjectedTodoProject]
+    }
+
+    private struct DefaultMatch {
+        var item: ProjectedTodoProject
+        var dedupeId: String
+    }
+
+    private static func macProjectLookupKey(_ macId: String, _ projectId: String) -> String {
+        macId + "|" + projectId
     }
 
     private func todoProjectionContext() async -> TodoProjectionContext {
@@ -569,49 +668,75 @@ extension IntentService {
         )
     }
 
-    private func buildTodoSections(
-        context: TodoProjectionContext, query: String, emptyExpanded: Bool, excludingId: String?
-    ) -> [ProjectedTodoSection] {
+    /// Runs `TodoRows.sections` once per source to produce ordered sections, hidden empty rows,
+    /// and lookup indices in a single pass.
+    private func buildTodoProjection(
+        context: TodoProjectionContext, query: String, includeEmpty: Bool
+    ) -> BuiltTodoProjection {
         let multiSource = context.sources.count > 1
         var seenIds = Set<String>()
-        if let excludingId { seenIds.insert(excludingId) }
-        var out: [ProjectedTodoSection] = []
+        var sections: [ProjectedTodoSection] = []
         var mergedEmpty: [ProjectedTodoProject] = []
+        var orderedItems: [ProjectedTodoProject] = []
+        var byId: [String: ProjectedTodoProject] = [:]
+        var byMacProject: [String: ProjectedTodoProject] = [:]
 
         for source in context.sources {
             let todoSections = TodoRows.sections(
-                listed: source.listed, source: source.kind, query: query, emptyExpanded: emptyExpanded
+                listed: source.listed, source: source.kind, query: query, emptyExpanded: true
             )
             let localMacLabel = multiSource ? source.macName : nil
             for section in todoSections {
-                let items: [ProjectedTodoProject] = section.rows.compactMap { listed in
+                var items: [ProjectedTodoProject] = []
+                for listed in section.rows {
                     let projected = ProjectedTodoProject(listed: listed, source: source.kind)
-                    guard seenIds.insert(projected.id).inserted else { return nil }
-                    return projected
+                    guard seenIds.insert(projected.id).inserted else { continue }
+                    items.append(projected)
+                    orderedItems.append(projected)
+                    byId[projected.id] = projected
+                    byMacProject[Self.macProjectLookupKey(listed.macId, listed.id)] = projected
                 }
                 guard !items.isEmpty else { continue }
                 switch section.kind {
                 case .empty:
                     mergedEmpty.append(contentsOf: items)
                 case .withTodos:
-                    let id = source.kind.stored + "|withTodos"
-                    out.append(ProjectedTodoSection(id: id, kind: .withTodos(macName: localMacLabel), items: items))
+                    sections.append(ProjectedTodoSection(
+                        id: source.kind.stored + "|withTodos", kind: .withTodos(macName: localMacLabel), items: items
+                    ))
                 case .synced:
-                    out.append(ProjectedTodoSection(id: "icloud|synced", kind: .synced, items: items))
+                    sections.append(ProjectedTodoSection(id: "icloud|synced", kind: .synced, items: items))
                 case .recent:
-                    let id = source.kind.stored + "|recent"
-                    out.append(ProjectedTodoSection(id: id, kind: .recent(macName: localMacLabel), items: items))
+                    sections.append(ProjectedTodoSection(
+                        id: source.kind.stored + "|recent", kind: .recent(macName: localMacLabel), items: items
+                    ))
                 case .localOnly:
                     let macId = section.macId ?? items[0].target.macId
                     let macName = context.macStates.first(where: { $0.id == macId })?.name ?? items[0].target.macName
-                    out.append(ProjectedTodoSection(id: "localOnly|" + macId, kind: .localOnly(macId: macId, macName: macName), items: items))
+                    sections.append(ProjectedTodoSection(
+                        id: "localOnly|" + macId, kind: .localOnly(macId: macId, macName: macName), items: items
+                    ))
                 }
             }
         }
-        if !mergedEmpty.isEmpty {
-            out.append(ProjectedTodoSection(id: "empty", kind: .empty, items: mergedEmpty))
+
+        let hiddenEmptyItems: [ProjectedTodoProject]
+        if includeEmpty {
+            if !mergedEmpty.isEmpty {
+                sections.append(ProjectedTodoSection(id: "empty", kind: .empty, items: mergedEmpty))
+            }
+            hiddenEmptyItems = []
+        } else {
+            hiddenEmptyItems = mergedEmpty
         }
-        return out
+
+        return BuiltTodoProjection(
+            sections: sections,
+            hiddenEmptyItems: hiddenEmptyItems,
+            orderedItems: orderedItems,
+            byId: byId,
+            byMacProject: byMacProject
+        )
     }
 
     /// Mirrors `QuickTodoComposer.target` validity rules: a local target for an unpaired Mac counts as none;
@@ -625,37 +750,34 @@ extension IntentService {
         return remembered.viaICloud && !devices.isEmpty ? remembered : nil
     }
 
-    private func resolveDefaultProjectedItem(
-        context: TodoProjectionContext, query: String
-    ) -> ProjectedTodoProject? {
+    private func resolveDefaultMatch(
+        context: TodoProjectionContext, built: BuiltTodoProjection, query: String
+    ) -> DefaultMatch? {
         guard let remembered = validQuickTodoTarget(devices: context.devices) else { return nil }
         let wantedId = TodoProjectTarget(quickTarget: remembered).entityId
 
-        for source in context.sources {
-            let allSections = TodoRows.sections(listed: source.listed, source: source.kind, query: "", emptyExpanded: true)
-            for section in allSections {
-                for listed in section.rows {
-                    let projected = ProjectedTodoProject(listed: listed, source: source.kind)
-                    if projected.id == wantedId {
-                        if query.isEmpty || TodoRows.matches(listed, query: query) {
-                            return projected
-                        }
-                        return nil
-                    }
-                }
-            }
+        if let hit = built.byId[wantedId] {
+            return DefaultMatch(item: hit, dedupeId: hit.id)
+        }
+        // Single syncing Mac where Quick Todo selected the synced project via `.mac(macId)`:
+        // match by `(macId, projectId)` so the Default Project section still appears and deduplicates.
+        if !remembered.viaICloud,
+           let hit = built.byMacProject[Self.macProjectLookupKey(remembered.macId, remembered.projectId)] {
+            return DefaultMatch(item: hit, dedupeId: hit.id)
         }
 
         // If its owning Mac/iCloud snapshot has not been cached yet (or was truncated), still surface the valid default.
         guard shouldSynthesizeDefault(remembered, context: context) else { return nil }
         let synthesized = synthesizedProjectedProject(from: remembered)
-        if query.isEmpty { return synthesized }
+        if query.isEmpty {
+            return DefaultMatch(item: synthesized, dedupeId: synthesized.id)
+        }
         let row = TodoProjectRow(
             id: remembered.projectId, name: remembered.projectName, hint: remembered.projectHint,
             repo: remembered.icloudRepo, scope: remembered.viaICloud ? "synced" : "local"
         )
         let listed = TodoListedProject(macId: remembered.macId, macName: remembered.macName, row: row)
-        return TodoRows.matches(listed, query: query) ? synthesized : nil
+        return TodoRows.matches(listed, query: query) ? DefaultMatch(item: synthesized, dedupeId: synthesized.id) : nil
     }
 
     private func shouldSynthesizeDefault(_ target: QuickTodoTarget, context: TodoProjectionContext) -> Bool {
@@ -681,8 +803,22 @@ extension IntentService {
         )
     }
 
-    private func fetchTodoProjectsConcurrently(snapshot: BackgroundLeaseSnapshot) async {
-        let readyMacs = snapshot.state.macs.filter { snapshot.readyMacIds.contains($0.id) && $0.caps.todos }
+    private func clearQuickTodoTargetIfMatching(_ target: TodoProjectTarget) {
+        guard let remembered = preferences.quickTodoTarget() else { return }
+        if TodoProjectTarget(quickTarget: remembered).entityId == target.entityId
+            || (!remembered.viaICloud && remembered.macId == target.macId && remembered.projectId == target.projectId) {
+            preferences.clearQuickTodoTarget()
+        }
+    }
+
+    private func fetchTodoProjectsConcurrently(
+        snapshot: BackgroundLeaseSnapshot, scopedMacIds: Set<String>? = nil
+    ) async {
+        let readyMacs = snapshot.state.macs.filter { mac in
+            snapshot.readyMacIds.contains(mac.id)
+                && mac.caps.todos
+                && (scopedMacIds == nil || scopedMacIds!.contains(mac.id))
+        }
         guard !readyMacs.isEmpty else { return }
         let backend = self.backend
         let fetched: [(String, TodoProjects)] = await withTaskGroup(of: (String, TodoProjects)?.self) { group in
@@ -714,12 +850,14 @@ extension IntentService {
         var projectId: String
     }
 
-    private static func macIdFromLocalProjectKey(_ key: String) -> String? {
+    private static func splitLocalProjectKey(_ key: String) -> (macId: String, projectId: String)? {
         guard key.hasPrefix("mac|") else { return nil }
         let rest = key.dropFirst(4)
         guard let sep = rest.firstIndex(of: "|") else { return nil }
         let macId = String(rest[..<sep])
-        return macId.isEmpty ? nil : macId
+        let projectId = String(rest[rest.index(after: sep)...])
+        guard !macId.isEmpty, !projectId.isEmpty else { return nil }
+        return (macId, projectId)
     }
 
     /// Preserves the repository-facing project name for iCloud targets so failover Macs with a
@@ -745,6 +883,7 @@ extension IntentService {
         recordPreferredICloudMac: Bool
     ) async throws -> ResolvedTodoRoute {
         let macs = snapshot.state.macs
+        guard !macs.isEmpty else { throw IntentServiceError.noPairedDevices }
         func macName(_ id: String) -> String { macs.first { $0.id == id }?.name ?? target.macName }
 
         guard let repo = target.icloudRepo else {

@@ -281,7 +281,6 @@ struct AgentSessionEntity: AppEntity, Identifiable, Hashable, Sendable {
     let macId: String
     let agentKey: String
     let sessionId: String
-    let stateBucket: String
 
     @Property(title: "Title")
     var title: String
@@ -303,7 +302,6 @@ struct AgentSessionEntity: AppEntity, Identifiable, Hashable, Sendable {
         self.macId = snapshot.macId
         self.agentKey = snapshot.agentKey
         self.sessionId = snapshot.sessionId
-        self.stateBucket = snapshot.state
         self.title = snapshot.title
         self.deviceName = snapshot.macName
         self.agentName = snapshot.agentName
@@ -444,19 +442,6 @@ struct TodoProjectEntity: AppEntity, Identifiable, Hashable, Sendable {
         self.pendingCount = Int(projected.pending)
     }
 
-    init(target: TodoProjectTarget, pendingCount: Int = 0) {
-        self.id = target.entityId
-        self.macId = target.macId
-        self.projectId = target.projectId
-        self.icloudRepo = target.icloudRepo
-        self.hint = target.projectHint
-        self.isOnlyOnItsMac = !target.viaICloud
-        self.name = target.projectName
-        self.deviceName = target.macName
-        self.viaICloud = target.viaICloud
-        self.pendingCount = pendingCount
-    }
-
     var target: TodoProjectTarget {
         TodoProjectTarget(
             macId: macId, macName: deviceName, projectId: projectId,
@@ -500,15 +485,14 @@ struct TodoProjectQuery: EntityStringQuery, Sendable {
     func entities(for identifiers: [String]) async throws -> [TodoProjectEntity] {
         guard !identifiers.isEmpty else { return [] }
         let offline = await IntentRuntime.offlineService()
-        let cached = await offline.cachedProjectedTodoProjects()
-        let cachedById = Dictionary(cached.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        if identifiers.allSatisfy({ cachedById[$0] != nil }) {
-            return identifiers.compactMap { cachedById[$0].map(TodoProjectEntity.init(projected:)) }
+        let cached = await offline.resolveCachedTodoProjects(identifiers: identifiers)
+        if cached.count == identifiers.count {
+            return cached.map(TodoProjectEntity.init(projected:))
         }
         let started = await IntentRuntime.service()
-        let refreshed = await started.refreshTodoProjects(timeout: 8)
-        let byId = Dictionary(refreshed.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return identifiers.compactMap { byId[$0].map(TodoProjectEntity.init(projected:)) }
+        _ = await started.refreshTodoProjects(macIds: nil, timeout: 8)
+        let refreshed = await started.resolveCachedTodoProjects(identifiers: identifiers)
+        return refreshed.map(TodoProjectEntity.init(projected:))
     }
 
     func entities(matching string: String) async throws -> IntentItemCollection<TodoProjectEntity> {
@@ -522,14 +506,28 @@ struct TodoProjectQuery: EntityStringQuery, Sendable {
     }
 
     /// Returns cached per-Mac snapshot projection immediately without waiting on unrelated offline Macs;
-    /// refreshes concurrently only when the local cache is cold.
+    /// refreshes all Macs on cold cache or only newly paired Macs that have no snapshot yet (skipping
+    /// per-keystroke refreshes when local search already finds matches).
     private func loadSectionsFast(query: String) async -> [ProjectedTodoSection] {
         let offline = await IntentRuntime.offlineService()
-        if offline.hasCachedTodoProjects() {
+        let hasCached = await offline.hasCachedTodoProjects()
+        let missing = await offline.missingTodoSnapshotMacIds()
+        if hasCached && missing.isEmpty {
             return await offline.projectedTodoSections(query: query)
         }
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if hasCached && !trimmed.isEmpty {
+            let localMatches = await offline.projectedTodoSections(query: trimmed)
+            if !localMatches.isEmpty {
+                return localMatches
+            }
+        }
         let service = await IntentRuntime.service()
-        _ = await service.refreshTodoProjects(timeout: 8)
+        if !hasCached {
+            _ = await service.refreshTodoProjects(macIds: nil, timeout: 8)
+        } else {
+            _ = await service.refreshTodoProjects(macIds: Set(missing), timeout: 4)
+        }
         return await service.projectedTodoSections(query: query)
     }
 
@@ -583,6 +581,7 @@ struct TodoItemEntity: AppEntity, Identifiable, Hashable, Sendable {
     let icloudRepo: String?
     let projectHint: String?
     let claimedBy: String?
+    let doneBy: String?
     let reminderOnly: Bool
 
     @Property(title: "Text")
@@ -605,6 +604,7 @@ struct TodoItemEntity: AppEntity, Identifiable, Hashable, Sendable {
         self.icloudRepo = snapshot.project.icloudRepo
         self.projectHint = snapshot.project.projectHint
         self.claimedBy = snapshot.claimedBy
+        self.doneBy = snapshot.doneBy
         self.reminderOnly = snapshot.reminderOnly
         self.text = snapshot.text
         self.projectName = snapshot.project.projectName
@@ -620,6 +620,7 @@ struct TodoItemEntity: AppEntity, Identifiable, Hashable, Sendable {
         self.icloudRepo = added.project.icloudRepo
         self.projectHint = added.project.projectHint
         self.claimedBy = nil
+        self.doneBy = nil
         self.reminderOnly = false
         self.text = added.text
         self.projectName = added.project.projectName
@@ -639,7 +640,14 @@ struct TodoItemEntity: AppEntity, Identifiable, Hashable, Sendable {
         if !projectName.isEmpty { parts.append(projectName) }
         let location = icloudRepo != nil ? "iCloud" : deviceName
         if !location.isEmpty { parts.append(location) }
-        if reminderOnly {
+        if isCompleted {
+            if let doneBy, !doneBy.isEmpty {
+                let label = TodoAgentName.label(doneBy)
+                parts.append(String(localized: "Completed by \(label)"))
+            } else {
+                parts.append(String(localized: "Completed"))
+            }
+        } else if reminderOnly {
             parts.append(String(localized: "Reminder only"))
         } else if let claimedBy, !claimedBy.isEmpty {
             let label = TodoAgentName.label(claimedBy)
@@ -697,7 +705,9 @@ struct TodoItemQuery: EntityStringQuery, Sendable {
         guard case .resolved(let target)? = try? await service.resolveTodoTarget(explicit: explicit) else {
             return []
         }
-        guard let list = try? await service.getTodos(project: target, includeCompleted: false, timeout: 8) else {
+        guard let list = try? await service.getTodos(
+            project: target, includeCompleted: false, recordPreferredICloudMac: false, timeout: 8
+        ) else {
             return []
         }
         return list.items
@@ -788,6 +798,11 @@ struct ComputerStatusQuery: EntityQuery, Sendable {
             identifier.split(separator: ",").map(String.init).filter { !$0.isEmpty }
         }
         let summaries = await service.computerStatusForGroups(groups: groups, timeout: 8)
-        return summaries.compactMap { $0.map(ComputerStatusEntity.init(summary:)) }
+        var seenIds = Set<String>()
+        return summaries.compactMap { summary -> ComputerStatusEntity? in
+            guard let summary else { return nil }
+            let entity = ComputerStatusEntity(summary: summary)
+            return seenIds.insert(entity.id).inserted ? entity : nil
+        }
     }
 }

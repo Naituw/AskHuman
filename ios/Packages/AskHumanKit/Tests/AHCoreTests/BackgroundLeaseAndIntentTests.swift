@@ -381,7 +381,7 @@ final class BackgroundLeaseAndIntentTests: XCTestCase {
         try h.vault.setUrgentNotifications(true)
 
         let syncedValues = UrgentRecorder()
-        let service = makeService(h) { enabled in await syncedValues.record(enabled) }
+        let service = makeService(h, onUrgentChanged: { enabled in await syncedValues.record(enabled) })
 
         // Focus ON: only urgent notifications changed -> zero network connection opened!
         let onReport = try await service.applyFocusFilter(
@@ -1546,6 +1546,296 @@ final class BackgroundLeaseAndIntentTests: XCTestCase {
             XCTAssertEqual(report.alreadyResolvedCount, 1, "lost notes count as alreadyResolved, not acknowledged")
             XCTAssertEqual(report.failedCount, 0)
         }
+    }
+
+    func testTodoCacheIntersectionScopedMissingRefreshPickerNoPreferredICloudMutationAndDoneBySplit() async throws {
+        let (defaults, prefs, suiteName) = makePreferences()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let h = Harness()
+        let caps = Caps(newTask: false, interject: false, watch: false, todos: true, away: false, binary: true)
+        h.mac.caps = caps
+        h.mac.todoProjectsReply = TodoProjects(
+            rev: 1, mode: "icloud",
+            projects: [
+                TodoProjectRow(
+                    id: "a-app", name: "App", repo: "example.invalid/org/app",
+                    pending: 1, history: 1, scope: "synced", section: "synced"
+                ),
+            ]
+        )
+        await h.pair()
+
+        // Orphan snapshot from an unpaired Mac must NOT make `hasCachedTodoProjects()` return true.
+        h.store.saveTodoProjectSnapshot(
+            TodoProjects(rev: 1, mode: "local", projects: [TodoProjectRow(id: "o1", name: "Orphan", pending: 1)]),
+            macId: "orphan-unpaired-mac", macName: "Ghost Mac"
+        )
+        let service = makeService(h, preferences: prefs)
+        let hasCachedBefore = await service.hasCachedTodoProjects()
+        XCTAssertFalse(hasCachedBefore, "orphan snapshot for unpaired Mac must not count as paired cache")
+        let missingBefore = await service.missingTodoSnapshotMacIds()
+        XCTAssertEqual(missingBefore, [h.mac.macId])
+
+        await h.engine.setForeground(false)
+        _ = try await runWithClock(h) { await service.refreshTodoProjects(timeout: 10) }
+        let hasCachedAfterA = await service.hasCachedTodoProjects()
+        XCTAssertTrue(hasCachedAfterA)
+        let missingAfterA = await service.missingTodoSnapshotMacIds()
+        XCTAssertTrue(missingAfterA.isEmpty)
+
+        // Pair a second Todos-capable Mac (`macB`) with no cached snapshot yet; scoped refresh fetches ONLY `macB`
+        // without waiting on offline `macA`.
+        let macB = await pairSecondMac(h, macName: "Studio Mac", caps: caps)
+        macB.todoProjectsReply = TodoProjects(
+            rev: 1, mode: "icloud",
+            projects: [
+                TodoProjectRow(
+                    id: "b-app", name: "App-B", repo: "example.invalid/org/app",
+                    pending: 1, history: 1, scope: "synced", section: "synced"
+                ),
+                TodoProjectRow(
+                    id: "b-local", name: "StudioOnly", pending: 1, history: 0,
+                    scope: "localOnly", section: "localOnly"
+                ),
+            ]
+        )
+        macB.todoLists["b-app"] = ProjectTodos(
+            id: "b-app", rev: 1, name: "App-B",
+            pending: [TodoItem(id: "t-open", text: "Open task", claimedBy: "claude")],
+            pendingTotal: 1,
+            history: [TodoDoneItem(id: "t-done", text: "Finished task", doneAtMs: 1_000, doneBy: "codex")],
+            historyTotal: 1
+        )
+        let missingWithB = await service.missingTodoSnapshotMacIds()
+        XCTAssertEqual(missingWithB, [macB.macId])
+
+        // Keep macA stalled/offline while refreshing only missing macB.
+        h.mac.autoHello = false
+        await h.mac.publishPresence(online: false)
+        await h.engine.setForeground(false)
+        let startedScoped = h.clock.now()
+        _ = try await runWithClock(h) { await service.refreshTodoProjects(macIds: Set([macB.macId]), timeout: 8) }
+        XCTAssertLessThan(
+            h.clock.now().timeIntervalSince(startedScoped), 3,
+            "scoped missing-Mac refresh must not block on an unrelated offline Mac"
+        )
+        let missingAfterScoped = await service.missingTodoSnapshotMacIds()
+        XCTAssertTrue(missingAfterScoped.isEmpty)
+
+        // Passive picker `getTodos(..., recordPreferredICloudMac: false)` fails over to macB WITHOUT mutating `lastICloudMacId`.
+        prefs.setLastICloudMacId(h.mac.macId)
+        let icloudTarget = TodoProjectTarget(
+            macId: h.mac.macId, macName: h.mac.macName, projectId: "a-app", projectName: "App",
+            icloudRepo: "example.invalid/org/app"
+        )
+        let passiveList = try await runWithClock(h) {
+            try await service.getTodos(
+                project: icloudTarget, includeCompleted: true, recordPreferredICloudMac: false, timeout: 10
+            )
+        }
+        XCTAssertEqual(prefs.lastICloudMacId(), h.mac.macId, "picker browsing must not overwrite preferred iCloud Mac")
+
+        // Completed items must populate `doneBy` and leave `claimedBy == nil`.
+        let openItem = try XCTUnwrap(passiveList.items.first(where: { $0.todoId == "t-open" }))
+        let doneItem = try XCTUnwrap(passiveList.items.first(where: { $0.todoId == "t-done" }))
+        XCTAssertFalse(openItem.isCompleted)
+        XCTAssertEqual(openItem.claimedBy, "claude")
+        XCTAssertNil(openItem.doneBy)
+        XCTAssertTrue(doneItem.isCompleted)
+        XCTAssertNil(doneItem.claimedBy, "completed todo must never reuse claimedBy for doneBy")
+        XCTAssertEqual(doneItem.doneBy, "codex")
+
+        // Explicit user `getTodos(..., recordPreferredICloudMac: true)` DOES update preferred iCloud Mac on failover.
+        _ = try await runWithClock(h) {
+            try await service.getTodos(
+                project: icloudTarget, includeCompleted: false, recordPreferredICloudMac: true, timeout: 10
+            )
+        }
+        XCTAssertEqual(prefs.lastICloudMacId(), macB.macId)
+
+        h.mac.autoHello = true
+        macB.stop()
+    }
+
+    func testMacScopedQuickTodoDefaultOnSingleSyncingMacAndClearingConfirmedGoneDefault() async throws {
+        let (defaults, prefs, suiteName) = makePreferences()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let h = Harness()
+        h.mac.caps = Caps(newTask: false, interject: false, watch: false, todos: true, away: false, binary: true)
+        h.mac.todoProjectsReply = TodoProjects(
+            rev: 1, mode: "icloud",
+            projects: [
+                TodoProjectRow(
+                    id: "p1", name: "App", repo: "example.invalid/org/app",
+                    pending: 2, history: 1, scope: "synced", section: "synced"
+                ),
+                TodoProjectRow(
+                    id: "p2", name: "Other", repo: "example.invalid/org/other",
+                    pending: 1, history: 0, scope: "synced", section: "synced"
+                ),
+            ]
+        )
+        await h.pair()
+        await h.engine.setForeground(false)
+
+        let service = makeService(h, preferences: prefs)
+        _ = try await runWithClock(h) { await service.refreshTodoProjects(timeout: 10) }
+
+        // Save a Mac-scoped QuickTodoTarget (icloudRepo == nil) pointing to a synced project on the single syncing Mac.
+        let macScopedDefault = QuickTodoTarget(
+            macId: h.mac.macId, macName: h.mac.macName, projectId: "p1", projectName: "App", icloudRepo: nil
+        )
+        defaults.set(try JSONEncoder().encode(macScopedDefault), forKey: QuickTodoComposer.targetDefaultsKey)
+
+        // 1) Picker projection still surfaces it under `.defaultProject` and deduplicates it from `.synced`.
+        let sections = await service.projectedTodoSections(query: "")
+        XCTAssertEqual(sections.map(\.kind), [.defaultProject, .synced])
+        XCTAssertEqual(sections[0].items.map(\.target.projectName), ["App"])
+        XCTAssertEqual(sections[1].items.map(\.target.projectName), ["Other"], "matched default deduplicated from synced")
+
+        // 2) `resolveCachedTodoProjects(identifiers:)` resolves the Mac-scoped entity ID offline.
+        let macScopedId = TodoProjectTarget.macKey(macId: h.mac.macId, projectId: "p1")
+        let resolved = await service.resolveCachedTodoProjects(identifiers: [macScopedId])
+        XCTAssertEqual(resolved.count, 1)
+        XCTAssertEqual(resolved.first?.id, macScopedId)
+        XCTAssertEqual(resolved.first?.target.viaICloud, false)
+        XCTAssertEqual(resolved.first?.pending, 2)
+
+        // 3) Confirmed missing UNRELATED project does not clear remembered default.
+        let unrelatedTarget = TodoProjectTarget(
+            macId: h.mac.macId, macName: h.mac.macName, projectId: "p-unrelated", projectName: "Ghost"
+        )
+        h.mac.todoLists["p-unrelated"] = ProjectTodos(id: "p-unrelated", found: false, rev: 1, name: "")
+        do {
+            _ = try await runWithClock(h) { try await service.getTodos(project: unrelatedTarget, timeout: 8) }
+            XCTFail("expected todoProjectGone")
+        } catch let error as IntentServiceError {
+            XCTAssertEqual(error, .todoProjectGone(h.mac.macName))
+        }
+        XCTAssertEqual(prefs.quickTodoTarget(), macScopedDefault, "unrelated missing project must keep remembered default")
+
+        // 4) Confirmed missing default project on `getTodos` (`found == false`) clears remembered default.
+        h.mac.todoLists["p1"] = ProjectTodos(id: "p1", found: false, rev: 1, name: "")
+        do {
+            _ = try await runWithClock(h) { try await service.getTodos(project: nil, timeout: 8) }
+            XCTFail("expected todoProjectGone")
+        } catch let error as IntentServiceError {
+            XCTAssertEqual(error, .todoProjectGone(h.mac.macName))
+        }
+        XCTAssertNil(prefs.quickTodoTarget(), "getTodos found == false on default target must clear stale default")
+
+        // 5) Confirmed missing default project on `addTodo` (`status == "notFound"`) clears remembered default.
+        defaults.set(try JSONEncoder().encode(macScopedDefault), forKey: QuickTodoComposer.targetDefaultsKey)
+        h.mac.todoAnswer = { op in TodoAck(clientMsgId: op.clientMsgId, status: "notFound", reason: "unknownProject") }
+        do {
+            _ = try await runWithClock(h) { try await service.addTodo(text: "Ship", project: nil, timeout: 8) }
+            XCTFail("expected todoProjectGone")
+        } catch let error as IntentServiceError {
+            XCTAssertEqual(error, .todoProjectGone(h.mac.macName))
+        }
+        XCTAssertNil(prefs.quickTodoTarget(), "addTodo notFound on default target must clear stale default")
+
+        // 6) `completeTodo` clears remembered default on `unknownProject`, but keeps it on missing item (`notFound`).
+        defaults.set(try JSONEncoder().encode(macScopedDefault), forKey: QuickTodoComposer.targetDefaultsKey)
+        h.mac.todoAnswer = { op in TodoAck(clientMsgId: op.clientMsgId, status: "notFound", reason: "notFound") }
+        let missingTodo = try await runWithClock(h) {
+            try await service.completeTodo(project: TodoProjectTarget(quickTarget: macScopedDefault), todoId: "t-old", timeout: 8)
+        }
+        XCTAssertEqual(missingTodo, .notOpen)
+        XCTAssertEqual(prefs.quickTodoTarget(), macScopedDefault, "missing todo item must not clear remembered project")
+
+        h.mac.todoAnswer = { op in TodoAck(clientMsgId: op.clientMsgId, status: "notFound", reason: "unknownProject") }
+        do {
+            _ = try await runWithClock(h) {
+                try await service.completeTodo(project: TodoProjectTarget(quickTarget: macScopedDefault), todoId: "t-old", timeout: 8)
+            }
+            XCTFail("expected todoProjectGone")
+        } catch let error as IntentServiceError {
+            XCTAssertEqual(error, .todoProjectGone(h.mac.macName))
+        }
+        XCTAssertNil(prefs.quickTodoTarget(), "completeTodo unknownProject on default target must clear stale default")
+    }
+
+    func testFocusFilterPreservesAlwaysNormalIntentOnFailedExitAndRestoresCarriedOverSubsetDevices() async throws {
+        let h = Harness()
+        let caps = Caps(newTask: false, interject: false, watch: false, away: true, binary: true)
+        h.mac.caps = caps
+        h.mac.muteAll = false
+        h.mac.answersAway = false
+        await h.pair()
+
+        let macB = await pairSecondMac(h, macName: "Studio Mac", caps: caps)
+        macB.muteAll = false
+        macB.answersAway = false
+        await h.engine.setForeground(false)
+
+        let service = makeService(h)
+
+        // 1) Carried-over device from Focus A outside Focus B's subset `targetMacIds` must NOT be dropped on Focus B exit.
+        _ = try await runWithClock(h) {
+            try await service.applyFocusFilter(
+                FocusFilterRequest(computerMode: .away, note: "focus-a", targetMacIds: [h.mac.macId], alwaysReturnToNormalOnExit: false),
+                timeout: 10
+            )
+        }
+        XCTAssertEqual(h.mac.awayGlobal?.note, "focus-a")
+
+        // Take macA offline while switching to Focus B (`alwaysReturnToNormalOnExit: true` on subset `[macB]`).
+        await h.mac.publishPresence(online: false)
+        let switchReport = try await runWithClock(h) {
+            try await service.applyFocusFilter(
+                FocusFilterRequest(computerMode: .away, note: "focus-b", targetMacIds: [macB.macId], alwaysReturnToNormalOnExit: true),
+                timeout: 10
+            )
+        }
+        XCTAssertEqual(switchReport.unreachableMacIds, [h.mac.macId])
+        XCTAssertEqual(macB.awayGlobal?.note, "focus-b")
+        XCTAssertNotNil(h.store.focusFilterState()?.appliedDevices[h.mac.macId], "carried-over macA retained")
+
+        // Bring macA back online and deactivate Focus B: BOTH macB (alwaysRestoreNormal) and macA (carried-over smart restore) return to Normal.
+        await h.mac.publishPresence(online: true)
+        let exitBoth = try await runWithClock(h) {
+            try await service.applyFocusFilter(FocusFilterRequest(), timeout: 10)
+        }
+        XCTAssertEqual(Set(exitBoth.changedMacIds), [h.mac.macId, macB.macId])
+        XCTAssertNil(h.mac.awayGlobal, "carried-over macA must be restored on Focus exit")
+        XCTAssertNil(macB.awayGlobal, "alwaysRestoreNormal subset macB must be restored on Focus exit")
+        XCTAssertNil(h.store.focusFilterState())
+
+        // 2) Failed `alwaysReturnToNormalOnExit` exit preserves `.normal` reset intent (never downgrading to prior manual Away).
+        h.mac.awayGlobal = AwayGlobal(sinceMs: 1_000, note: "manual-away")
+        h.mac.awayRev += 1
+        _ = try await runWithClock(h) {
+            try await service.applyFocusFilter(
+                FocusFilterRequest(computerMode: .paused, targetMacIds: [h.mac.macId], alwaysReturnToNormalOnExit: true),
+                timeout: 10
+            )
+        }
+        XCTAssertTrue(h.mac.muteAll == true)
+
+        await h.mac.publishPresence(online: false)
+        let failedNormalExit = try await runWithClock(h) {
+            try await service.applyFocusFilter(FocusFilterRequest(), timeout: 10)
+        }
+        XCTAssertEqual(failedNormalExit.unreachableMacIds, [h.mac.macId])
+        let pendingState = try XCTUnwrap(h.store.focusFilterState())
+        XCTAssertTrue(pendingState.alwaysRestoreNormal, "failed alwaysReturnToNormal exit must stay armed for the unreachable Mac")
+        XCTAssertEqual(pendingState.targetMacIds, [h.mac.macId])
+        XCTAssertEqual(pendingState.appliedDevices[h.mac.macId]?.previousMode, "normal")
+
+        // Bring macA back online and retry Focus exit: macA resets to Normal instead of reverting to manual Away.
+        await h.mac.publishPresence(online: true)
+        let recoveredExit = try await runWithClock(h) {
+            try await service.applyFocusFilter(FocusFilterRequest(), timeout: 10)
+        }
+        XCTAssertEqual(recoveredExit.changedMacIds, [h.mac.macId])
+        XCTAssertNil(h.mac.awayGlobal, "must reset to Normal, never downgrade to prior manual Away")
+        XCTAssertEqual(h.mac.muteAll, false)
+        XCTAssertNil(h.store.focusFilterState())
+
+        macB.stop()
     }
 }
 

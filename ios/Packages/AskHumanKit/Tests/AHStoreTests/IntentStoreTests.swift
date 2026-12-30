@@ -125,4 +125,33 @@ final class IntentStoreTests: XCTestCase {
         reloaded.saveFocusFilterState(nil)
         XCTAssertNil(LocalStore(root: dir).focusFilterState())
     }
+
+    func testLegacyTodoCacheCleanupAndCorruptSnapshotRemovalOnForget() throws {
+        let (_, dir) = makeStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fm = FileManager.default
+        let legacyURL = dir.appendingPathComponent("todo-projects-cache.json")
+        let todoDir = dir.appendingPathComponent("todo-projects", isDirectory: true)
+        try fm.createDirectory(at: todoDir, withIntermediateDirectories: true)
+        let corruptURL = todoDir.appendingPathComponent(Bytes.b64u(Data("mac-corrupt".utf8)) + ".json")
+
+        try Data("{\"legacy\":true}".utf8).write(to: legacyURL)
+        try Data("{not valid json".utf8).write(to: corruptURL)
+        XCTAssertTrue(fm.fileExists(atPath: legacyURL.path))
+        XCTAssertTrue(fm.fileExists(atPath: corruptURL.path))
+
+        // First read of per-Mac snapshots cleans up the retired flat cache file.
+        let reader = LocalStore(root: dir)
+        XCTAssertTrue(reader.todoProjectSnapshots().isEmpty)
+        XCTAssertFalse(fm.fileExists(atPath: legacyURL.path), "legacy flat todo cache must be removed")
+        XCTAssertTrue(fm.fileExists(atPath: corruptURL.path), "unreadable snapshot still sits on disk until forget")
+
+        // Forgetting a Mac also cleans any legacy cache file and unconditionally deletes a corrupt snapshot file.
+        try Data("{\"legacy\":true}".utf8).write(to: legacyURL)
+        let forgetter = LocalStore(root: dir)
+        forgetter.forget(macId: "mac-corrupt")
+        XCTAssertFalse(fm.fileExists(atPath: legacyURL.path), "forget must also remove legacy todo cache")
+        XCTAssertFalse(fm.fileExists(atPath: corruptURL.path), "forget must purge corrupt snapshot files on disk")
+    }
 }

@@ -128,22 +128,25 @@ struct AddTodoIntent: AppIntent {
 
     func perform() async throws -> some IntentResult & ReturnsValue<TodoItemEntity> & ProvidesDialog {
         let service = await IntentRuntime.service()
-        let resolution: TodoTargetResolution
-        do {
-            resolution = try await service.resolveTodoTarget(explicit: project?.target)
-        } catch {
-            throw IntentError.from(error)
-        }
-
-        // Request interactive project selection outside the generic catch so AppIntents handles
-        // prompting and unattended cancellation natively.
         let target: TodoProjectTarget
-        switch resolution {
-        case .resolved(let resolved):
-            target = resolved
-        case .needsSelection:
-            let chosen = try await $project.requestValue("Which project should this todo go to?")
-            target = chosen.target
+        if let explicit = project {
+            target = explicit.target
+        } else {
+            let resolution: TodoTargetResolution
+            do {
+                resolution = try await service.resolveTodoTarget(explicit: nil)
+            } catch {
+                throw IntentError.from(error)
+            }
+            // Request interactive project selection outside the generic catch so AppIntents handles
+            // prompting and unattended cancellation natively.
+            switch resolution {
+            case .resolved(let resolved):
+                target = resolved
+            case .needsSelection:
+                let chosen = try await $project.requestValue("Which project should this todo go to?")
+                target = chosen.target
+            }
         }
 
         do {
@@ -185,20 +188,23 @@ struct GetTodosIntent: AppIntent {
 
     func perform() async throws -> some IntentResult & ReturnsValue<[TodoItemEntity]> & ProvidesDialog {
         let service = await IntentRuntime.service()
-        let resolution: TodoTargetResolution
-        do {
-            resolution = try await service.resolveTodoTarget(explicit: project?.target)
-        } catch {
-            throw IntentError.from(error)
-        }
-
         let target: TodoProjectTarget
-        switch resolution {
-        case .resolved(let resolved):
-            target = resolved
-        case .needsSelection:
-            let chosen = try await $project.requestValue("Which project’s todos would you like to get?")
-            target = chosen.target
+        if let explicit = project {
+            target = explicit.target
+        } else {
+            let resolution: TodoTargetResolution
+            do {
+                resolution = try await service.resolveTodoTarget(explicit: nil)
+            } catch {
+                throw IntentError.from(error)
+            }
+            switch resolution {
+            case .resolved(let resolved):
+                target = resolved
+            case .needsSelection:
+                let chosen = try await $project.requestValue("Which project’s todos would you like to get?")
+                target = chosen.target
+            }
         }
 
         do {

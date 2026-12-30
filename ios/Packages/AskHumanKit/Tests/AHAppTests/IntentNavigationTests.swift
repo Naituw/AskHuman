@@ -192,4 +192,81 @@ final class IntentNavigationTests: XCTestCase {
         XCTAssertEqual(resource.key, "%@", "dynamic text must be an argument, never the catalog lookup key")
         XCTAssertEqual(String(localized: resource), "History")
     }
+
+    func testOpenNewTaskClearsViewingTaskWhenNoDraftExists() async {
+        let (store, backend) = await makeStore(scenario: .demo)
+
+        // Immediate path: dismisses viewingTask so NewTaskSheet displays the prefilled form.
+        store.presentTaskProgress("task-in-flight")
+        XCTAssertEqual(store.viewingTask, "task-in-flight")
+        let immediate = store.openNewTask(macId: MockData.officeMacId, prompt: "New task prompt")
+        XCTAssertEqual(immediate, .opened)
+        XCTAssertNil(store.viewingTask, "viewingTask must be cleared when opening a new task form")
+        XCTAssertEqual(store.taskComposer?.macId, MockData.officeMacId)
+        XCTAssertEqual(store.taskComposer?.text, "New task prompt")
+        store.dismissNewTask()
+
+        // Deferred path: waiting for a connecting Mac also clears viewingTask once ready.
+        await backend.setLink(.connecting, for: MockData.officeMacId)
+        await eventually("office connecting") {
+            store.state.macs.first(where: { $0.id == MockData.officeMacId })?.link == .connecting
+        }
+        store.presentTaskProgress("task-second")
+        XCTAssertEqual(store.openNewTask(macId: MockData.officeMacId, prompt: "Deferred over progress"), .deferred)
+        await backend.setLink(.online, for: MockData.officeMacId)
+        await eventually("deferred prefill replaces viewingTask") {
+            store.taskComposer?.text == "Deferred over progress" && store.viewingTask == nil
+        }
+    }
+
+    func testOpenTopPendingRequestRespectsActiveFilterAndFallsBackToAll() async throws {
+        let (store, _) = await makeStore(scenario: .demo)
+        let allTop = try XCTUnwrap(store.topVisibleInboxItem)
+
+        // Pick a filter whose top visible item differs from `.all`'s top item.
+        let candidateFilters: [InboxFilter] = [.confirms, .asks, .mac(MockData.officeMacId), .mac(MockData.homeMacId)]
+        let distinctFilter = try XCTUnwrap(candidateFilters.first { candidate in
+            guard let top = store.inboxSections(filter: candidate)
+                .lazy
+                .compactMap({ store.requestPages($0.items).rows.first?.anchor })
+                .first
+            else { return false }
+            return top.id != allTop.id
+        })
+        let expectedFilteredTop = try XCTUnwrap(
+            store.inboxSections(filter: distinctFilter)
+                .lazy
+                .compactMap { store.requestPages($0.items).rows.first?.anchor }
+                .first
+        )
+
+        store.filter = distinctFilter
+        store.openTopPendingRequest()
+        XCTAssertEqual(store.tab, .inbox)
+        XCTAssertEqual(store.inboxPath, [expectedFilteredTop.id], "must open first visible row of active filter")
+
+        // When active filter yields no rows, fall back to `.all`'s top visible row.
+        store.inboxPath.removeAll()
+        store.filter = .mac("unmatched-filter-mac")
+        store.openTopPendingRequest()
+        XCTAssertEqual(store.inboxPath, [allTop.id], "must fall back to .all when active filter has no visible rows")
+    }
+
+    func testAcknowledgeAllNotesCountsAcceptedReceiptsInMockBackend() async throws {
+        let backend = MockBackend(scenario: .notesOnly, latency: 0)
+        await backend.start()
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ah-mock-ack-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let service = IntentService(
+            backend: backend,
+            vault: Vault(secrets: MemorySecretStore()),
+            store: LocalStore(root: tmpDir)
+        )
+        let report = try await service.acknowledgeAllNotes()
+        XCTAssertEqual(report.acknowledgedCount, 3, "MockBackend note acks must be counted via backend.history()")
+        XCTAssertEqual(report.alreadyResolvedCount, 0)
+        XCTAssertEqual(report.failedCount, 0)
+    }
 }

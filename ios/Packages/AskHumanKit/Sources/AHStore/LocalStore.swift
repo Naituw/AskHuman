@@ -58,6 +58,7 @@ public final class LocalStore: @unchecked Sendable {
     private let outbox: JSONDirectory<OutboxItem>
     private let metas: JSONDirectory<MacMeta>
     private let todoProjectsDir: JSONDirectory<CachedMacTodoProjects>
+    private let legacyTodoProjectsCacheURL: URL
     private let historyFile: JSONFile<[HistoryEntry]>
     private let titleTimelinesFile: JSONFile<[SavedTitleTimeline]>
     private let trafficFile: JSONFile<TrafficStats>
@@ -74,6 +75,7 @@ public final class LocalStore: @unchecked Sendable {
     private var cachedTitleTimelines: [SavedTitleTimeline]?
     private var cachedTrafficLedger: TrafficLedger?
     private var cachedMacTodoProjects: [String: CachedMacTodoProjects]?
+    private var cleanedLegacyTodoCache = false
     private var cachedFocusFilterState: FocusFilterState??
 
     public init(root: URL) {
@@ -83,6 +85,7 @@ public final class LocalStore: @unchecked Sendable {
         outbox = JSONDirectory(url: root.appendingPathComponent("outbox", isDirectory: true))
         metas = JSONDirectory(url: root.appendingPathComponent("macs", isDirectory: true))
         todoProjectsDir = JSONDirectory(url: root.appendingPathComponent("todo-projects", isDirectory: true))
+        legacyTodoProjectsCacheURL = root.appendingPathComponent("todo-projects-cache.json")
         historyFile = JSONFile(url: root.appendingPathComponent("history.json"))
         titleTimelinesFile = JSONFile(url: root.appendingPathComponent("title-timelines.json"))
         trafficFile = JSONFile(url: root.appendingPathComponent("traffic.json"))
@@ -452,13 +455,21 @@ public final class LocalStore: @unchecked Sendable {
     // MARK: per-Mac todo project snapshots (AppIntents offline picker)
 
     public func todoProjectSnapshots() -> [String: CachedMacTodoProjects] {
-        lock.lock(); defer { lock.unlock() }
-        return loadedTodoProjectSnapshotsLocked()
+        lock.lock()
+        let shouldCleanLegacy = claimLegacyTodoCacheCleanupLocked()
+        let result = loadedTodoProjectSnapshotsLocked()
+        lock.unlock()
+        if shouldCleanLegacy { try? FileManager.default.removeItem(at: legacyTodoProjectsCacheURL) }
+        return result
     }
 
     public func todoProjectSnapshot(macId: String) -> CachedMacTodoProjects? {
-        lock.lock(); defer { lock.unlock() }
-        return loadedTodoProjectSnapshotsLocked()[macId]
+        lock.lock()
+        let shouldCleanLegacy = claimLegacyTodoCacheCleanupLocked()
+        let result = loadedTodoProjectSnapshotsLocked()[macId]
+        lock.unlock()
+        if shouldCleanLegacy { try? FileManager.default.removeItem(at: legacyTodoProjectsCacheURL) }
+        return result
     }
 
     /// Atomically replaces one Mac's ordered `todo.projects` snapshot without altering its canonical ranking.
@@ -466,27 +477,37 @@ public final class LocalStore: @unchecked Sendable {
         _ reply: TodoProjects, macId: String, macName: String, now: Date = Date()
     ) {
         lock.lock()
+        let shouldCleanLegacy = claimLegacyTodoCacheCleanupLocked()
         var current = loadedTodoProjectSnapshotsLocked()
         if let existing = current[macId], existing.projects == reply, existing.macName == macName {
             lock.unlock()
+            if shouldCleanLegacy { try? FileManager.default.removeItem(at: legacyTodoProjectsCacheURL) }
             return
         }
         let snapshot = CachedMacTodoProjects(macId: macId, macName: macName, projects: reply, updatedAt: now)
         current[macId] = snapshot
         cachedMacTodoProjects = current
         lock.unlock()
+        if shouldCleanLegacy { try? FileManager.default.removeItem(at: legacyTodoProjectsCacheURL) }
         todoProjectsDir.save(snapshot, key: macId)
     }
 
     public func removeTodoProjectSnapshot(macId: String) {
         lock.lock()
+        let shouldCleanLegacy = claimLegacyTodoCacheCleanupLocked()
         var current = loadedTodoProjectSnapshotsLocked()
-        let existed = current.removeValue(forKey: macId) != nil
+        current.removeValue(forKey: macId)
         cachedMacTodoProjects = current
         lock.unlock()
-        if existed {
-            todoProjectsDir.remove(macId)
-        }
+        if shouldCleanLegacy { try? FileManager.default.removeItem(at: legacyTodoProjectsCacheURL) }
+        // Remove unconditionally on disk so a corrupt or unreadable snapshot file is still purged.
+        todoProjectsDir.remove(macId)
+    }
+
+    private func claimLegacyTodoCacheCleanupLocked() -> Bool {
+        guard !cleanedLegacyTodoCache else { return false }
+        cleanedLegacyTodoCache = true
+        return true
     }
 
     private func loadedTodoProjectSnapshotsLocked() -> [String: CachedMacTodoProjects] {

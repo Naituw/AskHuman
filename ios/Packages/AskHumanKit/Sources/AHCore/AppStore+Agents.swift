@@ -501,6 +501,8 @@ extension AppStore {
         let available = taskMacs
         let remembered = defaults.string(forKey: Self.taskMacKey)
         guard let target = macId ?? available.first(where: { $0.id == remembered })?.id ?? available.first?.id else { return }
+        // Clear any task-progress view so NewTaskSheet displays the new prefilled form.
+        viewingTask = nil
         let composer = TaskComposer(macId: target)
         if let cleaned = Self.cleanTaskPrompt(prompt) {
             composer.text = cleaned
@@ -607,15 +609,13 @@ extension AppStore {
 
     func consumePendingNewTaskPrefillIfReady() {
         guard let prefill = pendingNewTaskPrefill else { return }
-        if isTaskSheetPresented {
-            if taskComposer?.hasContent == true {
-                pendingNewTaskPrefill = nil
-                show(Banner(
-                    kind: .warning,
-                    title: String(localized: "New task"),
-                    subtitle: String(localized: "Finish or discard your open task before starting another one.")
-                ))
-            }
+        if taskComposer?.hasContent == true {
+            pendingNewTaskPrefill = nil
+            show(Banner(
+                kind: .warning,
+                title: String(localized: "New task"),
+                subtitle: String(localized: "Finish or discard your open task before starting another one.")
+            ))
             return
         }
         // Wait until foreground transport begins before judging Direct or Broker Macs offline.
