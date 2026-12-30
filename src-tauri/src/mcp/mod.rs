@@ -22,6 +22,8 @@ pub(crate) mod todo;
 mod transport;
 
 use rmcp::{
+    model::ClientJsonRpcMessage,
+    service::ServerInitializeError,
     transport::{stdio, IntoTransport},
     ServiceExt,
 };
@@ -66,9 +68,37 @@ async fn serve() -> i32 {
             drop(parent_watcher);
             0
         }
-        // 握手失败（如非 MCP 客户端误启）：直接退出，stdout 不能有杂音。
-        Err(_) => 3,
+        Err(err) => {
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr(), "{}", handshake_diagnostic(&err));
+            3
+        }
     }
+}
+
+fn handshake_diagnostic(err: &ServerInitializeError) -> String {
+    // Even Display on an rmcp error can include the entire client message.
+    let (category, message) = match err {
+        ServerInitializeError::ExpectedInitializeRequest(message) => {
+            let kind = match message {
+                Some(ClientJsonRpcMessage::Request(_)) => "request",
+                Some(ClientJsonRpcMessage::Notification(_)) => "notification",
+                Some(ClientJsonRpcMessage::Response(_)) => "response",
+                Some(ClientJsonRpcMessage::Error(_)) => "error",
+                None => "eof",
+            };
+            ("expected_initialize_request", kind)
+        }
+        ServerInitializeError::ConnectionClosed(_) => ("connection_closed", "eof"),
+        ServerInitializeError::UnexpectedInitializeResponse(_) => {
+            ("unexpected_initialize_response", "response")
+        }
+        ServerInitializeError::InitializeFailed(_) => ("initialize_failed", "request"),
+        ServerInitializeError::TransportError { .. } => ("transport_error", "unknown"),
+        ServerInitializeError::Cancelled => ("cancelled", "unknown"),
+        _ => ("unknown", "unknown"),
+    };
+    format!("MCP handshake failed phase=initialize category={category} message={message}")
 }
 
 #[cfg(windows)]
@@ -118,6 +148,31 @@ fn process_instance_matches(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handshake_diagnostic_omits_client_payloads_and_error_details() {
+        let message = serde_json::from_value(serde_json::json!({
+            "jsonrpc": "2.0", "method": "notifications/cancelled",
+            "params": {"requestId": "private-id", "reason": "private-reason",
+                       "_meta": {"token": "private-metadata"}}
+        }))
+        .unwrap();
+        let err = ServerInitializeError::ExpectedInitializeRequest(Some(message));
+        let line = handshake_diagnostic(&err);
+        assert_eq!(
+            line,
+            "MCP handshake failed phase=initialize category=expected_initialize_request message=notification"
+        );
+        assert!(!line.contains("private-"));
+        let err = ServerInitializeError::InitializeFailed(rmcp::model::ErrorData::internal_error(
+            "private-error",
+            None,
+        ));
+        assert_eq!(
+            handshake_diagnostic(&err),
+            "MCP handshake failed phase=initialize category=initialize_failed message=request"
+        );
+    }
 
     fn identity(pid: u32, creation_time: Option<u64>) -> crate::agents::detect::ProcessIdentity {
         crate::agents::detect::ProcessIdentity {
