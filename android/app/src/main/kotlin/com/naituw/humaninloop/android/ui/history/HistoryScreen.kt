@@ -70,6 +70,8 @@ import com.naituw.humaninloop.protocol.AttachmentAnnotationTarget
 import com.naituw.humaninloop.protocol.HtmlAnnotationEntry
 import com.naituw.humaninloop.protocol.ImageMark
 import com.naituw.humaninloop.protocol.ImageMarkGeometry
+import com.naituw.humaninloop.protocol.InlineAssetRef
+import com.naituw.humaninloop.protocol.RefView
 import com.naituw.humaninloop.protocol.SessionAttachmentAnnotation
 import com.naituw.humaninloop.protocol.SessionExchange
 import com.naituw.humaninloop.protocol.SessionTitleChange
@@ -384,7 +386,9 @@ private fun HistoryListRow(item: HistoryRow, state: EngineState, picked: Boolean
                     Text(stringResource(R.string.history_former_title, it), style = MaterialTheme.typography.labelMedium,
                         color = colors.tertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                val preview = item.message.ifBlank { item.entry.request.confirm?.detail?.summary.orEmpty() }
+                val preview = item.entry.request.confirm?.let {
+                    it.detail.summary.ifBlank { it.detail.bodyMd }
+                } ?: item.message
                 if (preview.isNotBlank()) {
                     val summaryLine = remember(preview) { PreviewLine.make(preview) }
                     Text(summaryLine, style = MaterialTheme.typography.bodyMedium,
@@ -494,24 +498,59 @@ private fun AnswerBody(
 
 @Composable
 private fun Responses(
-    entry: HistoryEntry, exchange: SessionExchange?, browser: AttachmentBrowser,
+    entry: HistoryEntry, exchange: SessionExchange?, browser: AttachmentBrowser, mac: MacRuntimeState,
+    inlineRefs: List<InlineAssetRef>, refs: List<RefView>,
     annotations: List<SessionAttachmentAnnotation>,
 ) {
     val ask = entry.request.ask
     entry.request.confirm?.let { confirm ->
-        ResponseCard {
-            FindText(confirm.title, style = MaterialTheme.typography.titleMedium)
-            if (confirm.detail.summary.isNotBlank()) FindText(confirm.detail.summary)
-            confirm.context.forEach { FindText("${it.label} · ${it.value}") }
-            confirm.choices.forEach { choice ->
-                OptionRow(listOf(choice.label, choice.description).filter(String::isNotBlank).joinToString(" · "),
-                    choice.label == entry.confirmChoice)
-            }
-            if (entry.confirmChoice != null || entry.confirmInput != null) {
-                SoftDivider()
-                FindText(stringResource(R.string.history_decision), style = MaterialTheme.typography.labelLarge)
-                entry.confirmChoice?.let { FindText(it) }
-                entry.confirmInput?.let { FindText(it) }
+        val summary = confirm.detail.distinctSummary
+        val body = confirm.detail.trimmedBody
+        GroupedListCard {
+            Column(
+                Modifier.fillMaxWidth().padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                SelectionContainer {
+                    FindText(confirm.title, style = MaterialTheme.typography.titleMedium)
+                }
+                if (summary != null) {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            stringResource(R.string.confirm_reason_label),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        SelectionContainer { FindText(summary, style = MaterialTheme.typography.bodyLarge) }
+                    }
+                }
+                if (body.isNotEmpty()) {
+                    RequestMarkdown(body, browser, mac, inlineRefs, refs, readOnly = true)
+                }
+                if (confirm.context.isNotEmpty()) {
+                    SoftDivider()
+                    SelectionContainer {
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            confirm.context.forEach { FindText("${it.label} · ${it.value}") }
+                        }
+                    }
+                }
+                SelectionContainer {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        confirm.choices.forEach { choice ->
+                            OptionRow(
+                                listOf(choice.label, choice.description).filter(String::isNotBlank).joinToString(" · "),
+                                choice.label == entry.confirmChoice,
+                            )
+                        }
+                        if (entry.confirmChoice != null || entry.confirmInput != null) {
+                            SoftDivider()
+                            FindText(stringResource(R.string.history_decision), style = MaterialTheme.typography.labelLarge)
+                            entry.confirmChoice?.let { FindText(it) }
+                            entry.confirmInput?.let { FindText(it) }
+                        }
+                    }
+                }
             }
         }
     }
@@ -718,9 +757,11 @@ private fun HistoryDetail(
             if (request.truncated) Text(stringResource(R.string.request_truncated_notice),
                 Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
             val ask = request.ask
-            val message = ask?.messageAreaText?.ifBlank { null }
+            val confirm = request.confirm
+            val message = if (confirm != null && ask == null) "" else ask?.messageAreaText?.ifBlank { null }
                 ?: row.message.ifBlank { exchange?.message.orEmpty() }
-            val renderedInlineMarkdown = message.isNotBlank() && ask?.isMarkdown != false
+            val renderedInlineMarkdown = (message.isNotBlank() && ask?.isMarkdown != false)
+                || (confirm != null && confirm.detail.trimmedBody.isNotEmpty())
             val files = ask?.message?.files.orEmpty()
             val (basePictures, remainingFiles) = if (exchange == null) {
                 files.partition { it.isRasterImage }
@@ -772,7 +813,7 @@ private fun HistoryDetail(
                     }
                 }
                 Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Responses(entry, exchange, browser, imageAnnotations)
+                    Responses(entry, exchange, browser, mac, inlineRefs, refs, imageAnnotations)
                 }
             }
             Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))

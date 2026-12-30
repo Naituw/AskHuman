@@ -128,6 +128,7 @@
     <string name="confirm_dismiss_body">将向 Agent 发送「%1$s」。</string>
     <string name="confirm_expires_in">%1$s 后过期</string>
     <string name="confirm_expired">已过期</string>
+    <string name="confirm_reason_label">理由</string>
     <string name="note_title">留言</string>
     <string name="note_other_count">其他留言 · %1$d</string>
     <string name="note_reply">回复</string>

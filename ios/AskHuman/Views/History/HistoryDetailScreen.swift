@@ -417,12 +417,21 @@ struct HistoryDetailScreen: View {
     private func confirmContent(_ confirm: ConfirmView) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             FindableText(text: confirm.title).font(.title3.weight(.semibold))
-            let body = confirm.detail.bodyMd.trimmingCharacters(in: .whitespacesAndNewlines)
+            let summary = confirm.detail.distinctSummary
+            let body = confirm.detail.trimmedBody
+            if let summary {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Reason")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    FindableText(text: summary)
+                        .font(.body)
+                        .textSelection(.enabled)
+                }
+            }
             if !body.isEmpty {
                 WebMarkdownView(text: body)
                     .inlineFiles(macId: entry.macId, refs: exchange?.inlineAssets ?? entry.request.inlineAssets)
-            } else if !confirm.detail.summary.isEmpty {
-                FindableText(text: confirm.detail.summary).textSelection(.enabled)
             }
         }
         .card()

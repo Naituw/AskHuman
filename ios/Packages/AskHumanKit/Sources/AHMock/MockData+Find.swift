@@ -138,8 +138,8 @@ extension MockData {
         ]
     }
 
-    /// A confirmation with 4 hits: the title, the value of a field, the command in the body (which is shown instead of the
-    /// summary) and the label of a choice.
+    /// A confirmation with 5 hits: the title, the value of a field, the summary reason, the command in the body, and the
+    /// label of a choice.
     public static func findConfirm(now: Date = Date()) -> RequestView {
         RequestView(
             id: findConfirmRequestId, kind: "confirm", createdAt: ms(now.addingTimeInterval(-50)),

@@ -509,15 +509,15 @@ final class AskHumanFindUITests: XCTestCase {
         }
     }
 
-    /// The confirmation page: its title, a field, the body (a web page or native views) and the choices.
+    /// The confirmation page: its title, a field, the summary reason, the body (a web page or native views) and the choices.
     func testConfirmationIsSearched() {
         for web in [false, true] {
             launch(web: web, open: "req-find-confirm")
             openFindFromTheRequestMenu()
             search("lighthouse")
-            expectCount("1 / 4")
+            expectCount("1 / 5")
             shot("confirm-\(web ? "web" : "native")-first")
-            stepThrough(4)
+            stepThrough(5)
             shot("confirm-\(web ? "web" : "native")-last")
             closeFind()
         }

@@ -1056,6 +1056,7 @@ ZH = {
     "Now": "当前",
     "Preview HTML": "预览 HTML",
     "Previous match": "上一个匹配",
+    "Reason": "理由",
     "Reasoning": "推理强度",
     "Renamed by you": "你改的",
     "Reported %@": "上报于 %@",

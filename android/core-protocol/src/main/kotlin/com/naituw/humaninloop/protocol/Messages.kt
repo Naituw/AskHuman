@@ -313,7 +313,13 @@ data class ConfirmFieldView(
 )
 
 @Serializable
-data class ConfirmDetailView(val summary: String, val bodyMd: String)
+data class ConfirmDetailView(val summary: String, val bodyMd: String) {
+    val trimmedBody: String get() = bodyMd.trim()
+
+    /** Trimmed summary shown above the body, omitted when blank or identical to the trimmed body. */
+    val distinctSummary: String?
+        get() = summary.trim().takeIf { it.isNotEmpty() && it != trimmedBody }
+}
 
 @Serializable
 data class ConfirmChoiceView(

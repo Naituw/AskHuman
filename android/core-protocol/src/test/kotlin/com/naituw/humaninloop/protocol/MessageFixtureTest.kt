@@ -154,4 +154,23 @@ class MessageFixtureTest {
             WireCodec.decode(WireType.PING, Json.parseToJsonElement("""{"t":"x"}"""))
         }
     }
+
+    @Test
+    fun confirmDetailKeepsDistinctSummaryAndDeduplicatesExactBodyMatch() {
+        val command = ConfirmDetailView("  Run unit tests  ", "```sh\ncargo test\n```\n")
+        assertEquals("Run unit tests", command.distinctSummary)
+        assertEquals("```sh\ncargo test\n```", command.trimmedBody)
+
+        val summaryOnly = ConfirmDetailView("Trust this workspace", " \n ")
+        assertEquals("Trust this workspace", summaryOnly.distinctSummary)
+        assertEquals("", summaryOnly.trimmedBody)
+
+        val duplicate = ConfirmDetailView("All tests passed. ", "\nAll tests passed.")
+        assertEquals(null, duplicate.distinctSummary)
+        assertEquals("All tests passed.", duplicate.trimmedBody)
+
+        val blankSummary = ConfirmDetailView("   \n", "```sh\nls\n```")
+        assertEquals(null, blankSummary.distinctSummary)
+        assertEquals("```sh\nls\n```", blankSummary.trimmedBody)
+    }
 }

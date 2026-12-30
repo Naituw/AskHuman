@@ -504,7 +504,7 @@ public enum MockData {
                     ConfirmFieldView(id: "at", label: "时间", value: "\(ms(now.addingTimeInterval(-40)))", kind: "timestamp"),
                 ],
                 detail: ConfirmDetailView(
-                    summary: "git push --force-with-lease origin feature/ios",
+                    summary: "将整理后的 iOS 分支强制推送到远端（已启用 lease 保护）",
                     bodyMd: "```bash\ngit push --force-with-lease origin feature/ios\n```\n\n将覆盖远端分支上的 3 个提交。"
                 ),
                 choices: [

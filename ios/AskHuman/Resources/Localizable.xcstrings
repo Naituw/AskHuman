@@ -8597,6 +8597,16 @@
         }
       }
     },
+    "Reason" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "理由"
+          }
+        }
+      }
+    },
     "Reasoning" : {
       "localizations" : {
         "zh-Hans" : {

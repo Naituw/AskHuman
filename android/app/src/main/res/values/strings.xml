@@ -128,6 +128,7 @@
     <string name="confirm_dismiss_body">This will send \"%1$s\" to the agent.</string>
     <string name="confirm_expires_in">Expires in %1$s</string>
     <string name="confirm_expired">Expired</string>
+    <string name="confirm_reason_label">Reason</string>
     <string name="note_title">Note</string>
     <string name="note_other_count">Other notes · %1$d</string>
     <string name="note_reply">Reply</string>

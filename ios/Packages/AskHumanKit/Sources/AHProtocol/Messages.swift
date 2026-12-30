@@ -644,6 +644,17 @@ public struct ConfirmDetailView: Codable, Equatable, Hashable, Sendable {
         self.summary = summary
         self.bodyMd = bodyMd
     }
+
+    public var trimmedBody: String {
+        bodyMd.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Trimmed summary shown above the body, omitted when blank or identical to the trimmed body.
+    public var distinctSummary: String? {
+        let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != trimmedBody else { return nil }
+        return trimmed
+    }
 }
 
 public struct ConfirmChoiceView: Codable, Equatable, Hashable, Sendable {
