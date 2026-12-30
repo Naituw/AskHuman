@@ -123,8 +123,22 @@ const todoSummary = computed(() => {
   border-radius: 50%;
 }
 .step-dot.running {
-  background: var(--ind-working, #30d158);
+  position: relative;
+}
+.step-dot.running::before,
+.step-dot.running::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+.step-dot.running::before {
+  background: #30d158;
+  opacity: 0;
   animation: pulse-green 1.4s ease-in-out infinite;
+}
+.step-dot.running::after {
+  background: var(--ind-working, #30d158);
 }
 .step-dot.done {
   background: var(--text-tertiary);
@@ -134,13 +148,12 @@ const todoSummary = computed(() => {
   background: #ff453a;
 }
 @keyframes pulse-green {
-  0%,
-  100% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, #30d158 30%, transparent);
-  }
-  50% {
-    box-shadow: 0 0 0 4px color-mix(in srgb, #30d158 14%, transparent);
-  }
+  0%, 100% { transform: scale(1); opacity: .3; }
+  50% { transform: scale(2.143); opacity: .14; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .spinner { animation: none; }
+  .step-dot.running::before { animation: none; display: none; }
 }
 .step-label {
   flex: none;

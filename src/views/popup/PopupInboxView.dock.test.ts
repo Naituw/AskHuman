@@ -1,6 +1,7 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { createI18n } from "vue-i18n";
 import { afterEach, expect, it, vi } from "vitest";
+import { prepareWindow } from "../../SecondaryApp.vue";
 import en from "../../i18n/en";
 import type { PopupInboxRequest } from "../../lib/types";
 import PopupInboxView from "../PopupInboxView.vue";
@@ -25,6 +26,7 @@ afterEach(() => {
 });
 
 it("prepares a hidden successor and docks its editor before and after the earlier request leaves", async () => {
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
   vi.stubGlobal("CSS", { escape: (value: string) => value });
   vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   const frames: FrameRequestCallback[] = [];
@@ -68,12 +70,15 @@ it("prepares a hidden successor and docks its editor before and after the earlie
     if (command === "popup_update_state") return { available: false, pending: false };
     return false;
   });
+  prepareWindow("popup-inbox", new URLSearchParams("theme=light"));
   const wrapper = mount(PopupInboxView, { attachTo: document.body,
     global: { plugins: [createI18n({ legacy: false, locale: "en", messages: { en } })] } });
   const pane = (id: string) => wrapper.get(`[data-inbox-request="${id}"]`);
   try {
     await flushPromises();
     expect(wrapper.find('[data-inbox-request="b"]').exists()).toBe(false);
+    expect(mocks.invoke).toHaveBeenCalledWith("popup_show_window", { requestId: "a" });
+    expect(document.documentElement.hasAttribute("data-motion-paused")).toBe(true);
     await pane("a").get("textarea").setValue("Answer A");
     await pane("a").get(".footer .btn-primary").trigger("click");
     await flushPromises();
@@ -103,6 +108,8 @@ it("prepares a hidden successor and docks its editor before and after the earlie
     expect(mocks.invoke).toHaveBeenCalledWith("popup_show_window", { requestId: "b" });
     expect(pane("a").isVisible()).toBe(false);
     // The real hidden form was ready without running a frame callback.
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event("visibilitychange"));
     raf.mockImplementation(callback => { queueMicrotask(() => callback(0)); return 1; });
     frames.forEach(callback => callback(0));
     await flushPromises();

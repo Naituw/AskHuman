@@ -108,6 +108,25 @@ describe("inbox arrival lifecycle", () => {
   }
   const actions = () => mocks.invoke.mock.calls.filter(([name]) => name === "popup_workspace").map(([, args]) => args.action);
   const finishes = () => mocks.invoke.mock.calls.filter(([name]) => name === "popup_inbox_finish").map(([, args]) => args.arrival);
+  it("pauses only a closed or minimized persistent workspace, including before its first reveal", async () => {
+    snapshot = { persistent: true, requests: [], recovered: false };
+    const view = await open();
+    const paused = () => view.get(".inbox-root").element.hasAttribute("data-motion-paused");
+    expect(paused()).toBe(true);
+    await emit("popup-inbox-raised");
+    expect(paused()).toBe(false);
+    await emit("popup-app-active", false);
+    expect(paused()).toBe(false);
+    await emit("popup-inbox-minimized", true);
+    expect(paused()).toBe(true);
+    await emit("popup-inbox-minimized", false);
+    expect(paused()).toBe(false);
+    await emit("popup-inbox-close");
+    expect(paused()).toBe(true);
+    await emit("popup-inbox-raised");
+    expect(paused()).toBe(false);
+  });
+
   describe("settings in the workspace", () => {
     beforeEach(() => {
       HTMLDialogElement.prototype.showModal = function () { this.open = true; };

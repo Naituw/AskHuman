@@ -3,6 +3,8 @@ import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../../i18n/en";
 import type { ConsoleHost, DesktopV7Event } from "../../lib/desktopV7";
+import { prepareWindow } from "../../SecondaryApp.vue";
+import Sidebar from "./Sidebar.vue";
 import AgentsView from "../AgentsView.vue";
 import NewTaskPane from "./NewTaskPane.vue";
 
@@ -140,6 +142,47 @@ describe("the sidebar of the Agent window", () => {
   const pointer = (type: string, x: number, button = 0) =>
     Object.assign(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, button }), { pointerId: 1 });
   const side = (w: VueWrapper) => w.get(".agent-ws").attributes("style");
+
+  it("stops the sidebar clock while hidden and synchronizes immediately on every return", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    const visibility = (value: boolean) => {
+      hidden.mockReturnValue(value);
+      document.dispatchEvent(new Event("visibilitychange"));
+    };
+    try {
+      prepareWindow("agents", new URLSearchParams());
+      const w = await open();
+      const now = () => w.getComponent(Sidebar).props("nowMs");
+      for (const cycle of [1, 2]) {
+        const frozen = now();
+        await vi.advanceTimersByTimeAsync(8000);
+        expect(now()).toBe(frozen);
+        expect(vi.getTimerCount()).toBe(0);
+        expect(document.documentElement.hasAttribute("data-motion-paused")).toBe(true);
+        visibility(false);
+        await w.vm.$nextTick();
+        expect(now()).toBe(Date.now());
+        expect(document.documentElement.hasAttribute("data-motion-paused")).toBe(false);
+        expect(vi.getTimerCount()).toBe(1);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(now()).toBe(Date.now());
+        if (cycle === 1) {
+          visibility(true);
+          await w.vm.$nextTick();
+        }
+      }
+      wrappers.pop()!.unmount();
+      visibility(true);
+      visibility(false);
+      await flushPromises();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      visibility(false);
+      hidden.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 
   it("nests a worktree child while retaining its directory for recent projects and the root for new tasks", async () => {
     const w = await open();

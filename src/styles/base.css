@@ -41,3 +41,21 @@ body {
   outline: none;
   box-shadow: var(--focus-ring);
 }
+
+/* Only suspend repeating decorations. Finite transitions still drive popup handoffs. */
+[data-motion-paused] .ind.waiting,
+[data-motion-paused] .ind .sweep i,
+[data-motion-paused] .agent-ws .spinner,
+[data-motion-paused] .agent-ws .ws-spinner,
+[data-motion-paused] .brand-dot,
+[data-motion-paused] .inbox-unread-ripple,
+[data-motion-paused] .mini-message .shine {
+  animation-play-state: paused !important;
+}
+[data-motion-paused] .step-dot.running::before,
+[data-motion-paused] .brand-dot::after,
+[data-motion-paused] .inbox-dot.unread::after,
+[data-motion-paused] .inbox-unread-ripple::before,
+[data-motion-paused] .inbox-unread-ripple::after {
+  animation-play-state: paused !important;
+}

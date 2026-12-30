@@ -3027,6 +3027,7 @@ onBeforeUnmount(() => {
 <template>
   <div ref="root" class="inbox-root" :inert="!!settingsTarget" :class="{ 'inbox-workspace': persistent, 'with-drawer': drawer, 'preview-only': previewOnly, 'workspace-signal': listUnread && !renderedSidebar, 'inbox-expanded': renderedSidebar, 'inbox-native': nativeCanvas, 'inbox-frozen': frozenCanvas }" :style="rootStyle" :data-completion-phase="motion?.phase"
     :data-view="look" :data-primary="hasPrimary ? 'yes' : 'no'" :data-sidebar="sidebar ? 'on' : 'off'" :data-settled="settled ? 'yes' : 'no'" :data-lights="nativeCanvas ? 'hide' : 'keep'" :data-shifting="shifting ? 'yes' : 'no'"
+    :data-motion-paused="persistent && !workspaceExpanded ? '' : undefined"
     :data-dragging="drop.dragging.value ? 'yes' : 'no'"
     @scroll.capture="($event.target as Element).classList.contains('inbox-navigation') && retargetWorkspace()"
     @pointerdown="persistent && titleDrag($event)">
@@ -3046,7 +3047,8 @@ onBeforeUnmount(() => {
     <div v-if="renderedSidebar" class="inbox-divider" role="separator" aria-orientation="vertical" :aria-label="t('popup.inbox.resize')" @pointerdown="beginResize"></div>
     <!-- Setup registers each member in this flush, before its popup_init can resolve. -->
     <PopupMember v-for="request in mounted" :key="request.origin?.kind === 'remote' ? request.requestId + '/' + request.origin.bodyState : request.requestId" :scope="scopeFor(request.requestId)" :register="registerMember" />
-    <main class="inbox-body" :data-tauri-drag-region="persistent ? '' : undefined" :inert="drawer || blocked || view === 'collapsed'" :data-host-notice="hostNotice ?? undefined">
+    <main class="inbox-body" :data-motion-paused="look === 'collapsed' ? '' : undefined"
+      :data-tauri-drag-region="persistent ? '' : undefined" :inert="drawer || blocked || view === 'collapsed'" :data-host-notice="hostNotice ?? undefined">
       <button v-if="persistent && !renderedSidebar && !previewOnly" class="workspace-toggle" :class="{ unread: listUnread, 'update-ready': !!briefKind }"
         :title="briefTitle"
         :aria-label="t('popup.workspace.toggle')" @click="toggleSidebar">

@@ -6,6 +6,7 @@
 import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useWindowListeners } from "./console/useWindowListeners";
+import { useVisibleClock } from "../lib/windowVisibility";
 import "../styles/workspace-shared.css";
 import "./console/shell.css";
 import { displayProjectPath, isInProject } from "../lib/projectPath";
@@ -187,7 +188,7 @@ function hostStatusOf(host: ConsoleHost): "online" | "paused" | "offline" | "dis
 const loaded = ref(false);
 const hostsSettled = ref(false);
 // 每秒重算一次相对时间与累计时长（与数据推送解耦）。
-const nowMs = ref(Date.now());
+const nowMs = useVisibleClock();
 const defaultTaskHost = computed(() =>
   newTaskSupported.value ? "local" : remoteHosts.value.find(canStartRemoteTask)?.hostId ?? "",
 );
@@ -1533,7 +1534,6 @@ const isEmpty = computed(
 );
 
 const { subscribe, followAppearance } = useWindowListeners();
-let ticker: number | undefined;
 // Local and remote snapshots arrive separately. Wait for the requested session or a candidate on the chosen host.
 let pendingSelect: string | null = null;
 let pendingLocate = false;
@@ -1762,9 +1762,6 @@ onMounted(() => {
     gotoAgents(params.get("targetHost"), params.get("session"));
   }
   window.addEventListener("keydown", onKeydown);
-  ticker = window.setInterval(() => {
-    nowMs.value = Date.now();
-  }, 1000);
 
   // Register core snapshot and goto listeners before starting the daemon subscription so buffered
   // agents-goto targets and the initial snapshot frame are never lost during startup.
@@ -1847,7 +1844,6 @@ onBeforeUnmount(() => {
   v7Client = null;
   clearAwayWaiters();
   window.removeEventListener("keydown", onKeydown);
-  if (ticker) window.clearInterval(ticker);
   agentsFocus(null).catch(() => {});
 });
 </script>

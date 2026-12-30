@@ -1,9 +1,13 @@
 import { mount } from "@vue/test-utils";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { prepareWindow } from "../../SecondaryApp.vue";
+import watchCss from "./WatchPane.vue?raw";
 import { i18n } from "../../i18n";
 import type { ActivityTimelineItem, AgentDetailFrame } from "../../lib/types";
 import ActivityRail from "./ActivityRail.vue";
 import WatchPane from "./WatchPane.vue";
+
+vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 
 const global = { plugins: [i18n] };
 function step(seq: number, overrides: Partial<ActivityTimelineItem> = {}): ActivityTimelineItem {
@@ -16,6 +20,46 @@ function step(seq: number, overrides: Partial<ActivityTimelineItem> = {}): Activ
 beforeEach(() => { i18n.global.locale.value = "en"; });
 
 describe("ActivityRail", () => {
+  it("uses a static halo with only scale and opacity changing, disabled for reduced motion", () => {
+    const pulse = watchCss.split("@keyframes pulse-green")[1].split("\n}")[0];
+    expect(pulse).not.toContain("box-shadow");
+    expect(pulse).toContain("scale(");
+    expect(pulse).toContain("opacity:");
+    expect(watchCss).toMatch(/\.step-dot\.running::before\s*\{[^}]*animation: pulse-green/);
+    expect(watchCss).toMatch(/@media \(prefers-reduced-motion: reduce\)[^@]*\.step-dot\.running::before[^}]*animation: none/);
+  });
+
+  it("only ticks for visible, expanded live entries and catches up on return", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    prepareWindow("agents", new URLSearchParams());
+    const entries = [step(1, { status: "running", durationMs: null })];
+    const rail = mount(ActivityRail, { props: { entries }, global });
+    try {
+      expect(vi.getTimerCount()).toBe(1);
+      hidden.mockReturnValue(true);
+      document.dispatchEvent(new Event("visibilitychange"));
+      await rail.vm.$nextTick();
+      expect(vi.getTimerCount()).toBe(0);
+      vi.advanceTimersByTime(120000);
+      hidden.mockReturnValue(false);
+      document.dispatchEvent(new Event("visibilitychange"));
+      await rail.vm.$nextTick();
+      expect(rail.get(".duration").text()).toBe(i18n.global.t("todosWin.time.minutesAgo", { n: 2 }));
+      expect(vi.getTimerCount()).toBe(1);
+      await rail.get(".rail-head").trigger("click");
+      expect(vi.getTimerCount()).toBe(0);
+      await rail.get(".rail-head").trigger("click");
+      await rail.setProps({ entries: [step(1)] });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      rail.unmount();
+      hidden.mockRestore();
+      document.dispatchEvent(new Event("visibilitychange"));
+      vi.useRealTimers();
+    }
+  });
+
   it("renders monochrome status marks, targets, repeats and compact timing", () => {
     const entries = [
       step(1, { brief: "Read", target: "index.ts", count: 3 }),

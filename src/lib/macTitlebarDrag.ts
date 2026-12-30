@@ -444,7 +444,11 @@ export function mountMacTitlebarDrag(
 
   let mutationObserver: MutationObserver | null = null;
   if (typeof MutationObserver !== "undefined" && doc.body) {
-    mutationObserver = new MutationObserver(scheduleSync);
+    mutationObserver = new MutationObserver(records => {
+      // Only the decoration's own inline style is independent of hit testing and layout.
+      if (records.some(record => record.attributeName !== "style" ||
+        !(record.target as Element).hasAttribute("data-drag-decoration"))) scheduleSync();
+    });
     mutationObserver.observe(doc.body, {
       childList: true,
       subtree: true,

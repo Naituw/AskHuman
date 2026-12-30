@@ -514,8 +514,8 @@ button.workspace-counts:active { background:var(--ws-selected); }
 .inbox-workspace .inbox-dot.unread {
   width:8px; height:8px; top:-1px; right:-1px; border:var(--hairline) solid #19202e87;
   background:linear-gradient(#7ebdff,#328cff); box-shadow:0 0 0 1px var(--inbox-cutout);
-  animation:none;
 }
+.inbox-workspace .inbox-dot.unread::after { content:none; }
 .workspace-session { --cutout:var(--ws-paper); }
 .workspace-session:is(:hover,[aria-expanded="true"]) { --cutout:color-mix(in srgb,var(--text-primary) 6%,var(--ws-paper)); }
 .inbox-workspace .inbox-row { --inbox-cutout:var(--ws-soft); }

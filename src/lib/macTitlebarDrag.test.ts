@@ -211,6 +211,48 @@ describe("macTitlebarDrag", () => {
     ]);
   });
 
+  it("skips decoration style frames but still measures mixed controls, layout and window changes", async () => {
+    document.body.innerHTML = '<header data-tauri-drag-region><input></header><span data-drag-decoration></span>';
+    const header = document.querySelector("header")!;
+    const input = document.querySelector("input")!;
+    const ripple = document.querySelector("span")!;
+    const measure = vi.fn(() => new DOMRect(0, 0, 800, 60));
+    header.getBoundingClientRect = measure;
+    mockRect(input, 40, 10, 100, 24);
+    const send = vi.fn(async () => {});
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+    const frame = async () => { await Promise.resolve(); vi.advanceTimersToNextFrame(); };
+    const handle = mountMacTitlebarDrag({ send });
+    try {
+      await frame();
+      expect(measure).toHaveBeenCalled();
+      measure.mockClear();
+      for (const opacity of ["1", ".8", ".7"]) {
+        ripple.style.opacity = opacity;
+        await frame();
+      }
+      expect(measure).not.toHaveBeenCalled();
+      ripple.style.width = "240px";
+      mockRect(input, 60, 10, 100, 24);
+      input.style.left = "60px";
+      await frame();
+      expect(send).toHaveBeenCalledTimes(2);
+      for (const change of [
+        () => header.classList.add("expanded"),
+        () => header.append(document.createElement("button")),
+        () => window.dispatchEvent(new Event("resize")),
+      ]) {
+        measure.mockClear();
+        change();
+        await frame();
+        expect(measure).toHaveBeenCalled();
+      }
+    } finally {
+      handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it("does not poison the dedup cache when send rejects, allowing subsequent syncs without resizing", async () => {
     document.body.innerHTML = `
       <header class="hist-header" data-tauri-drag-region>

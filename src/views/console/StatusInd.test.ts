@@ -8,6 +8,40 @@ afterEach(() => {
 });
 
 describe("StatusInd", () => {
+  it("pauses the sweep, bell and spinners without pausing finite transitions", async () => {
+    const sheet = document.createElement("style");
+    const { readFileSync } = await vi.importActual<{ readFileSync(path: string, encoding: "utf8"): string }>("node:fs");
+    sheet.textContent = readFileSync("src/styles/base.css", "utf8");
+    document.head.append(sheet);
+    const host = document.createElement("div");
+    host.className = "agent-ws";
+    host.innerHTML = '<span class="spinner"></span><span class="ws-spinner"></span><div class="inbox-row flash"></div>';
+    document.body.append(host);
+    const indicators = ["working", "waiting"].map(state => mount(StatusInd, { props: { state }, attachTo: host }));
+    try {
+      const decorations = host.querySelectorAll(".sweep i, .ind.waiting, .spinner, .ws-spinner");
+      expect(decorations).toHaveLength(6);
+      // jsdom computes element styles but does not render pseudo-elements.
+      const paused = Array.from(sheet.sheet!.cssRules)
+        .filter(rule => rule.cssText.includes("animation-play-state: paused"))
+        .map(rule => rule.cssText).join(" ");
+      for (const selector of [".step-dot.running::before", ".brand-dot", ".brand-dot::after", ".inbox-dot.unread::after",
+        ".inbox-unread-ripple", ".inbox-unread-ripple::before", ".inbox-unread-ripple::after"]) {
+        expect(paused).toContain("[data-motion-paused] " + selector);
+      }
+      for (const pause of [true, false]) {
+        document.documentElement.toggleAttribute("data-motion-paused", pause);
+        for (const el of decorations) expect(getComputedStyle(el).animationPlayState === "paused").toBe(pause);
+        expect(getComputedStyle(host.querySelector(".flash")!).animationPlayState).not.toBe("paused");
+      }
+    } finally {
+      document.documentElement.removeAttribute("data-motion-paused");
+      indicators.forEach(w => w.unmount());
+      host.remove();
+      sheet.remove();
+    }
+  });
+
   it("shows three dots with a sweep for a working session", () => {
     const w = mount(StatusInd, { props: { state: "working" } });
     expect(w.findAll(".sweep i")).toHaveLength(3);

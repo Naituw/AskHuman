@@ -3,6 +3,7 @@ import type { Component } from "vue";
 import { listen } from "@tauri-apps/api/event";
 import { applyLanguage } from "./i18n";
 import { applyTheme, applyWindowMaterial } from "./lib/theme";
+import { trackWindowVisibility } from "./lib/windowVisibility";
 import type { ThemeMode, WindowEffect } from "./lib/types";
 
 // The legacy index.html routes use the same loaders without bringing Popup into this entry.
@@ -32,6 +33,7 @@ export function windowLiveSettings(): Readonly<{ themeApplied: boolean; language
 }
 
 export function prepareWindow(view: string, params: URLSearchParams) {
+  trackWindowVisibility();
   liveSettings.themeApplied = false;
   liveSettings.languageApplied = false;
   const effect = params.get("effect");
