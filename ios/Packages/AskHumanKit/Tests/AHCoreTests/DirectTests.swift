@@ -551,10 +551,25 @@ extension DirectTests {
         let page = try await h.engine.openLocalPreview(macId: id, broker: false)
         let pageID = try unwrap(await h.engine.pages[id]?.id)
         await h.engine.readyPage(id, id: pageID)
-        let drain = Task { for await _ in page.events {} }
-        defer { drain.cancel() }
+        var events = page.events.makeAsyncIterator()
+        guard case .ready = await events.next() else {
+            return XCTFail("expected preview ready")
+        }
+        // Drain in bounded batches under the 64-frame stream buffer so scheduling lag cannot
+        // trip backpressure and close the page before all dedup-window frames are counted.
+        let batchSize = 32
+        var inFlight = 0
         for seq in 0...Wire.dedupWindowCount {
             try await sender.down(PreviewData(id: pageID, seq: UInt64(seq)), blob: Data([1]))
+            inFlight += 1
+            if inFlight == batchSize || seq == Wire.dedupWindowCount {
+                for _ in 0..<inFlight {
+                    guard case .data = await events.next() else {
+                        return XCTFail("preview stopped before seq \(seq)")
+                    }
+                }
+                inFlight = 0
+            }
         }
         let request = sampleAsk()
         try await sender.down(RequestNew(rev: 1, request: request, full: true))

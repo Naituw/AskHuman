@@ -122,10 +122,18 @@ extension PhoneEngine {
         maybeAutoConnectDirect(macId)
         // Prioritize the currently open / notification-tapped request first, then newest-first.
         let orderedFetch = prioritizedFetchOrder(macId: macId, ids: fetch)
+        // Snapshot outbox IDs synchronously with the snapshot so submissions added later are not
+        // hijacked by this snapshot's deferred outbound task, while still re-reading live entries
+        // right before transmission so discarded or already-acknowledged entries are never sent.
+        let pendingOutboxIds = outbox.values
+            .filter { $0.macId == macId && timers["ack." + $0.clientMsgId] == nil }
+            .sorted { $0.createdAt < $1.createdAt }
+            .map(\.clientMsgId)
         let epoch = macs[macId]?.epoch
         Task { [weak self] in
             await self?.runPostSnapshotOutbound(
-                macId: macId, epoch: epoch, fetch: orderedFetch, inlineAckKeys: inlineAckKeys, recoveredUpdate: recoveredUpdate
+                macId: macId, epoch: epoch, fetch: orderedFetch, pendingOutboxIds: pendingOutboxIds,
+                inlineAckKeys: inlineAckKeys, recoveredUpdate: recoveredUpdate
             )
         }
     }
@@ -149,7 +157,8 @@ extension PhoneEngine {
     }
 
     private func runPostSnapshotOutbound(
-        macId: String, epoch: String?, fetch: [String], inlineAckKeys: [String], recoveredUpdate: Bool
+        macId: String, epoch: String?, fetch: [String], pendingOutboxIds: [String],
+        inlineAckKeys: [String], recoveredUpdate: Bool
     ) async {
         guard let epoch, macs[macId]?.epoch == epoch else { return }
         // Reserve fetching state and rate-limit slots synchronously in priority order so the
@@ -196,12 +205,6 @@ extension PhoneEngine {
             }
         }
         guard macs[macId]?.epoch == epoch else { return }
-        // Carry only IDs and re-read live outbox entries right before transmission so discarded or
-        // already-acknowledged submissions are never recreated or sent.
-        let pendingOutboxIds = outbox.values
-            .filter { $0.macId == macId && timers["ack." + $0.clientMsgId] == nil }
-            .sorted { $0.createdAt < $1.createdAt }
-            .map(\.clientMsgId)
         for id in pendingOutboxIds {
             guard macs[macId]?.epoch == epoch else { return }
             guard let live = outbox[id], timers["ack." + id] == nil else { continue }
