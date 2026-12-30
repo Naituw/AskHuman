@@ -84,12 +84,14 @@ pub struct RexAutoContext {
 
 type LockedWindow<'a> = (&'a ParentRexWindow, &'a [String], &'a RexAutoContext);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RexDockSpawnUpdate {
     pub window: ParentRexWindow,
     pub dock_block_id: Option<String>,
     pub active_block_id: Option<String>,
     pub detail_open: bool,
+    pub created_vertical_split_id: Option<String>,
+    pub vertical_ratio: Option<f64>,
 }
 
 /// Context describing where the parent Agent lives and how the child should be placed.
@@ -108,7 +110,7 @@ pub struct SpawnPlacementRequest {
 }
 
 /// Outcome of placing and opening a spawned child terminal.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SpawnPlacementResult {
     /// Human-readable short placement hint for Console UI (e.g. `Rex · split`, `Terminal.app · tab`).
     pub placement_label: String,
@@ -708,6 +710,8 @@ end run"#
                     dock_block_id: placed.dock_block_id,
                     active_block_id: placed.active_block_id,
                     detail_open: placed.detail_open,
+                    created_vertical_split_id: placed.created_vertical_split_id,
+                    vertical_ratio: placed.vertical_ratio,
                 }),
             ));
         }
@@ -958,7 +962,7 @@ end run"#
             context: &RexAutoContext,
         ) -> (SpawnPlacementResult, Vec<(String, Value)>) {
             let mut calls = vec![];
-            let mut spawned = vec!["a".into(), "b".into(), "gone".into()];
+            let mut spawned = vec!["a".into(), "b".into(), "c".into(), "gone".into()];
             let result = place_rex(
                 &child(),
                 RexPlacementMode::Auto,
@@ -1000,14 +1004,24 @@ end run"#
                     let response = match args[2] {
                         "session.view" => view(tiled, floating),
                         "session.list_blocks" => list_blocks(tiled, floating, detached),
+                        "com.superlogical.terminal.size" => {
+                            json!({"columns":80,"rows":24,"cell_width_px":0,"cell_height_px":0,"owner":null,"desired":[]})
+                        }
                         method => {
                             calls.push((method.to_owned(), payload));
                             match method {
-                                "session.new_split" => json!({"block_ids":["dock"]}),
+                                "session.new_split" => {
+                                    json!({"block_ids":["dock"],"split_ids":["v-split"]})
+                                }
+                                "session.new_layer" => {
+                                    json!({"layer_id":"layer:new","block_ids":["new"]})
+                                }
                                 "session.new_block" => json!({"block_id":"new"}),
                                 "session.move_block"
+                                | "session.swap_blocks"
                                 | "session.detach_block"
-                                | "session.resize_pane" => json!({}),
+                                | "session.resize_pane"
+                                | "session.set_layer_state" => json!({}),
                                 _ => panic!("unexpected call {method}"),
                             }
                         }
@@ -1043,12 +1057,14 @@ end run"#
                     dock_block_id: None,
                     active_block_id: Some("new".into()),
                     detail_open: true,
+                    created_vertical_split_id: None,
+                    vertical_ratio: None,
                 }
             );
         }
 
         #[test]
-        fn second_child_starts_detached_without_moving_the_first() {
+        fn second_child_starts_in_minimized_pool_without_moving_the_first() {
             let (result, calls) = auto(&["p", "a"], &[], &[], &RexAutoContext::default());
             assert_eq!(result.placement_label, "Rex · dock");
             let owned = result.rex.as_ref().unwrap();
@@ -1062,9 +1078,11 @@ end run"#
                     dock_block_id: Some("dock".into()),
                     active_block_id: Some("a".into()),
                     detail_open: true,
+                    created_vertical_split_id: Some("v-split".into()),
+                    vertical_ratio: Some(0.28),
                 }
             );
-            assert_eq!(calls.len(), 3);
+            assert_eq!(calls.len(), 4);
             assert_eq!(calls[0].0, "session.new_split");
             let split = &calls[0].1;
             assert_eq!(split["anchor_id"], "a");
@@ -1089,14 +1107,22 @@ end run"#
             ]));
             assert_eq!(calls[1].0, "session.resize_pane");
             assert_eq!(calls[1].1["ratio"], 0.54);
-            assert_eq!(calls[2].0, "session.new_block");
+            assert_eq!(calls[2].0, "session.new_layer");
             assert_eq!(
                 calls[2].1,
                 json!({
-                    "session_id":"s","flavor":"com.superlogical.terminal.shell","label":"Review changes",
-                    "options":{"command":child().command,"cwd":"/project folder","interactive":true,
-                        "exit":{"on_completion":true}}
+                    "session_id":"s","window_id":"w","bounds":[0.54,0.28,0.46,0.72],"focus":false,
+                    "layout":{"block":{
+                        "flavor":"com.superlogical.terminal.shell","label":"Review changes",
+                        "options":{"command":child().command,"cwd":"/project folder","interactive":true,
+                            "exit":{"on_completion":true}}
+                    }}
                 })
+            );
+            assert_eq!(calls[3].0, "session.set_layer_state");
+            assert_eq!(
+                calls[3].1,
+                json!({"session_id":"s","layer_id":"layer:new","state":"minimized"})
             );
         }
 
@@ -1108,10 +1134,11 @@ end run"#
                     active_detail_block_id: Some("a".into()),
                     detail_open,
                 };
+                // When a minimized swap pool already exists, later children start detached.
                 let (result, calls) = if detail_open {
-                    auto(&["p", "dock", "a"], &[], &["b"], &context)
+                    auto(&["p", "dock", "a"], &["b"], &[], &context)
                 } else {
-                    auto(&["p", "dock"], &[], &["a", "b"], &context)
+                    auto(&["p", "dock"], &["b"], &["a"], &context)
                 };
                 assert_eq!(calls.len(), 1);
                 assert_eq!(calls[0].0, "session.new_block");
@@ -1122,22 +1149,26 @@ end run"#
                         dock_block_id: context.dock_block_id,
                         active_block_id: context.active_detail_block_id,
                         detail_open,
+                        created_vertical_split_id: None,
+                        vertical_ratio: Some(0.28),
                     }
                 );
             }
         }
 
         #[test]
-        fn missing_dock_reabsorbs_only_tracked_floats_and_restores_active_detail() {
+        fn missing_dock_reabsorbs_excess_tracked_floats_and_restores_active_detail() {
             let context = RexAutoContext {
                 dock_block_id: Some("closed".into()),
                 active_detail_block_id: Some("b".into()),
                 detail_open: false,
             };
-            let (result, calls) = auto(&["p"], &["user", "a", "b"], &[], &context);
+            // "a" is kept as the single minimized swap pool, "c" is excess and detached, "user" untouched.
+            let (result, calls) = auto(&["p"], &["user", "a", "b", "c"], &[], &context);
             let update = result.dock_update.unwrap();
             assert_eq!(update.active_block_id.as_deref(), Some("b"));
             assert!(update.detail_open);
+            assert_eq!(update.created_vertical_split_id.as_deref(), Some("v-split"));
             assert_eq!(
                 calls
                     .iter()
@@ -1157,7 +1188,7 @@ end run"#
                 "direction":"horizontal","side":"after","ratio":0.54})
             );
             assert_eq!(calls[1].1["anchor_id"], "b");
-            assert_eq!(calls[2].1["block_id"], "a");
+            assert_eq!(calls[2].1["block_id"], "c");
         }
 
         #[test]

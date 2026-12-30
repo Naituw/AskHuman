@@ -45,6 +45,15 @@ impl HandoffPeer {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Clone)]
+struct NewSplitGuard {
+    split_id: String,
+    expected_ratio: f64,
+    until: std::time::Instant,
+    retries: u8,
+}
+
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct Window {
@@ -60,6 +69,8 @@ struct Window {
     dock_tx: Option<mpsc::UnboundedSender<Down>>,
     active_block_id: Option<String>,
     detail_open: bool,
+    last_applied_v_ratio: Option<f64>,
+    manual_height_override: bool,
     #[serde(skip)]
     closing_intentionally: bool,
     child_blocks: Vec<TrackedWindowChild>,
@@ -71,6 +82,15 @@ struct Window {
     toast: Option<String>,
     // A pending launch or a late hook must not resurrect a block Rex already removed.
     live_blocks: Option<Vec<String>>,
+    #[cfg(any(target_os = "macos", test))]
+    #[serde(skip)]
+    last_master_rows: Option<usize>,
+    #[cfg(any(target_os = "macos", test))]
+    #[serde(skip)]
+    last_chrome_rows: Option<usize>,
+    #[cfg(any(target_os = "macos", test))]
+    #[serde(skip)]
+    guard_new_split: Option<NewSplitGuard>,
 }
 
 fn check_in_key(info: &DockCheckIn) -> RexWindowKey {
@@ -129,6 +149,67 @@ impl Window {
         if let Some(handle) = self.events_abort.take() {
             handle.abort();
         }
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn chrome_rows(&self) -> usize {
+        self.last_chrome_rows
+            .unwrap_or(crate::integrations::rex_dock::layout::DEFAULT_CHROME_ROWS)
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn preferred_ratio(&self) -> Option<f64> {
+        self.manual_height_override
+            .then_some(self.last_applied_v_ratio)
+            .flatten()
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn arm_new_split_guard(&mut self, split_id: Option<String>, ratio: Option<f64>, ttl: Duration) {
+        self.guard_new_split = match (split_id, ratio) {
+            (Some(split_id), Some(expected_ratio)) if (expected_ratio - 0.5).abs() > 0.015 => {
+                Some(NewSplitGuard {
+                    split_id,
+                    expected_ratio,
+                    until: std::time::Instant::now() + ttl,
+                    retries: 0,
+                })
+            }
+            _ => None,
+        };
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn has_active_new_split_guard(&self) -> bool {
+        self.guard_new_split
+            .as_ref()
+            .is_some_and(|g| std::time::Instant::now() <= g.until && g.retries < 2)
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn observe_vertical_ratio(&mut self, actual: Option<f64>) {
+        let Some(actual) = actual else { return };
+        if self.manual_height_override {
+            self.last_applied_v_ratio = Some(actual);
+            return;
+        }
+        match self.last_applied_v_ratio {
+            Some(last) if (actual - last).abs() > 0.015 => {
+                self.manual_height_override = true;
+                self.last_applied_v_ratio = Some(actual);
+            }
+            None => {
+                self.last_applied_v_ratio = Some(actual);
+            }
+            _ => {}
+        }
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn reset_height_state(&mut self) {
+        self.guard_new_split = None;
+        self.last_applied_v_ratio = None;
+        self.manual_height_override = false;
     }
 
     fn merge(&mut self, item: DockItem, registered: bool) {
@@ -551,11 +632,22 @@ async fn watch_events(state: Arc<ServerState>, key: RexWindowKey) {
     let Some(binary) = rex::resolve_binary() else {
         return;
     };
+    let Some(master_block_id) = state
+        .rex_docks
+        .windows
+        .lock()
+        .unwrap()
+        .get(&key)
+        .map(|w| w.master_block_id.clone())
+    else {
+        return;
+    };
     let command = terminal_focus::rex_command(&binary, key.0.as_deref());
     let mut child = match tokio::process::Command::from(command)
         .args(["events", "-s", &key.1, "--json"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
+        .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()
     {
@@ -564,33 +656,93 @@ async fn watch_events(state: Arc<ServerState>, key: RexWindowKey) {
     };
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     // Coalesce events received during a layout change, including those caused by Rex itself.
-    let dirty = Notify::new();
-    dirty.notify_one();
+    let layout_dirty = Notify::new();
+    layout_dirty.notify_one();
+    let (resize_tx, mut resize_rx) = tokio::sync::watch::channel::<Option<usize>>(None);
     tokio::select! {
         _ = async {
             while let Ok(Some(line)) = lines.next_line().await {
-                if layout_event(&line) {
-                    dirty.notify_one();
+                match parse_rex_event(&line, &master_block_id) {
+                    Some(RexEventKind::Layout) => layout_dirty.notify_one(),
+                    Some(RexEventKind::MasterResized(rows)) => {
+                        let changed = state
+                            .rex_docks
+                            .windows
+                            .lock()
+                            .unwrap()
+                            .get(&key)
+                            .is_none_or(|w| w.last_master_rows != Some(rows));
+                        if changed {
+                            let _ = resize_tx.send(Some(rows));
+                        }
+                    }
+                    None => {}
                 }
             }
         } => {}
         _ = async {
+            let mut pending_resize_at: Option<tokio::time::Instant> = None;
             loop {
-                dirty.notified().await;
-                reconcile_window(&state, &key).await;
+                let sleep_fut = async {
+                    if let Some(deadline) = pending_resize_at {
+                        tokio::time::sleep_until(deadline).await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                };
+                tokio::select! {
+                    _ = layout_dirty.notified() => {
+                        reconcile_window(&state, &key).await;
+                    }
+                    changed = resize_rx.changed() => {
+                        if changed.is_ok() && resize_rx.borrow_and_update().is_some() {
+                            pending_resize_at =
+                                Some(tokio::time::Instant::now() + Duration::from_millis(180));
+                        }
+                    }
+                    _ = sleep_fut => {
+                        pending_resize_at = None;
+                        sync_window_height(&state, &key).await;
+                    }
+                }
             }
         } => {}
     }
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn layout_event(line: &str) -> bool {
-    serde_json::from_str::<Value>(line).is_ok_and(|event| {
-        matches!(
-            event["type"].as_str(),
-            Some("session_view_changed" | "block_closed" | "window_closed")
-        )
-    })
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RexEventKind {
+    Layout,
+    MasterResized(usize),
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_rex_event(line: &str, master_block_id: &str) -> Option<RexEventKind> {
+    let outer = serde_json::from_str::<Value>(line).ok()?;
+    let ev = if outer["type"].as_str() == Some("session_event") {
+        outer.get("payload")?.get("event")?
+    } else {
+        &outer
+    };
+    match ev["type"].as_str()? {
+        "session_view_changed" | "block_closed" | "window_closed" => Some(RexEventKind::Layout),
+        "block_event" => {
+            let payload = ev.get("payload")?;
+            let name = payload["event"]
+                .as_str()
+                .or_else(|| payload["name"].as_str())?;
+            if name != "size_changed" || payload["block_id"].as_str() != Some(master_block_id) {
+                return None;
+            }
+            let rows = payload.get("payload")?.get("rows")?.as_u64()?;
+            usize::try_from(rows)
+                .ok()
+                .filter(|&r| r > 0)
+                .map(RexEventKind::MasterResized)
+        }
+        _ => None,
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -682,6 +834,16 @@ pub(super) fn record_spawn_outcome(
             w.record_dock(update.dock_block_id.as_deref());
             w.active_block_id.clone_from(&update.active_block_id);
             w.detail_open = update.detail_open;
+            if update.created_vertical_split_id.is_some() {
+                w.last_applied_v_ratio = update.vertical_ratio;
+                w.arm_new_split_guard(
+                    update.created_vertical_split_id.clone(),
+                    update.vertical_ratio,
+                    Duration::from_millis(1500),
+                );
+            } else if w.last_applied_v_ratio.is_none() {
+                w.last_applied_v_ratio = update.vertical_ratio;
+            }
         }
     }
     push_all_docks(state);
@@ -771,50 +933,102 @@ fn dispatch(state: &Arc<ServerState>, key: &RexWindowKey, instance: &str, frame:
     let key = key.clone();
     let instance = instance.to_owned();
     tokio::spawn(async move {
-        let Up::Select { block_id } = frame else {
-            if matches!(frame, Up::Reconcile) {
+        match frame {
+            Up::Select { block_id } => {
+                let result = run_layout(&state, window, move |state, c| {
+                    let w = &c.window;
+                    let Some(dock) = c.dock_block_id.as_deref() else {
+                        return Ok(());
+                    };
+                    let (preferred_ratio, chrome_rows) = {
+                        let windows = state.rex_docks.windows.lock().unwrap();
+                        let entry = &windows[&w.key()];
+                        if entry.dock_instance_id.as_ref() != Some(&instance) {
+                            return Ok(());
+                        }
+                        (entry.preferred_ratio(), entry.chrome_rows())
+                    };
+                    let selection = layout::select_child(
+                        w.server.as_deref(),
+                        &w.session_id,
+                        &w.window_id,
+                        &w.parent_block_id,
+                        dock,
+                        c.active_detail_block_id.as_deref(),
+                        c.detail_open,
+                        &block_id,
+                        preferred_ratio,
+                        chrome_rows,
+                        &c.persisted,
+                    )?;
+                    // Another probe may have started during the Rex calls.
+                    if selection.detail_open {
+                        invalidate_child_probe(state, &w.key(), &block_id);
+                    }
+                    let mut windows = state.rex_docks.windows.lock().unwrap();
+                    let entry = windows.get_mut(&w.key()).unwrap();
+                    entry.active_block_id = selection.active_block_id;
+                    entry.detail_open = selection.detail_open;
+                    if selection.created_vertical_split_id.is_some() {
+                        entry.last_applied_v_ratio = selection.vertical_ratio;
+                        entry.arm_new_split_guard(
+                            selection.created_vertical_split_id,
+                            selection.vertical_ratio,
+                            Duration::from_millis(600),
+                        );
+                    } else {
+                        entry.observe_vertical_ratio(selection.vertical_ratio);
+                    }
+                    entry.changed.notify_one();
+                    Ok(())
+                })
+                .await;
+                if let Err(e) = result {
+                    log(&format!("Cannot select Rex child: {e}"));
+                    reconcile_window(&state, &key).await;
+                }
+            }
+            Up::Collapse => {
+                let result = run_layout(&state, window, move |state, c| {
+                    let w = &c.window;
+                    let Some(dock) = c.dock_block_id.as_deref() else {
+                        return Ok(());
+                    };
+                    if state.rex_docks.windows.lock().unwrap()[&w.key()]
+                        .dock_instance_id
+                        .as_ref()
+                        != Some(&instance)
+                    {
+                        return Ok(());
+                    }
+                    let collapsed = layout::collapse_detail(
+                        w.server.as_deref(),
+                        &w.session_id,
+                        &w.window_id,
+                        &w.parent_block_id,
+                        dock,
+                        c.active_detail_block_id.as_deref(),
+                        c.detail_open,
+                        &c.persisted,
+                    )?;
+                    let mut windows = state.rex_docks.windows.lock().unwrap();
+                    let entry = windows.get_mut(&w.key()).unwrap();
+                    entry.guard_new_split = None;
+                    entry.active_block_id = collapsed.active_block_id;
+                    entry.detail_open = collapsed.detail_open;
+                    entry.changed.notify_one();
+                    Ok(())
+                })
+                .await;
+                if let Err(e) = result {
+                    log(&format!("Cannot collapse Rex child detail: {e}"));
+                    reconcile_window(&state, &key).await;
+                }
+            }
+            Up::Reconcile => {
                 reconcile_window(&state, &key).await;
             }
-            return;
-        };
-        let result = run_layout(&state, window, move |state, c| {
-            let w = &c.window;
-            let Some(dock) = c.dock_block_id.as_deref() else {
-                return Ok(());
-            };
-            if state.rex_docks.windows.lock().unwrap()[&w.key()]
-                .dock_instance_id
-                .as_ref()
-                != Some(&instance)
-            {
-                return Ok(());
-            }
-            let selection = layout::toggle_or_select_child(
-                w.server.as_deref(),
-                &w.session_id,
-                &w.window_id,
-                &w.parent_block_id,
-                dock,
-                c.active_detail_block_id.as_deref(),
-                c.detail_open,
-                &block_id,
-                &c.persisted,
-            )?;
-            // Another probe may have started during the Rex calls.
-            if selection.detail_open {
-                invalidate_child_probe(state, &w.key(), &block_id);
-            }
-            let mut windows = state.rex_docks.windows.lock().unwrap();
-            let entry = windows.get_mut(&w.key()).unwrap();
-            entry.active_block_id = selection.active_block_id;
-            entry.detail_open = selection.detail_open;
-            entry.changed.notify_one();
-            Ok(())
-        })
-        .await;
-        if let Err(e) = result {
-            log(&format!("Cannot select Rex child: {e}"));
-            reconcile_window(&state, &key).await;
+            Up::CheckIn(_) => {}
         }
     });
 }
@@ -958,6 +1172,56 @@ async fn reconcile_window(state: &Arc<ServerState>, key: &RexWindowKey) {
                 .unwrap()
                 .release_closed_blocks(&w.key(), &outcome.closed_children);
         }
+        // Event-driven one-shot guard against Rex.app 1.0.2 resetting a newly created vertical
+        // split to 0.5 ~15-50ms after mount (bounded to max 2 repairs within TTL, zero polling).
+        let guard_repair = if outcome.detail_open && !outcome.close_dock {
+            let mut windows = state.rex_docks.windows.lock().unwrap();
+            let entry = windows.get_mut(&w.key()).unwrap();
+            let now = std::time::Instant::now();
+            match &entry.guard_new_split {
+                Some(g) if now > g.until || g.retries >= 2 => {
+                    entry.guard_new_split = None;
+                    None
+                }
+                Some(g) if outcome.vertical_split_id.as_deref() != Some(g.split_id.as_str()) => {
+                    entry.guard_new_split = None;
+                    None
+                }
+                Some(g)
+                    if outcome
+                        .vertical_split_ratio
+                        .is_some_and(|actual| (actual - 0.5).abs() < 1e-6) =>
+                {
+                    Some((g.split_id.clone(), g.expected_ratio))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let repaired = if let (Some(dock), Some((split_id, expected_ratio))) = (dock, guard_repair)
+        {
+            match layout::guard_new_split_ratio(
+                server,
+                &w.session_id,
+                &w.window_id,
+                &w.parent_block_id,
+                dock,
+                outcome.active_block_id.as_deref(),
+                &split_id,
+                expected_ratio,
+                &outcome.live_children,
+            ) {
+                Ok(true) => Some(expected_ratio),
+                Ok(false) => None,
+                Err(e) => {
+                    log(&format!("Cannot repair Rex vertical split ratio: {e}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
         {
             let mut windows = state.rex_docks.windows.lock().unwrap();
             let entry = windows.get_mut(&w.key()).unwrap();
@@ -966,6 +1230,22 @@ async fn reconcile_window(state: &Arc<ServerState>, key: &RexWindowKey) {
             entry.detail_open = outcome.detail_open;
             if outcome.toast.is_some() {
                 entry.toast = outcome.toast;
+            }
+            if outcome.close_dock {
+                entry.reset_height_state();
+            } else if !outcome.detail_open {
+                entry.guard_new_split = None;
+            } else if let Some(expected_ratio) = repaired {
+                entry.last_applied_v_ratio = Some(expected_ratio);
+                if let Some(g) = &mut entry.guard_new_split {
+                    g.retries = g.retries.saturating_add(1);
+                    if g.retries >= 2 {
+                        entry.guard_new_split = None;
+                    }
+                }
+            } else if !entry.has_active_new_split_guard() {
+                entry.guard_new_split = None;
+                entry.observe_vertical_ratio(outcome.vertical_split_ratio);
             }
             entry.changed.notify_one();
         }
@@ -977,6 +1257,60 @@ async fn reconcile_window(state: &Arc<ServerState>, key: &RexWindowKey) {
     .await;
     if let Err(e) = result {
         log(&format!("Cannot reconcile Rex dock: {e}"));
+    }
+}
+
+#[cfg(target_os = "macos")]
+async fn sync_window_height(state: &Arc<ServerState>, key: &RexWindowKey) {
+    let Some(window) = state.rex_docks.window(key) else {
+        return;
+    };
+    let result = run_layout(state, window, |state, c| {
+        let w = &c.window;
+        let Some(dock) = c.dock_block_id.as_deref().filter(|_| c.detail_open) else {
+            return Ok(());
+        };
+        let (last_applied, manual_override, chrome_rows) = {
+            let windows = state.rex_docks.windows.lock().unwrap();
+            let entry = &windows[&w.key()];
+            if entry.has_active_new_split_guard() {
+                return Ok(());
+            }
+            (
+                entry.last_applied_v_ratio,
+                entry.manual_height_override,
+                entry.chrome_rows(),
+            )
+        };
+        let outcome = layout::sync_dock_height(
+            w.server.as_deref(),
+            &w.session_id,
+            &w.window_id,
+            &w.parent_block_id,
+            dock,
+            c.active_detail_block_id.as_deref(),
+            last_applied,
+            manual_override,
+            chrome_rows,
+            &c.persisted,
+        )?;
+        let mut windows = state.rex_docks.windows.lock().unwrap();
+        let entry = windows.get_mut(&w.key()).unwrap();
+        if let Some(rows) = outcome.master_rows {
+            entry.last_master_rows = Some(rows);
+        }
+        entry.last_chrome_rows = Some(outcome.chrome_rows);
+        if outcome.manual_override_detected {
+            entry.manual_height_override = true;
+        }
+        if let Some(ratio) = outcome.applied_ratio {
+            entry.last_applied_v_ratio = Some(ratio);
+        }
+        Ok(())
+    })
+    .await;
+    if let Err(e) = result {
+        log(&format!("Cannot sync Rex dock height: {e}"));
     }
 }
 
@@ -1017,6 +1351,11 @@ pub(super) async fn ensure_dock_for_window(
             &w.parent_block_id,
             "/",
         );
+        let (preferred_ratio, chrome_rows) = {
+            let windows = state.rex_docks.windows.lock().unwrap();
+            let entry = &windows[&w.key()];
+            (entry.preferred_ratio(), entry.chrome_rows())
+        };
         let outcome = layout::ensure_dock_open(
             server,
             &w.session_id,
@@ -1026,6 +1365,8 @@ pub(super) async fn ensure_dock_for_window(
             c.active_detail_block_id.as_deref(),
             c.detail_open,
             target.as_deref(),
+            preferred_ratio,
+            chrome_rows,
             &c.persisted,
             &spec,
         )?;
@@ -1044,6 +1385,23 @@ pub(super) async fn ensure_dock_for_window(
         entry.record_dock(outcome.dock_block_id.as_deref());
         entry.active_block_id.clone_from(&outcome.active_block_id);
         entry.detail_open = outcome.detail_open;
+        if outcome.dock_block_id.is_none() {
+            entry.reset_height_state();
+        } else if outcome.created_vertical_split_id.is_some() {
+            entry.last_applied_v_ratio = outcome.vertical_ratio;
+            let ttl = if c.dock_block_id.as_deref() != outcome.dock_block_id.as_deref() {
+                Duration::from_millis(1500)
+            } else {
+                Duration::from_millis(600)
+            };
+            entry.arm_new_split_guard(
+                outcome.created_vertical_split_id.clone(),
+                outcome.vertical_ratio,
+                ttl,
+            );
+        } else {
+            entry.observe_vertical_ratio(outcome.vertical_ratio);
+        }
         entry.changed.notify_one();
         Ok(json!({
             "ok":true, "windowId":w.window_id, "dockBlockId":outcome.dock_block_id,
@@ -1353,13 +1711,102 @@ mod tests {
     }
 
     #[test]
-    fn only_layout_events_trigger_reconciliation() {
+    fn rex_event_parser_handles_wrapped_session_events_and_master_resizes() {
         for name in ["session_view_changed", "block_closed", "window_closed"] {
-            assert!(layout_event(&json!({"type":name}).to_string()));
+            assert_eq!(
+                parse_rex_event(&json!({"type": name}).to_string(), "master"),
+                Some(RexEventKind::Layout)
+            );
+            assert_eq!(
+                parse_rex_event(
+                    &json!({
+                        "type": "session_event",
+                        "payload": {
+                            "session_id": "s",
+                            "event": { "type": name, "payload": {} }
+                        }
+                    })
+                    .to_string(),
+                    "master"
+                ),
+                Some(RexEventKind::Layout)
+            );
         }
-        assert!(!layout_event(
-            r#"{"type":"block_output","text":"block_closed"}"#
-        ));
+        assert_eq!(
+            parse_rex_event(
+                &json!({
+                    "type": "session_event",
+                    "payload": {
+                        "session_id": "s",
+                        "event": {
+                            "type": "block_event",
+                            "payload": {
+                                "block_id": "master",
+                                "name": "size_changed",
+                                "payload": { "columns": 81, "rows": 44 }
+                            }
+                        }
+                    }
+                })
+                .to_string(),
+                "master"
+            ),
+            Some(RexEventKind::MasterResized(44))
+        );
+        // Non-master block resizes and unrelated events are ignored.
+        assert_eq!(
+            parse_rex_event(
+                &json!({
+                    "type": "session_event",
+                    "payload": {
+                        "session_id": "s",
+                        "event": {
+                            "type": "block_event",
+                            "payload": {
+                                "block_id": "child-1",
+                                "name": "size_changed",
+                                "payload": { "columns": 69, "rows": 30 }
+                            }
+                        }
+                    }
+                })
+                .to_string(),
+                "master"
+            ),
+            None
+        );
+        assert_eq!(
+            parse_rex_event(r#"{"type":"block_output","text":"block_closed"}"#, "master"),
+            None
+        );
+    }
+
+    #[test]
+    fn vertical_ratio_observation_detects_manual_drag_and_arms_guard_only_off_half() {
+        let mut window = Window::default();
+        window.observe_vertical_ratio(Some(0.28));
+        assert_eq!(window.last_applied_v_ratio, Some(0.28));
+        assert!(!window.manual_height_override);
+        // Small rounding jitter does not flag manual override.
+        window.observe_vertical_ratio(Some(0.285));
+        assert!(!window.manual_height_override);
+        // User dragging divider to 0.38 marks manual override and preserves preferred_ratio.
+        window.observe_vertical_ratio(Some(0.38));
+        assert!(window.manual_height_override);
+        assert_eq!(window.preferred_ratio(), Some(0.38));
+        // Further manual drag updates preferred_ratio.
+        window.observe_vertical_ratio(Some(0.22));
+        assert_eq!(window.preferred_ratio(), Some(0.22));
+
+        // Guard arms only for ratios materially different from 0.5.
+        window.arm_new_split_guard(Some("v1".into()), Some(0.5), Duration::from_millis(600));
+        assert!(!window.has_active_new_split_guard());
+        window.arm_new_split_guard(Some("v1".into()), Some(0.28), Duration::from_millis(600));
+        assert!(window.has_active_new_split_guard());
+        window.reset_height_state();
+        assert!(!window.has_active_new_split_guard());
+        assert!(!window.manual_height_override);
+        assert_eq!(window.last_applied_v_ratio, None);
     }
 
     #[test]

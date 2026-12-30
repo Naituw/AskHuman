@@ -131,13 +131,26 @@ mod unix {
         }
 
         // Repaint changed lines only, including any rows removed by filtering.
-        async fn draw(&self, previous: &[String], lines: &[String]) -> io::Result<()> {
+        // Skip `\x1b[2J` on SIGWINCH resizes so static rows never flash blank; when `previous`
+        // is empty we unconditionally repaint every row up to `height`.
+        async fn draw(
+            &self,
+            previous: &[String],
+            lines: &[String],
+            height: usize,
+            clear_screen: bool,
+        ) -> io::Result<()> {
             let mut changes = String::new();
-            if previous.is_empty() {
+            if clear_screen {
                 changes.push_str("\x1b[0m\x1b[2J");
             }
-            for i in 0..lines.len().max(previous.len()) {
-                if previous.get(i) != lines.get(i) {
+            let full = previous.is_empty();
+            let total = lines
+                .len()
+                .max(previous.len())
+                .max(if full { height } else { 0 });
+            for i in 0..total {
+                if full || previous.get(i) != lines.get(i) {
                     changes.push_str(&format!("\x1b[{};1H\x1b[0m\x1b[K", i + 1));
                     if let Some(line) = lines.get(i) {
                         changes.push_str(line);
@@ -333,9 +346,11 @@ mod unix {
         let mut view = Inspector::default();
         view.resize(terminal.size()?);
         let mut first_resize = true;
+        let mut first_draw = true;
         let mut previous = Vec::new();
         let mut next_tick = Instant::now();
         let mut dismiss = Instant::now();
+        let mut esc_deadline: Option<Instant> = None;
 
         loop {
             tokio::select! {
@@ -377,6 +392,17 @@ mod unix {
                             write_msg(&mut writer, &ClientMsg::RexDock { frame }).await?;
                         }
                     }
+                    esc_deadline = decoder
+                        .has_pending_esc()
+                        .then(|| Instant::now() + Duration::from_millis(20));
+                }
+                _ = sleep_until(esc_deadline.unwrap_or(next_tick)), if esc_deadline.is_some() => {
+                    esc_deadline = None;
+                    if let Some(event) = decoder.flush_pending_esc() {
+                        if let Some(frame) = view.handle(event) {
+                            write_msg(&mut writer, &ClientMsg::RexDock { frame }).await?;
+                        }
+                    }
                 }
                 _ = resize.recv() => {
                     if first_resize && (view.bg.is_none() || view.fg.is_none()) {
@@ -395,7 +421,10 @@ mod unix {
                 }
             }
             let lines = view.render();
-            terminal.draw(&previous, &lines).await?;
+            terminal
+                .draw(&previous, &lines, view.height, first_draw)
+                .await?;
+            first_draw = false;
             previous = lines;
         }
     }
@@ -408,6 +437,7 @@ mod unix {
         Step(isize),
         Number(usize),
         Toggle,
+        Collapse,
         Cycle,
         Background(Rgb),
         Foreground(Rgb),
@@ -417,6 +447,19 @@ mod unix {
     struct Decoder(Vec<u8>);
 
     impl Decoder {
+        fn has_pending_esc(&self) -> bool {
+            self.0 == [0x1b]
+        }
+
+        fn flush_pending_esc(&mut self) -> Option<Input> {
+            if self.0 == [0x1b] {
+                self.0.clear();
+                Some(Input::Collapse)
+            } else {
+                None
+            }
+        }
+
         // Mouse reports, arrow keys and OSC replies share stdin and can straddle reads.
         fn feed(&mut self, bytes: &[u8]) -> Vec<Input> {
             self.0.extend_from_slice(bytes);
@@ -613,7 +656,13 @@ mod unix {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Target {
         Filter(Filter),
+        ToggleDetail,
         Row(usize),
+    }
+
+    struct ToggleButton {
+        label: &'static str,
+        start: usize,
     }
 
     struct Pill {
@@ -677,7 +726,7 @@ mod unix {
 
         fn capacity(&self) -> usize {
             self.height
-                .saturating_sub(if self.height >= 5 { 4 } else { 2 })
+                .saturating_sub(2 + usize::from(self.snapshot.toast.is_some()))
         }
 
         fn visible(&self) -> std::ops::Range<usize> {
@@ -701,11 +750,35 @@ mod unix {
             }
         }
 
+        fn header_left_edge(&self) -> usize {
+            width(TITLE) + 3 + self.snapshot.items.len().to_string().len()
+        }
+
+        // Dedicated header collapse/expand button always takes priority on the right edge.
+        fn toggle_button(&self) -> Option<ToggleButton> {
+            let label = if self.snapshot.detail_open {
+                " 收起 ▴ "
+            } else {
+                " 展开 ▾ "
+            };
+            let len = width(label);
+            let left = self.header_left_edge();
+            if self.width < left + len + 2 {
+                return None;
+            }
+            Some(ToggleButton {
+                label,
+                start: self.width - len,
+            })
+        }
+
         // All terminal coordinates, including pill starts, are one-based.
         fn pills(&self) -> Vec<Pill> {
             let mut pills = Vec::new();
-            let mut right = self.width;
-            let left = width(TITLE) + 3 + self.snapshot.items.len().to_string().len();
+            let mut right = self
+                .toggle_button()
+                .map_or(self.width, |b| b.start.saturating_sub(2));
+            let left = self.header_left_edge();
             let mut labels = [
                 (Filter::All, " 全部 ".to_owned()),
                 (Filter::Working, format!(" 运行 {} ", self.working)),
@@ -738,6 +811,11 @@ mod unix {
                 return None;
             }
             if y == 1 {
+                if let Some(btn) = self.toggle_button() {
+                    if (btn.start..btn.start + width(btn.label)).contains(&x) {
+                        return Some(Target::ToggleDetail);
+                    }
+                }
                 return self
                     .pills()
                     .iter()
@@ -745,6 +823,25 @@ mod unix {
                     .map(|p| Target::Filter(p.filter));
             }
             self.visible().nth(y.checked_sub(3)?).map(Target::Row)
+        }
+
+        fn toggle_detail(&self) -> Option<Up> {
+            if self.snapshot.detail_open {
+                return Some(Up::Collapse);
+            }
+            let block_id = self
+                .snapshot
+                .active_block_id
+                .as_ref()
+                .filter(|id| self.snapshot.items.iter().any(|item| &item.block_id == *id))
+                .cloned()
+                .or_else(|| {
+                    self.rows
+                        .first()
+                        .map(|r| self.snapshot.items[r.index].block_id.clone())
+                })
+                .or_else(|| self.snapshot.items.first().map(|i| i.block_id.clone()))?;
+            Some(Up::Select { block_id })
         }
 
         fn handle(&mut self, event: Input) -> Option<Up> {
@@ -761,14 +858,14 @@ mod unix {
                 }
                 Input::Click(x, y) => match self.hit(x, y)? {
                     Target::Filter(filter) => self.set_filter(filter),
+                    Target::ToggleDetail => return self.toggle_detail(),
                     Target::Row(index) => return self.select(index),
                 },
                 Input::Cycle => self.set_filter(self.filter.next()),
                 Input::Number(n) => return self.select(self.visible().nth(n)?),
-                Input::Toggle => {
-                    return Some(Up::Select {
-                        block_id: self.snapshot.active_block_id.clone()?,
-                    });
+                Input::Toggle => return self.toggle_detail(),
+                Input::Collapse => {
+                    return self.snapshot.detail_open.then_some(Up::Collapse);
                 }
                 Input::Step(step) => {
                     let index = match self.active() {
@@ -784,6 +881,13 @@ mod unix {
 
         fn select(&self, index: usize) -> Option<Up> {
             let item = &self.snapshot.items[self.rows.get(index)?.index];
+            // Idempotent row selection: clicking/double-clicking an already expanded active row
+            // never collapses the detail slot.
+            if self.snapshot.detail_open
+                && self.snapshot.active_block_id.as_deref() == Some(item.block_id.as_str())
+            {
+                return None;
+            }
             Some(Up::Select {
                 block_id: item.block_id.clone(),
             })
@@ -895,6 +999,8 @@ mod unix {
         chip: String,
         chip_hover: String,
         selected: String,
+        collapse: String,
+        collapse_hover: String,
         muted: String,
         guide: String,
         blue: String,
@@ -940,6 +1046,8 @@ mod unix {
                 chip: bg.mix(fg, 10).bg(),
                 chip_hover: bg.mix(fg, 18).bg(),
                 selected: bg.mix(blue, 21).bg(),
+                collapse: bg.mix(fg, 13).bg(),
+                collapse_hover: bg.mix(blue, 25).bg(),
                 muted: bg.mix(fg, 65).fg(),
                 guide: bg.mix(fg, 38).fg(),
                 blue: blue.fg(),
@@ -1026,11 +1134,22 @@ mod unix {
                     0,
                 );
             }
+            if let Some(btn) = self.toggle_button() {
+                line.text.push_str(&theme.header);
+                line.pad_to(self.width + 1 - btn.start);
+                let hovered = hover == Some(Target::ToggleDetail);
+                line.text.push_str(if hovered {
+                    &theme.collapse_hover
+                } else {
+                    &theme.collapse
+                });
+                line.add(if hovered { &theme.blue } else { "\x1b[39m" }, btn.label, 0);
+            }
             line.text.push_str(&theme.header);
             line.finish()
         }
 
-        fn row(&self, index: usize, theme: &Theme, hover: bool) -> String {
+        fn row(&self, index: usize, theme: &Theme, hover: bool, scrollbar: Option<bool>) -> String {
             let row = &self.rows[index];
             let item = &self.snapshot.items[row.index];
             let expanded = self.snapshot.detail_open;
@@ -1062,10 +1181,9 @@ mod unix {
                 DockStatus::Idle => (&theme.muted, "· 空闲".into()),
             };
             let cue = match (hover, expanded, active) {
-                (false, _, _) => "",
-                (true, _, true) => " 收起",
+                (false, _, _) | (true, true, true) => "",
                 (true, false, _) => " 展开›",
-                _ => " ›",
+                (true, true, false) => " ›",
             };
             let agent = agent_label(&item.agent);
             let prefix = if self.width >= 36 && !agent.is_empty() {
@@ -1095,6 +1213,11 @@ mod unix {
             line.pad_to(tail);
             line.add(color, &badge, 0);
             line.add(&theme.muted, cue, 0);
+            match scrollbar {
+                Some(true) => line.add(&theme.muted, "┃", 0),
+                Some(false) => line.add(&theme.guide, "│", 0),
+                None => {}
+            }
             line.finish()
         }
 
@@ -1102,24 +1225,32 @@ mod unix {
             let theme = Theme::new(self.bg, self.fg);
             let hover = self.pointer.and_then(|(x, y)| self.hit(x, y));
             let mut lines = vec![self.header(&theme, hover), String::new()];
-            for i in self.visible() {
-                lines.push(self.row(i, &theme, hover == Some(Target::Row(i))));
+            let visible = self.visible();
+            let capacity = self.capacity();
+            let overflow = capacity > 0 && self.rows.len() > capacity;
+            let (thumb_top, thumb_end) = if overflow {
+                let thumb_h = ((capacity * capacity) / self.rows.len()).max(1);
+                let max_scroll = self.rows.len().saturating_sub(capacity).max(1);
+                let top = ((capacity - thumb_h) * self.offset + max_scroll / 2) / max_scroll;
+                (top, top + thumb_h)
+            } else {
+                (0, 0)
+            };
+            for (vis_idx, i) in visible.enumerate() {
+                let scrollbar = overflow.then_some((thumb_top..thumb_end).contains(&vis_idx));
+                lines.push(self.row(i, &theme, hover == Some(Target::Row(i)), scrollbar));
             }
-            let hint = self
-                .snapshot
-                .toast
-                .as_deref()
-                .unwrap_or(if self.snapshot.detail_open {
-                    "再次点击已选中行即可收起详情 · 对详情窗格按 Cmd+W 结束该子会话"
-                } else {
-                    "详情已收起（父占 72%）· 点击任意行展开查看"
-                });
-            lines.push(String::new());
-            lines.push(format!(
-                "\x1b[49m{}{}",
-                theme.muted,
-                clip_width(&format!("  {hint}"), self.width)
-            ));
+            if let Some(toast) = self.snapshot.toast.as_deref() {
+                let target_len = self.height.saturating_sub(1);
+                while lines.len() < target_len {
+                    lines.push(String::new());
+                }
+                lines.push(format!(
+                    "\x1b[49m{}{}",
+                    theme.muted,
+                    clip_width(&format!("  {toast}"), self.width)
+                ));
+            }
             lines.truncate(self.height);
             lines
         }
@@ -1362,21 +1493,28 @@ mod unix {
                 view.resize((cols, 6));
                 assert_eq!(view.handle(Input::Hover(cols, 4)), None);
                 let lines = view.render();
-                assert_eq!(lines.len(), 6);
-                assert!(lines[1].is_empty() && lines[4].is_empty());
-                for i in [0, 2, 3] {
+                // 3 items fit directly in rows 3..=5 with no static footer hint.
+                assert_eq!(lines.len(), 5);
+                assert!(lines[1].is_empty());
+                for i in [0, 2, 3, 4] {
                     assert_eq!(width(&plain(&lines[i])), cols);
                 }
-                assert!(width(&plain(&lines[5])) <= cols);
                 assert_eq!(view.hit(1, 3), Some(Target::Row(0)));
                 assert_eq!(view.hit(cols, 4), Some(Target::Row(1)));
-                assert_eq!(view.hit(1, 5), None);
+                assert_eq!(view.hit(1, 5), Some(Target::Row(2)));
+                assert_eq!(view.hit(1, 6), None);
                 let header = plain(&lines[0]);
                 for pill in view.pills() {
                     let start = header.find(&pill.label).unwrap();
                     let x = width(&header[..start]) + 1;
                     assert_eq!(view.hit(x, 1), Some(Target::Filter(pill.filter)));
                     assert_eq!(view.hit(x + width(&pill.label), 1), None);
+                }
+                if let Some(btn) = view.toggle_button() {
+                    let start = header.find(btn.label).unwrap();
+                    let x = width(&header[..start]) + 1;
+                    assert_eq!(view.hit(x, 1), Some(Target::ToggleDetail));
+                    assert_eq!(view.hit(x + width(btn.label), 1), None);
                 }
                 if cols >= 24 {
                     assert!(plain(&lines[2]).ends_with("⠋ 运行中 "));
@@ -1388,54 +1526,83 @@ mod unix {
         #[test]
         fn state_updates_reveal_selection_and_preserve_a_one_shot_toast() {
             let mut view = inspector();
+            view.resize((24, 5));
             let mut snapshot = view.snapshot.clone();
             snapshot.active_block_id = Some("c".into());
             snapshot.items[2].detached_supervision = true;
             snapshot.items[2].label = "Result\n\x1b[2J".into();
             snapshot.toast = Some("已完成".into());
             view.update(snapshot.clone());
+            // Height 5 with toast -> capacity 2 -> reveals active row index 2 (`1..3`).
             assert_eq!(view.visible(), 1..3);
             snapshot.toast = None;
             view.update(snapshot);
-            view.resize((60, 6));
+            view.resize((60, 5));
             view.handle(Input::Hover(1, 4));
             let lines = view.render();
-            assert_eq!(plain(&lines[5]), "  已完成");
+            assert_eq!(plain(&lines[4]), "  已完成");
             assert!(!lines[3].contains("\x1b[2J"));
             let selected = plain(&lines[3]);
             assert!(selected.starts_with("▎ Codex · Result"));
             assert!(selected.contains(" · 独立"));
-            assert!(selected.ends_with("✓ 已完成 收起 "));
+            // Active expanded row never shows a misleading collapse cue on hover.
+            assert!(!selected.contains("收起"));
+            assert!(selected.ends_with("✓ 已完成┃"));
             assert!(lines[2].starts_with("\x1b[49m"));
         }
 
         #[test]
-        fn local_filters_and_scroll_select_only_the_rendered_items() {
+        fn row_clicks_are_idempotent_and_header_toggle_or_esc_collapses() {
             let mut view = inspector();
             let select = |id: &str| {
                 Some(Up::Select {
                     block_id: id.into(),
                 })
             };
-            assert_eq!(view.handle(Input::Toggle), select("a"));
+            // Clicking or pressing number on already-active expanded row 0 ("a") is a no-op!
+            assert_eq!(view.handle(Input::Click(10, 3)), None);
+            assert_eq!(view.handle(Input::Number(0)), None);
+            // Explicit collapse via Space/Enter, Esc, or header button.
+            assert_eq!(view.handle(Input::Toggle), Some(Up::Collapse));
+            assert_eq!(view.handle(Input::Collapse), Some(Up::Collapse));
+            let btn_x = view.toggle_button().unwrap().start;
+            assert_eq!(view.handle(Input::Click(btn_x, 1)), Some(Up::Collapse));
+            // Selecting another row switches cleanly.
             assert_eq!(view.handle(Input::Step(-1)), None);
             assert_eq!(view.handle(Input::Step(1)), select("b"));
-            assert_eq!(view.handle(Input::Wheel(2, 4, 1)), None);
-            assert_eq!(view.handle(Input::Click(24, 4)), select("c"));
-            assert_eq!(view.handle(Input::Number(0)), select("b"));
-            assert_eq!(view.handle(Input::Number(2)), None);
+            assert_eq!(view.handle(Input::Click(24, 5)), select("c"));
+            assert_eq!(view.handle(Input::Number(1)), select("b"));
+            assert_eq!(view.handle(Input::Number(3)), None);
+            // Filter pills + Cycle work cleanly.
             view.resize((96, 60));
             let x = view.pills()[1].start;
             assert_eq!(view.handle(Input::Click(x, 1)), None);
             assert_eq!(view.rows.len(), 1);
             assert_eq!(view.handle(Input::Cycle), None);
             assert_eq!(view.handle(Input::Click(2, 4)), select("b"));
+            // When collapsed, Esc is a no-op, while the header expand button and row clicks expand.
             view.snapshot.detail_open = false;
+            assert_eq!(view.handle(Input::Collapse), None);
+            let expand_x = view.toggle_button().unwrap().start;
+            assert_eq!(view.handle(Input::Click(expand_x, 1)), select("a"));
+            assert_eq!(view.handle(Input::Toggle), select("a"));
             view.handle(Input::Hover(2, 4));
             let lines = view.render();
+            assert!(plain(&lines[0]).contains(" 展开 ▾ "));
             assert!(plain(&lines[3]).ends_with(" 展开› "));
-            assert!(plain(&lines[5]).contains("详情已收起"));
-            assert_eq!(lines.len(), 6);
+            assert!(!lines.iter().any(|l| plain(l).contains("详情已收起")));
+        }
+
+        #[test]
+        fn standalone_esc_flushes_to_collapse_without_breaking_csi_sequences() {
+            let mut decoder = Decoder::default();
+            assert!(decoder.feed(b"\x1b").is_empty());
+            assert!(decoder.has_pending_esc());
+            assert_eq!(decoder.flush_pending_esc(), Some(Input::Collapse));
+            assert!(!decoder.has_pending_esc());
+            assert!(decoder.feed(b"\x1b").is_empty());
+            assert_eq!(decoder.feed(b"[A"), [Input::Step(-1)]);
+            assert!(!decoder.has_pending_esc());
         }
     }
 }
