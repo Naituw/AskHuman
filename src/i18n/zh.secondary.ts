@@ -1753,8 +1753,6 @@ export default {
     goAnswer: "去回答",
     observation: {
       thinking: "思考",
-      expand: "展开",
-      collapse: "收起",
       fragment: "末尾片段",
       newContent: "有新内容",
     },

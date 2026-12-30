@@ -1770,8 +1770,6 @@ export default {
     goAnswer: "Answer",
     observation: {
       thinking: "Thinking",
-      expand: "Expand",
-      collapse: "Collapse",
       fragment: "Latest excerpt",
       newContent: "New content",
     },
