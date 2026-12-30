@@ -28,6 +28,7 @@ describe("macTitlebarDrag", () => {
   afterEach(() => {
     document.body.innerHTML = "";
     delete window.__ahTitlebarDragMoved;
+    delete (window as { __ahTitlebarDragResync?: () => void }).__ahTitlebarDragResync;
   });
 
   it("identifies macOS Overlay views vs borderless auxiliary windows", () => {
@@ -183,5 +184,90 @@ describe("macTitlebarDrag", () => {
     expect(clicks).toHaveBeenCalledTimes(2);
 
     handle.dispose();
+  });
+
+  it("collects a full-band draggable rect for HistoryView default header so native holes become empty", () => {
+    document.body.innerHTML = `
+      <header class="hist-header" data-tauri-drag-region>
+        <span class="hist-title" data-tauri-drag-region>History</span>
+        <div class="hist-tools">
+          <div class="scope-wrap">
+            <button type="button" class="scope-btn">All projects · All sessions</button>
+          </div>
+          <div class="clear-wrap">
+            <button type="button" class="clear-btn">Clean up</button>
+          </div>
+        </div>
+      </header>
+    `;
+    mockRect(document.querySelector(".hist-header")!, 0, 0, 820, 71);
+    mockRect(document.querySelector(".hist-title")!, 14, 38, 360, 18);
+    mockRect(document.querySelector(".scope-btn")!, 420, 30, 300, 30);
+    mockRect(document.querySelector(".clear-btn")!, 728, 30, 78, 30);
+
+    expect(collectTitlebarDragRects(document, 120)).toEqual([
+      { x: 0, y: 0, width: 820, height: 71 },
+      { x: 14, y: 38, width: 360, height: 18 },
+    ]);
+  });
+
+  it("does not poison the dedup cache when send rejects, allowing subsequent syncs without resizing", async () => {
+    document.body.innerHTML = `
+      <header class="hist-header" data-tauri-drag-region>
+        <span class="hist-title" data-tauri-drag-region>History</span>
+      </header>
+    `;
+    mockRect(document.querySelector(".hist-header")!, 0, 0, 820, 71);
+    mockRect(document.querySelector(".hist-title")!, 14, 38, 360, 18);
+
+    const send = vi
+      .fn<(...args: [DragRect[]]) => Promise<void>>()
+      .mockRejectedValueOnce(new Error("webview not ready"))
+      .mockResolvedValue(undefined);
+
+    const handle = mountMacTitlebarDrag({ send });
+    expect(send).toHaveBeenCalledTimes(1);
+
+    // Wait for the rejected promise microtask to settle.
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Syncing again at the exact same viewport size and rects must retry instead of silently skipping.
+    handle.syncNow();
+    expect(send).toHaveBeenCalledTimes(2);
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Once a send resolves cleanly, identical subsequent syncs are deduplicated.
+    handle.syncNow();
+    expect(send).toHaveBeenCalledTimes(2);
+
+    handle.dispose();
+  });
+
+  it("forces a fresh sync when native code calls __ahTitlebarDragResync without a viewport resize", async () => {
+    document.body.innerHTML = `
+      <header class="hist-header" data-tauri-drag-region>
+        <span class="hist-title" data-tauri-drag-region>History</span>
+      </header>
+    `;
+    mockRect(document.querySelector(".hist-header")!, 0, 0, 820, 71);
+    mockRect(document.querySelector(".hist-title")!, 14, 38, 360, 18);
+
+    const send = vi.fn().mockResolvedValue(undefined);
+    const handle = mountMacTitlebarDrag({ send });
+    expect(send).toHaveBeenCalledTimes(1);
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const resync = (window as { __ahTitlebarDragResync?: () => void }).__ahTitlebarDragResync;
+    expect(typeof resync).toBe("function");
+    resync?.();
+    expect(send).toHaveBeenCalledTimes(2);
+
+    handle.dispose();
+    expect((window as { __ahTitlebarDragResync?: () => void }).__ahTitlebarDragResync).toBeUndefined();
   });
 });

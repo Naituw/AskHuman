@@ -10,6 +10,7 @@ export interface DragRect {
 declare global {
   interface Window {
     __ahTitlebarDragMoved?: () => void;
+    __ahTitlebarDragResync?: () => void;
   }
 }
 
@@ -274,16 +275,33 @@ export function mountMacTitlebarDrag(
   const bandLimitPx = options.bandLimitPx ?? DEFAULT_BAND_LIMIT_PX;
   const send =
     options.send ??
-    ((rects: DragRect[]) => invoke("macos_titlebar_drag_rects", { rects }).catch(() => {}));
+    ((rects: DragRect[]) => invoke<void>("macos_titlebar_drag_rects", { rects }));
 
-  let lastSent: DragRect[] | null = null;
-  let lastViewportW = -1;
-  let lastViewportH = -1;
+  interface SyncSnapshot {
+    rects: DragRect[];
+    vw: number;
+    vh: number;
+  }
+
+  let committed: SyncSnapshot | null = null;
+  let inFlight: (SyncSnapshot & { seq: number }) | null = null;
+  let sendSeq = 0;
   let currentAllow: DragRect[] = [];
   let rafId = 0;
   let disposed = false;
 
-  const syncNow = () => {
+  const matchesSnapshot = (
+    snap: SyncSnapshot | null,
+    rects: readonly DragRect[],
+    vw: number,
+    vh: number,
+  ) =>
+    snap !== null &&
+    snap.vw === vw &&
+    snap.vh === vh &&
+    rectsApproximatelyEqual(snap.rects, rects);
+
+  const sync = (force: boolean) => {
     if (disposed) return;
     rafId = 0;
     const next = collectTitlebarDragRects(doc, bandLimitPx);
@@ -291,18 +309,39 @@ export function mountMacTitlebarDrag(
     const vh = win.innerHeight;
     currentAllow = next;
     if (
-      lastSent &&
-      vw === lastViewportW &&
-      vh === lastViewportH &&
-      rectsApproximatelyEqual(lastSent, next)
+      !force &&
+      (matchesSnapshot(inFlight, next, vw, vh) || matchesSnapshot(committed, next, vw, vh))
     ) {
       return;
     }
-    lastSent = next;
-    lastViewportW = vw;
-    lastViewportH = vh;
-    void send(next);
+    const seq = ++sendSeq;
+    const snapshot: SyncSnapshot = { rects: next, vw, vh };
+    inFlight = { ...snapshot, seq };
+    if (force) {
+      committed = null;
+    }
+    let pending: Promise<unknown>;
+    try {
+      pending = Promise.resolve(send(next));
+    } catch {
+      inFlight = null;
+      return;
+    }
+    void pending.then(
+      (result) => {
+        if (inFlight?.seq === seq) inFlight = null;
+        if (disposed || seq !== sendSeq) return;
+        if (result !== false) {
+          committed = snapshot;
+        }
+      },
+      () => {
+        if (inFlight?.seq === seq) inFlight = null;
+      },
+    );
   };
+
+  const syncNow = () => sync(false);
 
   const scheduleSync = () => {
     if (disposed || rafId) return;
@@ -325,6 +364,10 @@ export function mountMacTitlebarDrag(
   const prevCallback = win.__ahTitlebarDragMoved;
   win.__ahTitlebarDragMoved = () => {
     markMoved();
+  };
+  const prevResyncCallback = win.__ahTitlebarDragResync;
+  win.__ahTitlebarDragResync = () => {
+    sync(true);
   };
 
   const onPointerDown = (event: PointerEvent) => {
@@ -428,6 +471,9 @@ export function mountMacTitlebarDrag(
     }
     if (win.__ahTitlebarDragMoved !== prevCallback) {
       win.__ahTitlebarDragMoved = prevCallback;
+    }
+    if (win.__ahTitlebarDragResync !== prevResyncCallback) {
+      win.__ahTitlebarDragResync = prevResyncCallback;
     }
     doc.removeEventListener("pointerdown", onPointerDown, true);
     win.removeEventListener("pointermove", onPointerMove, true);

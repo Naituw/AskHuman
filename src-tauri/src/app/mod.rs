@@ -1025,7 +1025,10 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
         .on_window_event(|window, event| {
             if matches!(event, WindowEvent::Destroyed) {
                 #[cfg(target_os = "macos")]
-                forget_applied_window_effect(window.label());
+                {
+                    forget_applied_window_effect(window.label());
+                    macos_titlebar_drag::forget_window(window.label());
+                }
                 window
                     .state::<Mutex<FileWatchRegistry>>()
                     .lock()

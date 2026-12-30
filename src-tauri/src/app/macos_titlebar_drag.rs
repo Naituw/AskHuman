@@ -9,6 +9,7 @@
 //! APIs.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 pub struct DragRect {
@@ -202,6 +203,36 @@ pub fn complement_rects(band_width: f64, band_height: f64, allow: &[DragRect]) -
     finished
 }
 
+/// Buffers frontend drag rects that arrive before `install()` attaches `MacTitlebarDragHost`
+/// to the `NSWindow`, preventing early IPC syncs from being silently dropped.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Default)]
+struct PendingRectStore {
+    entries: HashMap<String, (usize, Vec<DragRect>)>,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl PendingRectStore {
+    fn store(&mut self, label: &str, window_id: usize, rects: Vec<DragRect>) {
+        self.entries.insert(label.to_string(), (window_id, rects));
+    }
+
+    fn take_matching(&mut self, label: &str, window_id: usize) -> Option<Vec<DragRect>> {
+        let matches = self
+            .entries
+            .get(label)
+            .is_some_and(|(stored_id, _)| *stored_id == window_id);
+        self.entries
+            .remove(label)
+            .filter(|_| matches)
+            .map(|(_, rects)| rects)
+    }
+
+    fn forget(&mut self, label: &str) {
+        self.entries.remove(label);
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod mac {
     use super::*;
@@ -210,7 +241,7 @@ mod mac {
         runtime::{AnyObject, Bool},
     };
     use std::ffi::c_void;
-    use std::sync::Once;
+    use std::sync::{Mutex, Once, OnceLock};
 
     extern "C" {
         fn ah_titlebar_drag_install(window: *mut c_void, webview: *mut c_void) -> i32;
@@ -225,6 +256,11 @@ mod mac {
         fn ah_titlebar_drag_owns_point(window: *mut c_void, x: f64, y: f64) -> bool;
     }
 
+    fn pending_store() -> &'static Mutex<PendingRectStore> {
+        static STORE: OnceLock<Mutex<PendingRectStore>> = OnceLock::new();
+        STORE.get_or_init(|| Mutex::new(PendingRectStore::default()))
+    }
+
     fn owns_point_filter(ns_window: *mut c_void, x: f64, y: f64) -> bool {
         unsafe { ah_titlebar_drag_owns_point(ns_window, x, y) }
     }
@@ -236,52 +272,80 @@ mod mac {
         });
     }
 
+    /// Apply CSS viewport drag rectangles to an already-installed native host.
+    /// Returns `false` if the host has not been installed on `ns_window` yet.
+    unsafe fn apply_rects_to_host(ns_window: *mut c_void, rects: &[DragRect]) -> bool {
+        let mut width = 0.0;
+        let mut band_height = 0.0;
+        let mut origin_x = 0.0;
+        let mut page_zoom = 1.0;
+        if ah_titlebar_drag_metrics(
+            ns_window,
+            &mut width,
+            &mut band_height,
+            &mut origin_x,
+            &mut page_zoom,
+        ) == 0
+        {
+            return false;
+        }
+        let mapped = map_css_rects(rects, origin_x, page_zoom);
+        let holes = complement_rects(width, band_height, &mapped);
+        let mut flat: Vec<f64> = Vec::with_capacity(holes.len() * 4);
+        for h in &holes {
+            flat.push(h.x);
+            flat.push(h.y);
+            flat.push(h.width);
+            flat.push(h.height);
+        }
+        let ptr = if flat.is_empty() {
+            std::ptr::null()
+        } else {
+            flat.as_ptr()
+        };
+        ah_titlebar_drag_set_holes(ns_window, ptr, holes.len() as i32) != 0
+    }
+
     pub fn install<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
         register_filter();
-        let _ = window.with_webview(|platform| unsafe {
+        let label = window.label().to_string();
+        let _ = window.with_webview(move |platform| unsafe {
+            let ns_window = platform.ns_window();
             let webview = platform.inner().cast::<AnyObject>();
             if !webview.is_null() {
                 let _: () = msg_send![webview, ahSetTitlebarDragEnabled: Bool::YES];
             }
-            let _ = ah_titlebar_drag_install(platform.ns_window(), platform.inner());
+            if ah_titlebar_drag_install(ns_window, platform.inner()) != 0 {
+                if let Some(pending) = pending_store()
+                    .lock()
+                    .unwrap()
+                    .take_matching(&label, ns_window as usize)
+                {
+                    let _ = apply_rects_to_host(ns_window, &pending);
+                }
+            }
         });
     }
 
     pub fn update_rects(window: &tauri::WebviewWindow, rects: Vec<DragRect>) -> Result<(), String> {
+        let label = window.label().to_string();
         window
             .with_webview(move |platform| unsafe {
                 let ns_window = platform.ns_window();
-                let mut width = 0.0;
-                let mut band_height = 0.0;
-                let mut origin_x = 0.0;
-                let mut page_zoom = 1.0;
-                if ah_titlebar_drag_metrics(
-                    ns_window,
-                    &mut width,
-                    &mut band_height,
-                    &mut origin_x,
-                    &mut page_zoom,
-                ) == 0
-                {
-                    return;
+                if apply_rects_to_host(ns_window, &rects) {
+                    pending_store().lock().unwrap().forget(&label);
+                } else if !ns_window.is_null() {
+                    pending_store()
+                        .lock()
+                        .unwrap()
+                        .store(&label, ns_window as usize, rects);
                 }
-                let mapped = map_css_rects(&rects, origin_x, page_zoom);
-                let holes = complement_rects(width, band_height, &mapped);
-                let mut flat: Vec<f64> = Vec::with_capacity(holes.len() * 4);
-                for h in &holes {
-                    flat.push(h.x);
-                    flat.push(h.y);
-                    flat.push(h.width);
-                    flat.push(h.height);
-                }
-                let ptr = if flat.is_empty() {
-                    std::ptr::null()
-                } else {
-                    flat.as_ptr()
-                };
-                let _ = ah_titlebar_drag_set_holes(ns_window, ptr, holes.len() as i32);
             })
             .map_err(|e| e.to_string())
+    }
+
+    pub fn forget_window(label: &str) {
+        pending_store().lock().unwrap().forget(label);
     }
 }
 
@@ -292,6 +356,14 @@ pub fn install<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
 
 #[cfg(not(target_os = "macos"))]
 pub fn install<R: tauri::Runtime>(_window: &tauri::WebviewWindow<R>) {}
+
+#[cfg(target_os = "macos")]
+pub fn forget_window(label: &str) {
+    mac::forget_window(label);
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn forget_window(_label: &str) {}
 
 /// Sync the frontend's allowed titlebar drag rectangles into native AppKit non-draggable holes.
 #[tauri::command]
@@ -390,5 +462,34 @@ mod tests {
     fn maps_css_rects_with_origin_and_page_zoom() {
         let mapped = map_css_rects(&[rect(360.0, 0.0, 400.0, 40.0)], -360.0, 1.25);
         assert_eq!(mapped, vec![rect(90.0, 0.0, 500.0, 50.0)]);
+    }
+
+    #[test]
+    fn history_default_full_band_header_produces_empty_holes() {
+        // HistoryView's `.hist-header` spans the full 820px width and 71px height (>= 68pt band)
+        // with `.hist-title` nested inside and zero blockers at default open.
+        let allow = [rect(0.0, 0.0, 820.0, 71.0), rect(14.0, 38.0, 360.0, 18.0)];
+        assert!(complement_rects(820.0, 68.0, &allow).is_empty());
+    }
+
+    #[test]
+    fn pending_rect_store_buffers_flushes_matching_and_discards_stale_windows() {
+        let mut store = PendingRectStore::default();
+        let initial = vec![rect(0.0, 0.0, 820.0, 71.0)];
+        let updated = vec![rect(0.0, 0.0, 820.0, 71.0), rect(14.0, 38.0, 360.0, 18.0)];
+
+        store.store("history", 0x1000, initial);
+        store.store("history", 0x1000, updated.clone());
+        assert_eq!(store.take_matching("history", 0x1000), Some(updated));
+        assert_eq!(store.take_matching("history", 0x1000), None);
+
+        // Stale rects from a destroyed window must not be replayed onto a new window with the same label.
+        store.store("history", 0x1000, vec![rect(0.0, 0.0, 820.0, 71.0)]);
+        assert_eq!(store.take_matching("history", 0x2000), None);
+        assert_eq!(store.take_matching("history", 0x1000), None);
+
+        store.store("todos", 0x3000, vec![rect(0.0, 0.0, 760.0, 68.0)]);
+        store.forget("todos");
+        assert_eq!(store.take_matching("todos", 0x3000), None);
     }
 }
