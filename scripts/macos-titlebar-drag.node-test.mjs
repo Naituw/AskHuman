@@ -128,16 +128,33 @@ guard contentView.removedControlHiddenStates == [true] else {
 }
 
 // 3. Display, backing-scale, and fullscreen-exit transitions must request a frontend resync even
-// when JS innerWidth/innerHeight does not change.
+// when JS innerWidth/innerHeight does not change, and must force the next applyHoles to re-apply
+// even when the point dimensions and hole rects did not change.
 for note in [
     NSWindow.didChangeScreenNotification,
     NSWindow.didChangeBackingPropertiesNotification,
     NSWindow.didExitFullScreenNotification,
 ] {
+    guard holeRects.withUnsafeBufferPointer({ buf in
+        ahTitlebarDragSetHoles(winPtr, buf.baseAddress, 1)
+    }) == 1 else {
+        fail("ahTitlebarDragSetHoles(re-seed before \(note.rawValue)) returned 0")
+    }
     webView.evaluatedScripts.removeAll()
+    contentView.removedControlHiddenStates.removeAll()
     NotificationCenter.default.post(name: note, object: window)
     guard webView.evaluatedScripts.contains(where: { $0.contains("__ahTitlebarDragResync") }) else {
         fail("expected \(note.rawValue) to invoke __ahTitlebarDragResync, got \(webView.evaluatedScripts)")
+    }
+    // Re-applying identical rects after an environment change must bypass the dedup guard so
+    // AppKit refreshes WindowServer's drag region on the new display/scale.
+    guard holeRects.withUnsafeBufferPointer({ buf in
+        ahTitlebarDragSetHoles(winPtr, buf.baseAddress, 1)
+    }) == 1 else {
+        fail("ahTitlebarDragSetHoles(resync after \(note.rawValue)) returned 0")
+    }
+    guard contentView.removedControlHiddenStates == [true] else {
+        fail("expected \(note.rawValue) resync to re-apply holes without hitting dedup guard, got \(contentView.removedControlHiddenStates)")
     }
 }
 

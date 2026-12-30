@@ -308,23 +308,19 @@ export function mountMacTitlebarDrag(
     const vw = win.innerWidth;
     const vh = win.innerHeight;
     currentAllow = next;
-    if (
-      !force &&
-      (matchesSnapshot(inFlight, next, vw, vh) || matchesSnapshot(committed, next, vw, vh))
-    ) {
+    const latest = inFlight ?? committed;
+    if (!force && matchesSnapshot(latest, next, vw, vh)) {
       return;
     }
     const seq = ++sendSeq;
     const snapshot: SyncSnapshot = { rects: next, vw, vh };
+    committed = null;
     inFlight = { ...snapshot, seq };
-    if (force) {
-      committed = null;
-    }
     let pending: Promise<unknown>;
     try {
       pending = Promise.resolve(send(next));
     } catch {
-      inFlight = null;
+      if (inFlight?.seq === seq) inFlight = null;
       return;
     }
     void pending.then(
@@ -362,13 +358,15 @@ export function mountMacTitlebarDrag(
   };
 
   const prevCallback = win.__ahTitlebarDragMoved;
-  win.__ahTitlebarDragMoved = () => {
+  const onMoved = () => {
     markMoved();
   };
+  win.__ahTitlebarDragMoved = onMoved;
   const prevResyncCallback = win.__ahTitlebarDragResync;
-  win.__ahTitlebarDragResync = () => {
+  const onResync = () => {
     sync(true);
   };
+  win.__ahTitlebarDragResync = onResync;
 
   const onPointerDown = (event: PointerEvent) => {
     if (event.button !== 0) return;
@@ -469,10 +467,10 @@ export function mountMacTitlebarDrag(
       win.clearTimeout(clearTimer);
       clearTimer = 0;
     }
-    if (win.__ahTitlebarDragMoved !== prevCallback) {
+    if (win.__ahTitlebarDragMoved === onMoved) {
       win.__ahTitlebarDragMoved = prevCallback;
     }
-    if (win.__ahTitlebarDragResync !== prevResyncCallback) {
+    if (win.__ahTitlebarDragResync === onResync) {
       win.__ahTitlebarDragResync = prevResyncCallback;
     }
     doc.removeEventListener("pointerdown", onPointerDown, true);

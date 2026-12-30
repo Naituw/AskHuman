@@ -208,6 +208,7 @@ private final class MacTitlebarDragHost {
         } else if bandHeight() <= 0 {
             applyHoles([], fromFrontend: true)
         } else {
+            appliedBandHeight = -1
             requestFrontendResync()
         }
     }

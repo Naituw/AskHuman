@@ -28,7 +28,7 @@ describe("macTitlebarDrag", () => {
   afterEach(() => {
     document.body.innerHTML = "";
     delete window.__ahTitlebarDragMoved;
-    delete (window as { __ahTitlebarDragResync?: () => void }).__ahTitlebarDragResync;
+    delete window.__ahTitlebarDragResync;
   });
 
   it("identifies macOS Overlay views vs borderless auxiliary windows", () => {
@@ -262,12 +262,117 @@ describe("macTitlebarDrag", () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    const resync = (window as { __ahTitlebarDragResync?: () => void }).__ahTitlebarDragResync;
+    const resync = window.__ahTitlebarDragResync;
     expect(typeof resync).toBe("function");
     resync?.();
     expect(send).toHaveBeenCalledTimes(2);
 
     handle.dispose();
-    expect((window as { __ahTitlebarDragResync?: () => void }).__ahTitlebarDragResync).toBeUndefined();
+    expect(window.__ahTitlebarDragResync).toBeUndefined();
+  });
+
+  it("resends A when switching A -> B(inFlight) -> A and ignores stale B resolution", async () => {
+    document.body.innerHTML = `
+      <header class="hist-header" data-tauri-drag-region>
+        <span class="hist-title" data-tauri-drag-region>History</span>
+        <div class="clear-menu" style="display: none">Menu</div>
+      </header>
+    `;
+    const header = document.querySelector(".hist-header")!;
+    const title = document.querySelector(".hist-title")!;
+    const menu = document.querySelector<HTMLElement>(".clear-menu")!;
+    mockRect(header, 0, 0, 820, 71);
+    mockRect(title, 14, 38, 360, 18);
+    mockRect(menu, 600, 40, 200, 80);
+
+    const resolvers: Array<() => void> = [];
+    const send = vi.fn<(...args: [DragRect[]]) => Promise<void>>(
+      () => new Promise<void>((resolve) => { resolvers.push(resolve); }),
+    );
+
+    const handle = mountMacTitlebarDrag({ send });
+    expect(send).toHaveBeenCalledTimes(1);
+    const stateA = send.mock.calls[0][0];
+    // Commit A.
+    resolvers[0]();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Open menu -> state B (stays inFlight).
+    menu.style.display = "block";
+    handle.syncNow();
+    expect(send).toHaveBeenCalledTimes(2);
+    const stateB = send.mock.calls[1][0];
+    expect(stateB).not.toEqual(stateA);
+
+    // Close menu back to A while B is still inFlight -> must NOT be skipped via committed === A.
+    menu.style.display = "none";
+    handle.syncNow();
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(send.mock.calls[2][0]).toEqual(stateA);
+
+    // Resolve stale B first, then A.
+    resolvers[1]();
+    await Promise.resolve();
+    await Promise.resolve();
+    resolvers[2]();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Now committed must be A (redundant A sync is deduplicated; reopening B triggers a new send).
+    handle.syncNow();
+    expect(send).toHaveBeenCalledTimes(3);
+
+    menu.style.display = "block";
+    handle.syncNow();
+    expect(send).toHaveBeenCalledTimes(4);
+
+    handle.dispose();
+  });
+
+  it("ignores out-of-order resolution when a newer send settles before an older send", async () => {
+    document.body.innerHTML = `
+      <header class="hist-header" data-tauri-drag-region>
+        <div class="clear-menu" style="display: none">Menu</div>
+      </header>
+    `;
+    mockRect(document.querySelector(".hist-header")!, 0, 0, 820, 71);
+    const menu = document.querySelector<HTMLElement>(".clear-menu")!;
+    mockRect(menu, 600, 40, 200, 80);
+
+    const resolvers: Array<() => void> = [];
+    const send = vi.fn<(...args: [DragRect[]]) => Promise<void>>(
+      () => new Promise<void>((resolve) => { resolvers.push(resolve); }),
+    );
+
+    // send1 = A (inFlight)
+    const handle = mountMacTitlebarDrag({ send });
+    expect(send).toHaveBeenCalledTimes(1);
+
+    // send2 = B (inFlight)
+    menu.style.display = "block";
+    handle.syncNow();
+    expect(send).toHaveBeenCalledTimes(2);
+
+    // send2 resolves BEFORE send1.
+    resolvers[1]();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Stale send1 resolves afterwards and must not overwrite committed state B.
+    resolvers[0]();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Staying at B is deduplicated.
+    handle.syncNow();
+    expect(send).toHaveBeenCalledTimes(2);
+
+    // Switching back to A must send again (proving committed is B, not stale A).
+    menu.style.display = "none";
+    handle.syncNow();
+    expect(send).toHaveBeenCalledTimes(3);
+
+    handle.dispose();
   });
 });

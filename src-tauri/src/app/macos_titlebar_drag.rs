@@ -218,14 +218,9 @@ impl PendingRectStore {
     }
 
     fn take_matching(&mut self, label: &str, window_id: usize) -> Option<Vec<DragRect>> {
-        let matches = self
-            .entries
-            .get(label)
-            .is_some_and(|(stored_id, _)| *stored_id == window_id);
         self.entries
             .remove(label)
-            .filter(|_| matches)
-            .map(|(_, rects)| rects)
+            .and_then(|(stored_id, rects)| (stored_id == window_id).then_some(rects))
     }
 
     fn forget(&mut self, label: &str) {
