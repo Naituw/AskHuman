@@ -61,7 +61,7 @@ When tools (`agents list`, `spawn`, `inbox`, `read`, Desktop `@` mention) constr
   - UUIDv7 IDs: `18` characters (`xxxxxxxx-xxxx-7xxx`, covering the 48-bit millisecond timestamp + version + 12-bit random bits, avoiding collisions across concurrent spawns within the same ~65-second 8-hex bucket).
   - Standard / UUIDv4 / non-UUIDv7 IDs: `8` characters.
   - IDs shorter than the starting length stay as the full ID.
-- **Collision extension**: Compare against all other distinct known session IDs of the **same `<kind>`** (live `AgentRegistry` ∪ `session_titles.json`). While any other distinct ID starts with the current prefix and `len < id.len()`, extend by 1 character until unique (or full ID is reached).
+- **Collision extension**: Compare against all other distinct known session IDs of the **same `<kind>`** (live `AgentRegistry` ∪ `session_titles.json` ∪ `history.jsonl`). While any other distinct ID starts with the current prefix and `len < id.len()`, extend by 1 character until unique (or full ID is reached).
 
 ### 2.5 Target extraction (`target_of_reference`)
 
@@ -167,7 +167,7 @@ Fields on `RefView`:
 - `project: Option<String>` — `None` (omitted) for `"agent"`.
 - `resolvedId: Option<String>` — canonical `"<kind>:<full_session_id>"` when uniquely resolved; omitted when `None`.
 - `agentKind: Option<String>` — normalized lowercase kind (`"claude"`, `"codex"`, …); omitted on `"todo"`.
-- `title: Option<String>` — live latest title clipped to `SESSION_TITLE_MAX_CHARS` (80 chars, single line); omitted when `None`.
+- `title: Option<String>` — live latest title clipped to `SESSION_TITLE_MAX_CHARS` (120 chars, single line); omitted when `None`.
 - `ambiguous: bool` — `true` on fail-closed prefix collision; omitted when `false`.
 
 `RequestView.refs` and `SessionExchange.refs` share the existing cap `MAX_MESSAGE_REFS = 32`.

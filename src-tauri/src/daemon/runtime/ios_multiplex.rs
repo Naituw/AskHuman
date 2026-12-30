@@ -1878,8 +1878,8 @@ pub(super) async fn popup_op(state: &Arc<ServerState>, op: &DesktopOp) -> Result
                 pictures: true,
                 inline_assets: true,
                 refs: true,
-                // Flipped to `true` in Stage 2 once Desktop MarkdownContent renders `agent-ref` chips.
-                agent_refs: false,
+                // Preserve `agent-ref` links and pinned `kind == "agent"` sidecars for Desktop MarkdownContent chips.
+                agent_refs: true,
             };
             let sent = g.remote_send(host, &get).await;
             if let Err(reason) = &sent {

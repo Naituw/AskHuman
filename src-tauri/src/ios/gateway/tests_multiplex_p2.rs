@@ -1504,6 +1504,218 @@ async fn peer_mac_keeps_todo_links_and_refs_while_legacy_peer_gets_flattened_tex
 }
 
 #[tokio::test(start_paused = true)]
+async fn peer_mac_keeps_agent_links_and_refs_while_older_peer_flattens_agent_refs_only() {
+    let net = TestMultiplex::new(&["origin", "peer", "older"]).await;
+    net.ready_pair("origin", "peer").await;
+    net.pair("origin", "older").await;
+    // Disconnect `older` so we can impersonate a Stage-1 Mac sending `message_refs: true, agent_refs: false`.
+    let older_id = net.nodes["older"].mac_id.clone();
+    net.offline("older");
+    net.settle().await;
+
+    let origin = &net.nodes["origin"];
+    let peer = &net.nodes["peer"];
+    let older_keys = net
+        .disk("older")
+        .mesh_host_keys(&origin.mac_id)
+        .unwrap()
+        .clone();
+    let older_client = format!("older-mac-{older_id}");
+    let older_down = wire::topic_down(USER, &older_id);
+    let (older_transport, mut older_rx) = net.broker.connect(&older_client, None, None);
+    older_transport.subscribe(&older_down).await.unwrap();
+    older_transport
+        .publish(
+            &wire::topic_presence(USER, &older_id),
+            serde_json::to_vec(&wire::Presence {
+                u: None,
+                o: 1,
+                t: origin.host.now_ms(),
+                r: "mac".into(),
+                fg: 1,
+                e: Some("older-epoch".into()),
+            })
+            .unwrap(),
+            true,
+        )
+        .await
+        .unwrap();
+    net.settle().await;
+    let origin_presence: Value = serde_json::from_slice(
+        &net.broker
+            .retained(&wire::topic_presence(USER, &origin.mac_id))
+            .unwrap(),
+    )
+    .unwrap();
+    let origin_epoch = origin_presence["e"].as_str().unwrap().to_string();
+    let older_hello = wire::Hello {
+        platform: None,
+        bg_mqtt_push: false,
+        defer_sync: false,
+        displayed_request_ids: Vec::new(),
+        displayed_overflow: false,
+        foreground: None,
+        device_kind: Some("mac".into()),
+        mac_full_view: true,
+        mac_request_deflate: true,
+        receive_paused: false,
+        held_request_ids: Vec::new(),
+        nonce: "older-nonce".into(),
+        proto: wire::PROTO,
+        app_ver: "0.22.0".into(),
+        device_name: "Older Mac".into(),
+        device_icon: None,
+        traffic_usage: false,
+        traffic_sync: false,
+        lifecycle_results: false,
+        lean_watch: false,
+        lean_agents: false,
+        compression: true,
+        binary: true,
+        inline_snapshot: false,
+        inline_assets: true,
+        message_refs: true,
+        agent_refs: false,
+        session_marks: true,
+    };
+    let mut hello_body = older_hello.to_value();
+    hello_body["receiveRev"] = 1.into();
+    hello_body["peerEpoch"] = "older-epoch".into();
+    hello_body["originEpoch"] = origin_epoch.into();
+    let up_topic = wire::topic_up(USER, &origin.mac_id);
+    let frame = envelope::seal_plain_as(
+        &older_keys.p2m,
+        envelope::Scope::Topic(&up_topic),
+        &older_id,
+        older_keys.kid,
+        &envelope::Plain::new(t::HELLO, hello_body, origin.host.now_ms()),
+        false,
+        envelope::Format::Json,
+    );
+    older_transport
+        .publish(&up_topic, frame, false)
+        .await
+        .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let TransportEvent::Message { topic, payload, .. } = older_rx.recv().await.unwrap()
+            else {
+                continue;
+            };
+            if topic != older_down {
+                continue;
+            }
+            if let Ok(Opened::Message(plain)) = envelope::parse_frame(&payload)
+                .and_then(|f| envelope::open_downlink(&older_keys.m2p, &topic, &f, true))
+            {
+                if plain.t == t::INBOX_SNAPSHOT {
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .expect("older peer handshake finished");
+
+    let todo_id = "22222222-0000-4000-8000-000000000002";
+    let todo_link = crate::todo_refs::link("Ship desktop refs", todo_id);
+    let agent_short = "0195a1b2-3c4d-7e8f";
+    let agent_key = format!("codex:{agent_short}");
+    let agent_full = "codex:0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b";
+    let agent_link = format!("[Old label](askhuman://agent/{agent_key})");
+    let todo_ref = wire::RefView::todo(todo_id, "pending", Some("p1".into()));
+    let agent_ref = wire::RefView {
+        kind: "agent".into(),
+        id: agent_key.clone(),
+        state: "working".into(),
+        project: None,
+        resolved_id: Some(agent_full.into()),
+        agent_kind: Some("codex".into()),
+        title: Some("Live Codex worker".into()),
+        ambiguous: false,
+    };
+
+    let (mut ask, mut view) = sample_ask("agent-ref-inline");
+    let msg = format!("Check {agent_link} and {todo_link}");
+    Arc::make_mut(&mut ask).message.text = msg.clone();
+    view.ask.as_mut().unwrap().message.text = msg.clone();
+    view.refs = vec![agent_ref.clone(), todo_ref.clone()];
+    origin.gateway.deliver(DeliverRequest {
+        view,
+        ask: Some(ask),
+        sink: Sink::Ask(FakeAsk::new()),
+        assets: vec![],
+        deadline_ms: None,
+    });
+
+    // Modern Desktop peer (peer_client advertises agent_refs: true) receives intact links and both sidecars.
+    net.settle_until(|| {
+        peer.host
+            .remote_values("body")
+            .iter()
+            .any(|v| v["id"] == "agent-ref-inline")
+    })
+    .await;
+    let peer_inline = peer
+        .host
+        .remote_values("body")
+        .into_iter()
+        .find(|v| v["id"] == "agent-ref-inline")
+        .unwrap();
+    assert_eq!(peer_inline["ask"]["message"]["text"], msg);
+    assert_eq!(
+        peer_inline["refs"],
+        json!([
+            {
+                "kind": "agent",
+                "id": agent_key,
+                "state": "working",
+                "resolvedId": agent_full,
+                "agentKind": "codex",
+                "title": "Live Codex worker"
+            },
+            {
+                "kind": "todo",
+                "id": todo_id,
+                "state": "pending",
+                "project": "p1"
+            }
+        ])
+    );
+
+    // Older peer (message_refs: true, agent_refs: false) keeps todo-ref intact and flattens ONLY agent-ref.
+    let older_inline = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let TransportEvent::Message { topic, payload, .. } = older_rx.recv().await.unwrap()
+            else {
+                continue;
+            };
+            if topic != older_down {
+                continue;
+            }
+            if let Ok(Opened::Message(plain)) = envelope::parse_frame(&payload)
+                .and_then(|f| envelope::open_downlink(&older_keys.m2p, &topic, &f, true))
+            {
+                if plain.t == t::REQUEST_NEW && plain.b["request"]["id"] == "agent-ref-inline" {
+                    break plain.b["request"].clone();
+                }
+            }
+        }
+    })
+    .await
+    .expect("older peer received inline request");
+    assert_eq!(
+        older_inline["ask"]["message"]["text"],
+        format!("Check [Codex] Live Codex worker and {todo_link}")
+    );
+    assert_eq!(
+        older_inline["refs"],
+        json!([{ "kind": "todo", "id": todo_id, "state": "pending", "project": "p1" }])
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn mac_peer_fetches_remote_session_history_and_history_picture() {
     let net = TestMultiplex::new(&["origin", "peer"]).await;
     net.ready_pair("origin", "peer").await;

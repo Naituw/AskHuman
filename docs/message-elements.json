@@ -212,7 +212,7 @@
       "family": "reference",
       "syntax": "[label](askhuman://agent/<kind>:<id_or_prefix>). Tools hand out the whole link as a session's ref (with UUIDv7-aware shortest unique prefix); an Agent pastes it as it is. In a reply box the person types @ and picks a session, which writes the same pointer link.",
       "desktop": {
-        "status": "planned",
+        "status": "shipped",
         "behavior": "An inline chip showing Agent logo, tiny live status dot (working, waiting, idle, ended, gone), and live latest session title. Clicking an active or ended session opens and focuses it in the Agents Console; gone and ambiguous references render as non-clickable chips (ambiguous shows a tooltip and falls back to the author's label)."
       },
       "phone": {
@@ -232,12 +232,23 @@
       "fixtures": ["ios/Fixtures/wire-v1/agent_refs.json"],
       "implementations": [
         "src-tauri/src/agent_refs.rs",
+        "src/lib/agentRefs.ts",
+        "src/lib/agentRefStates.ts",
+        "src/lib/agentRefLogos.ts",
+        "src/styles/agentRefs.css",
+        "src/lib/markdown.ts",
+        "src/components/MarkdownContent.vue",
+        "src/views/popup/todoMention.ts",
+        "src/views/popup/useTodoMention.ts",
+        "src/views/popup/TodoMentionMenu.vue",
         "src-tauri/src/channels/conversation.rs",
         "src-tauri/src/confirm/choice_cards.rs",
         "src-tauri/src/ios/message_refs.rs",
         "src-tauri/src/ios/views.rs",
         "src-tauri/src/ios/history_view.rs",
         "src-tauri/src/ios/wire.rs",
+        "src-tauri/src/ios/gateway/peer_client.rs",
+        "src-tauri/src/daemon/runtime/ios_multiplex.rs",
         "src-tauri/src/commands.rs",
         "src-tauri/src/app/agent_refs_watch.rs"
       ]
