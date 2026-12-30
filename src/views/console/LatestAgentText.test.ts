@@ -237,4 +237,29 @@ describe("stable latest Agent text", () => {
     expect(pane.find(".new-content").exists()).toBe(false);
     pane.unmount();
   });
+
+  it("forwards remote and hostId from WatchPane through LatestAgentText to MarkdownContent", () => {
+    const pane = mount(WatchPane, {
+      props: {
+        frame: frame("See [Worker](askhuman://agent/codex:abcd1234)", "assistant"),
+        remote: true,
+        hostId: "mac-studio",
+      },
+      global: {
+        plugins: [i18n],
+        stubs: {
+          MarkdownContent: {
+            props: ["source", "remote", "hostId"],
+            template:
+              '<div class="markdown" :data-remote="String(remote)" :data-host-id="hostId ?? \'\'">{{ source }}</div>',
+          },
+        },
+      },
+    });
+    const md = pane.get(".markdown");
+    expect(md.attributes("data-remote")).toBe("true");
+    expect(md.attributes("data-host-id")).toBe("mac-studio");
+    expect(md.text()).toBe("See [Worker](askhuman://agent/codex:abcd1234)");
+    pane.unmount();
+  });
 });

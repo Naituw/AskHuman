@@ -1836,6 +1836,113 @@ async fn mac_peer_fetches_remote_session_history_and_history_picture() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn mac_peer_session_history_get_with_agent_refs_preserves_agent_ref_sidecar() {
+    let net = TestMultiplex::new(&["origin", "peer"]).await;
+    net.ready_pair("origin", "peer").await;
+    let origin = &net.nodes["origin"];
+    let peer = &net.nodes["peer"];
+
+    let agent_short = "0195a1b2-3c4d-7e8f";
+    let agent_key = format!("antigravity:{agent_short}");
+    let agent_full = "antigravity:0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b";
+    let msg = format!("Earlier turn referenced [Desktop track](askhuman://agent/{agent_key}).");
+
+    origin.host.session_pages.lock().unwrap().insert(
+        "codex:remote:2".into(),
+        wire::SessionHistory {
+            req_id: String::new(),
+            agent_key: "codex:remote:2".into(),
+            items: vec![wire::SessionExchange {
+                id: "ex-agent-ref".into(),
+                at: 1_700_000_050_000,
+                asked_at: None,
+                channel: "popup".into(),
+                markdown: true,
+                message: msg.clone(),
+                attachments: 0,
+                pictures: vec![],
+                qs: vec![],
+                notes: 0,
+                attachment_annotations: vec![],
+                r#async: false,
+                away_report: false,
+                note_reply: None,
+                inline_assets: vec![],
+                refs: vec![wire::RefView {
+                    kind: "agent".into(),
+                    id: agent_key.clone(),
+                    state: "working".into(),
+                    project: None,
+                    resolved_id: Some(agent_full.into()),
+                    agent_kind: Some("antigravity".into()),
+                    title: Some("Desktop inline agent refs".into()),
+                    ambiguous: false,
+                }],
+            }],
+            more: false,
+            title_history: vec![],
+        },
+    );
+
+    net.command(
+        "peer",
+        "origin",
+        &wire::SessionHistoryGet {
+            req_id: "hist-agent-refs-1".into(),
+            agent_key: "codex:remote:2".into(),
+            before_ms: 1_700_000_100_000,
+            before_id: None,
+            limit: 5,
+            pictures: true,
+            inline_assets: true,
+            refs: true,
+            agent_refs: true,
+        },
+    )
+    .await;
+
+    net.settle_until(|| {
+        peer.host
+            .remote_values(t::HISTORY_SESSION)
+            .iter()
+            .any(|v| v["reqId"] == "hist-agent-refs-1")
+    })
+    .await;
+
+    let calls = origin.host.session_history_calls.lock().unwrap();
+    let call = calls
+        .iter()
+        .find(|c| c.req_id == "hist-agent-refs-1")
+        .expect("origin received SessionHistoryGet");
+    assert!(
+        call.agent_refs,
+        "origin gateway must keep agent_refs=true for modern Desktop peer"
+    );
+
+    let page = peer
+        .host
+        .remote_values(t::HISTORY_SESSION)
+        .into_iter()
+        .find(|v| v["reqId"] == "hist-agent-refs-1")
+        .unwrap();
+    assert_eq!(page["items"][0]["id"], "ex-agent-ref");
+    assert_eq!(page["items"][0]["message"], msg);
+    assert_eq!(
+        page["items"][0]["refs"],
+        json!([
+            {
+                "kind": "agent",
+                "id": agent_key,
+                "state": "working",
+                "resolvedId": agent_full,
+                "agentKind": "antigravity",
+                "title": "Desktop inline agent refs"
+            }
+        ])
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn mac_peer_correlates_origin_error_for_session_history_get() {
     let net = TestMultiplex::new(&["origin", "peer"]).await;
     net.ready_pair("origin", "peer").await;

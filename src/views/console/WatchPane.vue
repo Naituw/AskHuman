@@ -13,6 +13,7 @@ const props = defineProps<{
   /** 当前帧（尚未收到首帧时为 null → 加载占位）。 */
   frame: AgentDetailFrame | null;
   remote?: boolean;
+  hostId?: string | null;
 }>();
 
 const todosOpen = ref(true);
@@ -38,7 +39,7 @@ const todoSummary = computed(() => {
   </div>
   <template v-else>
     <ActivityRail v-if="frame.activityTimeline?.length" :key="'rail-' + frame.sessionId" :entries="frame.activityTimeline" />
-    <LatestAgentText :key="frame.sessionId" :candidate="frame.latestText" :legacy-text="frame.text" :remote="remote" />
+    <LatestAgentText :key="frame.sessionId" :candidate="frame.latestText" :legacy-text="frame.text" :remote="remote" :host-id="hostId ?? null" />
     <p v-if="!frame.activityTimeline?.length && !frame.latestText?.text && !frame.text && !frame.steps.length" class="act-none">
       {{ t("console.noActivity") }}
     </p>

@@ -103,12 +103,6 @@ function utf8ByteLengthOfCodePoint(point: number): number {
   return 4;
 }
 
-function utf8ByteLength(text: string): number {
-  let bytes = 0;
-  for (const ch of text) bytes += utf8ByteLengthOfCodePoint(ch.codePointAt(0)!);
-  return bytes;
-}
-
 /** Strict ASCII case-insensitive match for the 7 supported agent kinds without trimming whitespace. */
 export function parseAgentKind(raw: string): AgentKind | null {
   const lowered = asciiLower(raw);
@@ -373,12 +367,11 @@ function referenceAt(text: string, open: number): FoundAgentRef | null {
     }
     const point = text.codePointAt(i)!;
     targetBytes += utf8ByteLengthOfCodePoint(point);
-    if (targetBytes > MAX_TARGET_BYTES) return null;
+    if (targetBytes >= MAX_TARGET_BYTES) return null;
     i += point > 0xffff ? 2 : 1;
   }
   if (close === -1) return null;
   const rawTarget = text.slice(targetStart, close);
-  if (utf8ByteLength(rawTarget) > MAX_TARGET_BYTES) return null;
   const target = parseAgentHref(rawTarget);
   if (!target) return null;
   return {

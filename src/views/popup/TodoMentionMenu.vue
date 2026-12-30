@@ -127,7 +127,7 @@ watch(() => props.field, () => {
   watchField();
   void nextTick(place);
 });
-watch(() => [props.items.length, props.hidden, hasAgentItems.value], () => void nextTick(place));
+watch(() => [displayRows.value.length, props.hidden], () => void nextTick(place));
 
 // The highlighted row stays in view as the arrows move through a long list.
 watch(

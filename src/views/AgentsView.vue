@@ -2218,7 +2218,7 @@ onBeforeUnmount(() => {
         <div v-if="viewMode === 'latest'" class="ws-body ws-selectable">
           <SupervisorInboxCard v-if="inbox.length" :items="inbox" :busy="supervisionBusy"
             @select-child="selectChild" @override-request="overrideRequest" />
-          <WatchPane :frame="frame" :remote="isRemoteSel" />
+          <WatchPane :frame="frame" :remote="isRemoteSel" :host-id="sel.hostId" />
         </div>
         <TranscriptPane
           v-else

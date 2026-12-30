@@ -381,4 +381,89 @@ describe("MarkdownContent inline agent session references", () => {
     wrapper.unmount();
     expect(refs.release).toHaveBeenCalledTimes(1);
   });
+
+  it("emits markdown-content-updated when async live title changes, and preserves marks on state-only updates", async () => {
+    const wrapper = await render(SOURCE);
+    const onUpdated = vi.fn();
+    wrapper.element.addEventListener("markdown-content-updated", onUpdated);
+
+    // 1) Async live title arrives -> text changes -> dispatches markdown-content-updated.
+    refs.states.value = new Map([
+      [
+        storeKey(null, "antigravity:0195a1b2-3c4d-7e8f"),
+        stateEntry("antigravity:0195a1b2-3c4d-7e8f", "working", {
+          resolvedId: "antigravity:0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b",
+          title: "Live title v1",
+        }),
+      ],
+    ]);
+    await flushPromises();
+    expect(onUpdated).toHaveBeenCalledTimes(1);
+
+    // Simulate an active Find highlight inside the chip while text remains "Live title v1".
+    const first = wrapper.findAll("a.md-agent-ref")[0];
+    first.element.innerHTML = '<mark class="popup-find-hit">Live</mark> title v1';
+
+    // 2) Only state/tooltip changes while displayed text is unchanged -> no event & <mark> stays intact!
+    refs.states.value = new Map([
+      [
+        storeKey(null, "antigravity:0195a1b2-3c4d-7e8f"),
+        stateEntry("antigravity:0195a1b2-3c4d-7e8f", "waiting", {
+          resolvedId: "antigravity:0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b",
+          title: "Live title v1",
+        }),
+      ],
+    ]);
+    await flushPromises();
+    expect(onUpdated).toHaveBeenCalledTimes(1);
+    expect(first.element.querySelector("mark.popup-find-hit")?.textContent).toBe("Live");
+    expect(first.attributes("data-agent-state")).toBe("waiting");
+
+    // 3) Live title renames -> text changes again -> dispatches markdown-content-updated!
+    refs.states.value = new Map([
+      [
+        storeKey(null, "antigravity:0195a1b2-3c4d-7e8f"),
+        stateEntry("antigravity:0195a1b2-3c4d-7e8f", "waiting", {
+          resolvedId: "antigravity:0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b",
+          title: "Live title v2",
+        }),
+      ],
+    ]);
+    await flushPromises();
+    expect(onUpdated).toHaveBeenCalledTimes(2);
+    expect(first.text()).toBe("Live title v2");
+  });
+
+  it("normalizes mixed-case pinned resolvedId when watching and looking up remote agent refs", async () => {
+    const pinnedMixedCase: RemoteAgentRef = {
+      kind: "agent",
+      id: "codex:abcd1234",
+      state: "working",
+      resolvedId: "Codex:AbCd1234-Full",
+      agentKind: "codex",
+      title: "Pinned title",
+    };
+    const ctx = panel({
+      remote: shallowRef(true),
+      remoteHostId: shallowRef("mac-studio"),
+      remoteAgentRefs: shallowRef<ReadonlyMap<string, RemoteAgentRef>>(
+        new Map([[pinnedMixedCase.id, pinnedMixedCase]]),
+      ),
+    });
+    refs.states.value = new Map([
+      [
+        storeKey("mac-studio", "codex:AbCd1234-Full"),
+        stateEntry("codex:AbCd1234-Full", "waiting", {
+          resolvedId: "codex:AbCd1234-Full",
+          title: "Normalized live hit",
+        }),
+      ],
+    ]);
+
+    const wrapper = await render("See [Worker](askhuman://agent/codex:abcd1234).", { context: ctx });
+    expect(refs.watch).toHaveBeenLastCalledWith(["codex:AbCd1234-Full"], "mac-studio");
+    const chip = wrapper.get("a.md-agent-ref");
+    expect(chip.text()).toBe("Normalized live hit");
+    expect(chip.attributes("data-agent-state")).toBe("waiting");
+  });
 });

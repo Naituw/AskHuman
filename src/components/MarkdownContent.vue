@@ -416,12 +416,11 @@ let releaseAgentRefs: (() => void) | null = null;
 function agentRefQueryKey(key: string): string {
   if (!isRemote.value) return key;
   const pinned = panel?.remoteAgentRefs?.value?.get(key);
-  if (pinned?.resolvedId && parseAgentRefKey(pinned.resolvedId)) return pinned.resolvedId;
-  return key;
+  return pinned?.resolvedId ? (parseAgentRefKey(pinned.resolvedId)?.key ?? key) : key;
 }
 
 /** Subscribe to live states and titles of all agent session references currently in the DOM. */
-function watchAgentRefsInDom(): void {
+function watchAgentRefsInDom(notify = true): void {
   releaseAgentRefs?.();
   releaseAgentRefs = null;
   const anchors = agentRefAnchors();
@@ -435,13 +434,15 @@ function watchAgentRefsInDom(): void {
       .map(agentRefQueryKey);
     if (ids.length) releaseAgentRefs = watchAgentRefs(ids, remoteHost ? host : null);
   }
-  applyAgentRefs(anchors);
+  applyAgentRefs(anchors, notify);
 }
 
 /** Apply live state dot, latest session title (with author/short-ID fallback), tooltip, and clickability. */
-function applyAgentRefs(anchors = agentRefAnchors()): void {
+function applyAgentRefs(anchors = agentRefAnchors(), notify = true): void {
   void agentRefStates.value;
   void locale.value;
+  const beforeHeight = notify ? rootHeight() : 0;
+  let textChanged = false;
   const remoteRefs = panel?.remoteAgentRefs?.value;
   const remoteHost = isRemote.value;
   const host = remoteHost ? agentRefHostId.value : "";
@@ -453,7 +454,7 @@ function applyAgentRefs(anchors = agentRefAnchors()): void {
     }
     const authorLabel = anchor.getAttribute("data-agent-author-label") ?? "";
     const pinned = remoteHost ? remoteRefs?.get(key) : undefined;
-    const queryKey = pinned?.resolvedId && parseAgentRefKey(pinned.resolvedId) ? pinned.resolvedId : key;
+    const queryKey = pinned?.resolvedId ? (parseAgentRefKey(pinned.resolvedId)?.key ?? key) : key;
     const live =
       !remoteHost || host
         ? (getAgentRefState(remoteHost ? host : null, queryKey) ??
@@ -467,6 +468,7 @@ function applyAgentRefs(anchors = agentRefAnchors()): void {
     const displayText = liveTitle || (authorLabel.trim() ? authorLabel : (parsed?.id ?? key));
     if (anchor.textContent !== displayText) {
       anchor.textContent = displayText;
+      textChanged = true;
     }
 
     if (!effective) {
@@ -509,6 +511,9 @@ function applyAgentRefs(anchors = agentRefAnchors()): void {
     anchor.title = agentName
       ? t(`common.agentRef.${effective.state}`, { agent: agentName })
       : t(`common.agentRef.state.${effective.state}`);
+  }
+  if (notify && textChanged) {
+    announceUpdate(rootHeight() - beforeHeight);
   }
 }
 
@@ -1055,7 +1060,7 @@ async function hydrateMermaid(forceReset = false): Promise<void> {
   else hydrateRemoteInlineElements(element);
   applyActiveLinks();
   watchTodoRefsInDom();
-  watchAgentRefsInDom();
+  watchAgentRefsInDom(false);
   if (props.enableMermaid) {
     embedCleanups.push(enhanceInlineMermaid(element, {
       t, announceUpdate, activateBlock: panel?.activateBlock, lazy: props.lazyMermaid,
