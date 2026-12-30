@@ -19,20 +19,23 @@ struct PairedDeviceEntity: AppEntity, Identifiable, Hashable, Sendable {
     var name: String
 
     let iconSymbol: String
+    let disambiguator: String?
 
-    init(id: String, name: String, iconSymbol: String = "desktopcomputer") {
+    init(id: String, name: String, iconSymbol: String = "desktopcomputer", disambiguator: String? = nil) {
         self.id = id
         self.iconSymbol = iconSymbol
+        self.disambiguator = disambiguator
         self.name = name
     }
 
-    init(snapshot: PairedDeviceSnapshot) {
-        self.init(id: snapshot.id, name: snapshot.name, iconSymbol: snapshot.iconSymbol)
+    init(snapshot: PairedDeviceSnapshot, disambiguator: String? = nil) {
+        self.init(id: snapshot.id, name: snapshot.name, iconSymbol: snapshot.iconSymbol, disambiguator: disambiguator)
     }
 
     var displayRepresentation: DisplayRepresentation {
         DisplayRepresentation(
             title: IntentDialogHelper.verbatimResource(name),
+            subtitle: disambiguator.map(IntentDialogHelper.verbatimResource),
             image: .init(systemName: iconSymbol)
         )
     }
@@ -49,37 +52,64 @@ struct PairedDeviceEntity: AppEntity, Identifiable, Hashable, Sendable {
 struct PairedDeviceQuery: EntityStringQuery, Sendable {
     func entities(for identifiers: [String]) async throws -> [PairedDeviceEntity] {
         let wanted = Set(identifiers)
-        let devices = await IntentRuntime.pairedDevicesOffline()
-        return devices.filter { wanted.contains($0.id) }.map(PairedDeviceEntity.init(snapshot:))
+        let all = await IntentRuntime.pairedDevicesOffline()
+        let entities = Self.makeEntities(from: all)
+        return entities.filter { wanted.contains($0.id) }
     }
 
     func entities(matching string: String) async throws -> [PairedDeviceEntity] {
         let needle = string.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let devices = await IntentRuntime.pairedDevicesOffline()
-        guard !needle.isEmpty else { return devices.map(PairedDeviceEntity.init(snapshot:)) }
-        return devices
-            .filter { $0.name.lowercased().contains(needle) }
-            .map(PairedDeviceEntity.init(snapshot:))
+        let all = await IntentRuntime.pairedDevicesOffline()
+        let entities = Self.makeEntities(from: all)
+        guard !needle.isEmpty else { return entities }
+        return entities.filter {
+            $0.name.lowercased().contains(needle)
+                || ($0.disambiguator?.lowercased().contains(needle) ?? false)
+        }
     }
 
     func suggestedEntities() async throws -> [PairedDeviceEntity] {
-        let devices = await IntentRuntime.pairedDevicesOffline()
-        return devices.map(PairedDeviceEntity.init(snapshot:))
+        let all = await IntentRuntime.pairedDevicesOffline()
+        return Self.makeEntities(from: all)
+    }
+
+    private static func makeEntities(from devices: [PairedDeviceSnapshot]) -> [PairedDeviceEntity] {
+        var nameCounts: [String: Int] = [:]
+        for device in devices {
+            nameCounts[device.name.lowercased(), default: 0] += 1
+        }
+        return devices.map { device in
+            let isDuplicate = (nameCounts[device.name.lowercased()] ?? 0) > 1
+            let subtitle: String?
+            if isDuplicate {
+                if device.macName.lowercased() != device.name.lowercased(), !device.macName.isEmpty {
+                    subtitle = device.macName
+                } else {
+                    let transport = device.isDirectMode ? String(localized: "Direct") : String(localized: "Relay")
+                    subtitle = "\(transport) · \(device.id.prefix(6))"
+                }
+            } else {
+                subtitle = nil
+            }
+            return PairedDeviceEntity(snapshot: device, disambiguator: subtitle)
+        }
     }
 }
 
-// MARK: - Pending Request (cached + live inbox)
+// MARK: - Pending Request (instant cached + partial-offline safe live refresh)
 
 struct PendingRequestEntity: AppEntity, Identifiable, Hashable, Sendable {
     static let typeDisplayRepresentation = TypeDisplayRepresentation(
-        name: "Pending Question",
-        numericFormat: "\(placeholder: .int) pending questions"
+        name: "Pending Request",
+        numericFormat: "\(placeholder: .int) pending requests"
     )
     static let defaultQuery = PendingRequestQuery()
 
     let id: String
     let macId: String
     let requestId: String
+    let kind: String
+    let isAwayReport: Bool
 
     @Property(title: "Title")
     var title: String
@@ -106,6 +136,8 @@ struct PendingRequestEntity: AppEntity, Identifiable, Hashable, Sendable {
         self.id = snapshot.id
         self.macId = snapshot.macId
         self.requestId = snapshot.requestId
+        self.kind = snapshot.kind
+        self.isAwayReport = snapshot.isAwayReport
         self.title = snapshot.title
         self.preview = snapshot.preview
         self.deviceName = snapshot.macName
@@ -116,11 +148,42 @@ struct PendingRequestEntity: AppEntity, Identifiable, Hashable, Sendable {
     }
 
     var displayRepresentation: DisplayRepresentation {
-        let subtitleText = preview.isEmpty ? deviceName : "\(deviceName) · \(preview)"
-        let symbol = isNote ? "note.text" : (isEscalated ? "exclamationmark.bubble.fill" : "questionmark.bubble.fill")
+        var context: [String] = []
+        if kind == "confirm" {
+            context.append(String(localized: "Confirmation"))
+        } else if isAwayReport {
+            context.append(String(localized: "Away report"))
+        } else if isNote {
+            context.append(String(localized: "Note"))
+        }
+        if !deviceName.isEmpty { context.append(deviceName) }
+        if !projectName.isEmpty { context.append(projectName) }
+        if !agentName.isEmpty && agentName.caseInsensitiveCompare(title) != .orderedSame {
+            context.append(agentName)
+        }
+        let header = context.joined(separator: " · ")
+        let subtitleText: String
+        if preview.isEmpty {
+            subtitleText = header
+        } else if header.isEmpty {
+            subtitleText = preview
+        } else {
+            subtitleText = "\(header) — \(preview)"
+        }
+
+        let symbol: String
+        if isNote {
+            symbol = "note.text"
+        } else if kind == "confirm" {
+            symbol = "checkmark.shield.fill"
+        } else if isEscalated {
+            symbol = "exclamationmark.bubble.fill"
+        } else {
+            symbol = "questionmark.bubble.fill"
+        }
         return DisplayRepresentation(
             title: IntentDialogHelper.verbatimResource(title),
-            subtitle: IntentDialogHelper.verbatimResource(subtitleText),
+            subtitle: subtitleText.isEmpty ? nil : IntentDialogHelper.verbatimResource(subtitleText),
             image: .init(systemName: symbol)
         )
     }
@@ -136,39 +199,76 @@ struct PendingRequestEntity: AppEntity, Identifiable, Hashable, Sendable {
 
 struct PendingRequestQuery: EntityStringQuery, Sendable {
     func entities(for identifiers: [String]) async throws -> [PendingRequestEntity] {
-        let wanted = Set(identifiers)
-        let items = await loadSnapshots()
-        return items.filter { wanted.contains($0.id) }.map(PendingRequestEntity.init(snapshot:))
-    }
-
-    func entities(matching string: String) async throws -> [PendingRequestEntity] {
-        let needle = string.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let items = await loadSnapshots()
-        guard !needle.isEmpty else { return items.map(PendingRequestEntity.init(snapshot:)) }
-        return items.filter {
-            $0.title.lowercased().contains(needle)
-                || $0.preview.lowercased().contains(needle)
-                || $0.projectName.lowercased().contains(needle)
-                || $0.macName.lowercased().contains(needle)
-        }.map(PendingRequestEntity.init(snapshot:))
-    }
-
-    func suggestedEntities() async throws -> [PendingRequestEntity] {
-        let items = await loadSnapshots()
-        return items.map(PendingRequestEntity.init(snapshot:))
-    }
-
-    private func loadSnapshots() async -> [PendingQuestionSnapshot] {
-        let service = await IntentRuntime.service()
-        let cached = await service.cachedPendingQuestions()
-        if let report = try? await service.pendingQuestions(timeout: 8), !report.items.isEmpty || report.unreachableMacNames.isEmpty {
-            return report.items
+        guard !identifiers.isEmpty else { return [] }
+        let offline = await IntentRuntime.offlineService()
+        let cached = await offline.cachedPendingQuestions()
+        let cachedById = Dictionary(cached.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        if identifiers.allSatisfy({ cachedById[$0] != nil }) {
+            return identifiers.compactMap { cachedById[$0].map(PendingRequestEntity.init(snapshot:)) }
         }
-        return cached
+        let service = await IntentRuntime.service()
+        let refreshed = await service.pendingQuestionsWithOfflineFallback(timeout: 8)
+        let byId = Dictionary(refreshed.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return identifiers.compactMap { byId[$0].map(PendingRequestEntity.init(snapshot:)) }
+    }
+
+    func entities(matching string: String) async throws -> IntentItemCollection<PendingRequestEntity> {
+        let words = string.lowercased().split(whereSeparator: \.isWhitespace)
+        let items = await loadSnapshotsFast()
+        let filtered: [PendingQuestionSnapshot]
+        if words.isEmpty {
+            filtered = items
+        } else {
+            filtered = items.filter { item in
+                let haystack = [item.title, item.preview, item.projectName, item.agentName, item.macName]
+                    .joined(separator: "\n")
+                    .lowercased()
+                return words.allSatisfy { haystack.contains($0) }
+            }
+        }
+        return Self.sectionedCollection(from: filtered)
+    }
+
+    func suggestedEntities() async throws -> IntentItemCollection<PendingRequestEntity> {
+        let items = await loadSnapshotsFast()
+        return Self.sectionedCollection(from: items)
+    }
+
+    /// Returns cached pending requests immediately without waiting on unrelated offline Macs;
+    /// falls back to a live partial-offline-safe refresh only on a cold empty cache.
+    private func loadSnapshotsFast() async -> [PendingQuestionSnapshot] {
+        let offline = await IntentRuntime.offlineService()
+        let cached = await offline.cachedPendingQuestions()
+        if !cached.isEmpty {
+            return cached
+        }
+        let service = await IntentRuntime.service()
+        return await service.pendingQuestionsWithOfflineFallback(timeout: 8)
+    }
+
+    private static func sectionedCollection(from items: [PendingQuestionSnapshot]) -> IntentItemCollection<PendingRequestEntity> {
+        let groups = IntentService.groupPendingQuestions(items)
+        let distinctMacs = Set(groups.map(\.macId))
+        let showMac = distinctMacs.count > 1
+        let sections: [IntentItemSection<PendingRequestEntity>] = groups.map { group in
+            let titleText: String
+            if group.projectName.isEmpty {
+                titleText = group.macName
+            } else if showMac && !group.macName.isEmpty {
+                titleText = "\(group.projectName) · \(group.macName)"
+            } else {
+                titleText = group.projectName
+            }
+            return IntentItemSection(
+                IntentDialogHelper.verbatimResource(titleText),
+                items: group.items.map(PendingRequestEntity.init(snapshot:))
+            )
+        }
+        return IntentItemCollection(sections: sections)
     }
 }
 
-// MARK: - Agent Session (live agents snapshot)
+// MARK: - Agent Session (localized state + sectioned picker + scoped lookup)
 
 struct AgentSessionEntity: AppEntity, Identifiable, Hashable, Sendable {
     static let typeDisplayRepresentation = TypeDisplayRepresentation(
@@ -181,6 +281,7 @@ struct AgentSessionEntity: AppEntity, Identifiable, Hashable, Sendable {
     let macId: String
     let agentKey: String
     let sessionId: String
+    let stateBucket: String
 
     @Property(title: "Title")
     var title: String
@@ -195,33 +296,27 @@ struct AgentSessionEntity: AppEntity, Identifiable, Hashable, Sendable {
     var projectName: String
 
     @Property(title: "State")
-    var state: String
+    var state: AgentSessionStateOption
 
     init(snapshot: AgentSessionSnapshot) {
         self.id = snapshot.id
         self.macId = snapshot.macId
         self.agentKey = snapshot.agentKey
         self.sessionId = snapshot.sessionId
+        self.stateBucket = snapshot.state
         self.title = snapshot.title
         self.deviceName = snapshot.macName
         self.agentName = snapshot.agentName
         self.projectName = snapshot.projectName
-        self.state = snapshot.state
+        self.state = AgentSessionStateOption(snapshot: snapshot)
     }
 
     var displayRepresentation: DisplayRepresentation {
-        let subtitleText = "\(deviceName) · \(agentName) · \(state)"
-        let symbol: String
-        switch state {
-        case "waiting": symbol = "questionmark.bubble.fill"
-        case "working": symbol = "bolt.fill"
-        case "ended": symbol = "checkmark.circle"
-        default: symbol = "circle"
-        }
+        let subtitleText = "\(deviceName) · \(agentName) · \(state.localizedTitle)"
         return DisplayRepresentation(
             title: IntentDialogHelper.verbatimResource(title),
             subtitle: IntentDialogHelper.verbatimResource(subtitleText),
-            image: .init(systemName: symbol)
+            image: .init(systemName: state.symbol)
         )
     }
 
@@ -236,35 +331,79 @@ struct AgentSessionEntity: AppEntity, Identifiable, Hashable, Sendable {
 
 struct AgentSessionQuery: EntityStringQuery, Sendable {
     func entities(for identifiers: [String]) async throws -> [AgentSessionEntity] {
-        let wanted = Set(identifiers)
+        guard !identifiers.isEmpty else { return [] }
         let service = await IntentRuntime.service()
-        let report = try? await service.activeAgents(stateFilter: .all, timeout: 8)
-        let live = report?.agents ?? []
-        return live.filter { wanted.contains($0.id) }.map(AgentSessionEntity.init(snapshot:))
+        let resolved = await service.agentSessions(identifiers: identifiers, timeout: 8)
+        return resolved.map(AgentSessionEntity.init(snapshot:))
     }
 
-    func entities(matching string: String) async throws -> [AgentSessionEntity] {
-        let needle = string.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let service = await IntentRuntime.service()
-        let report = try? await service.activeAgents(stateFilter: .all, timeout: 8)
-        let live = report?.agents ?? []
-        guard !needle.isEmpty else { return live.map(AgentSessionEntity.init(snapshot:)) }
-        return live.filter {
-            $0.title.lowercased().contains(needle)
-                || $0.projectName.lowercased().contains(needle)
-                || $0.agentName.lowercased().contains(needle)
-                || $0.macName.lowercased().contains(needle)
-        }.map(AgentSessionEntity.init(snapshot:))
+    func entities(matching string: String) async throws -> IntentItemCollection<AgentSessionEntity> {
+        let words = string.lowercased().split(whereSeparator: \.isWhitespace)
+        let sessions = await Self.loadSessions(includeEnded: true)
+        let filtered: [AgentSessionSnapshot]
+        if words.isEmpty {
+            filtered = sessions
+        } else {
+            filtered = sessions.filter { item in
+                let haystack = [item.title, item.projectName, item.agentName, item.macName]
+                    .joined(separator: "\n")
+                    .lowercased()
+                return words.allSatisfy { haystack.contains($0) }
+            }
+        }
+        return Self.sectionedCollection(from: filtered)
     }
 
-    func suggestedEntities() async throws -> [AgentSessionEntity] {
+    func suggestedEntities() async throws -> IntentItemCollection<AgentSessionEntity> {
+        let sessions = await Self.loadSessions(includeEnded: true)
+        return Self.sectionedCollection(from: sessions)
+    }
+
+    static func loadSessions(includeEnded: Bool) async -> [AgentSessionSnapshot] {
+        let hasLive = await IntentRuntime.hasLiveRuntime
+        if hasLive {
+            let offline = await IntentRuntime.offlineService()
+            let cached = await offline.cachedAgentSessions()
+            if !cached.isEmpty {
+                return includeEnded ? cached : cached.filter { !$0.isEnded }
+            }
+        }
         let service = await IntentRuntime.service()
         let report = try? await service.activeAgents(stateFilter: .all, timeout: 8)
-        return (report?.agents ?? []).map(AgentSessionEntity.init(snapshot:))
+        let all = report?.agents ?? []
+        return includeEnded ? all : all.filter { !$0.isEnded }
+    }
+
+    static func sectionedCollection(from sessions: [AgentSessionSnapshot]) -> IntentItemCollection<AgentSessionEntity> {
+        let buckets: [(key: String, title: LocalizedStringResource)] = [
+            ("waiting", "Waiting for You"),
+            ("working", "Working"),
+            ("idle", "Idle"),
+            ("ended", "Ended"),
+        ]
+        var sections: [IntentItemSection<AgentSessionEntity>] = []
+        for bucket in buckets {
+            let matched = sessions
+                .filter { $0.state == bucket.key }
+                .map(AgentSessionEntity.init(snapshot:))
+            if !matched.isEmpty {
+                sections.append(IntentItemSection(bucket.title, items: matched))
+            }
+        }
+        return IntentItemCollection(sections: sections)
     }
 }
 
-// MARK: - Todo Project (cached offline in LocalStore + refreshed live)
+/// Picker options provider for `SetSessionAwayIntent` that excludes ended sessions while keeping
+/// `AgentSessionEntity` compatible with chaining from `GetActiveAgentsIntent`.
+struct MutableAgentSessionOptionsProvider: DynamicOptionsProvider, Sendable {
+    func results() async throws -> IntentItemCollection<AgentSessionEntity> {
+        let sessions = await AgentSessionQuery.loadSessions(includeEnded: false)
+        return AgentSessionQuery.sectionedCollection(from: sessions)
+    }
+}
+
+// MARK: - Todo Project (instant per-Mac snapshot projection via TodoSources/TodoRows)
 
 struct TodoProjectEntity: AppEntity, Identifiable, Hashable, Sendable {
     static let typeDisplayRepresentation = TypeDisplayRepresentation(
@@ -277,6 +416,8 @@ struct TodoProjectEntity: AppEntity, Identifiable, Hashable, Sendable {
     let macId: String
     let projectId: String
     let icloudRepo: String?
+    let hint: String?
+    let isOnlyOnItsMac: Bool
 
     @Property(title: "Name")
     var name: String
@@ -290,18 +431,17 @@ struct TodoProjectEntity: AppEntity, Identifiable, Hashable, Sendable {
     @Property(title: "Open Todos")
     var pendingCount: Int
 
-    let hint: String?
-
-    init(cached: CachedTodoProject) {
-        self.id = cached.id
-        self.macId = cached.macId
-        self.projectId = cached.projectId
-        self.icloudRepo = cached.icloudRepo
-        self.hint = cached.hint
-        self.name = cached.name
-        self.deviceName = cached.macName
-        self.viaICloud = cached.viaICloud
-        self.pendingCount = Int(cached.pending)
+    init(projected: ProjectedTodoProject) {
+        self.id = projected.id
+        self.macId = projected.target.macId
+        self.projectId = projected.target.projectId
+        self.icloudRepo = projected.target.icloudRepo
+        self.hint = projected.target.projectHint
+        self.isOnlyOnItsMac = projected.isOnlyOnItsMac
+        self.name = projected.target.projectName
+        self.deviceName = projected.target.macName
+        self.viaICloud = projected.target.viaICloud
+        self.pendingCount = Int(projected.pending)
     }
 
     init(target: TodoProjectTarget, pendingCount: Int = 0) {
@@ -310,6 +450,7 @@ struct TodoProjectEntity: AppEntity, Identifiable, Hashable, Sendable {
         self.projectId = target.projectId
         self.icloudRepo = target.icloudRepo
         self.hint = target.projectHint
+        self.isOnlyOnItsMac = !target.viaICloud
         self.name = target.projectName
         self.deviceName = target.macName
         self.viaICloud = target.viaICloud
@@ -324,11 +465,24 @@ struct TodoProjectEntity: AppEntity, Identifiable, Hashable, Sendable {
     }
 
     var displayRepresentation: DisplayRepresentation {
-        let location = viaICloud ? "iCloud" : deviceName
-        let subtitleText = hint.map { "\($0) · \(location)" } ?? location
+        var parts: [String] = []
+        if let hint, !hint.isEmpty {
+            parts.append(hint)
+        }
+        if viaICloud {
+            parts.append("iCloud")
+        } else if isOnlyOnItsMac && !deviceName.isEmpty {
+            parts.append(String(localized: "Only on \(deviceName)"))
+        } else if !deviceName.isEmpty {
+            parts.append(deviceName)
+        }
+        if pendingCount > 0 {
+            parts.append(String(localized: "\(pendingCount) open"))
+        }
+        let subtitleText = parts.joined(separator: " · ")
         return DisplayRepresentation(
             title: IntentDialogHelper.verbatimResource(name),
-            subtitle: IntentDialogHelper.verbatimResource(subtitleText),
+            subtitle: subtitleText.isEmpty ? nil : IntentDialogHelper.verbatimResource(subtitleText),
             image: .init(systemName: viaICloud ? "icloud" : "folder")
         )
     }
@@ -344,39 +498,72 @@ struct TodoProjectEntity: AppEntity, Identifiable, Hashable, Sendable {
 
 struct TodoProjectQuery: EntityStringQuery, Sendable {
     func entities(for identifiers: [String]) async throws -> [TodoProjectEntity] {
-        let wanted = Set(identifiers)
-        let service = await IntentRuntime.offlineService()
-        let cached = service.cachedTodoProjects()
-        let matchedCached = cached.filter { wanted.contains($0.id) }
-        if matchedCached.count == wanted.count {
-            return matchedCached.map(TodoProjectEntity.init(cached:))
+        guard !identifiers.isEmpty else { return [] }
+        let offline = await IntentRuntime.offlineService()
+        let cached = await offline.cachedProjectedTodoProjects()
+        let cachedById = Dictionary(cached.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        if identifiers.allSatisfy({ cachedById[$0] != nil }) {
+            return identifiers.compactMap { cachedById[$0].map(TodoProjectEntity.init(projected:)) }
         }
         let started = await IntentRuntime.service()
         let refreshed = await started.refreshTodoProjects(timeout: 8)
-        return refreshed.filter { wanted.contains($0.id) }.map(TodoProjectEntity.init(cached:))
+        let byId = Dictionary(refreshed.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return identifiers.compactMap { byId[$0].map(TodoProjectEntity.init(projected:)) }
     }
 
-    func entities(matching string: String) async throws -> [TodoProjectEntity] {
-        let needle = string.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let projects = await loadProjects()
-        guard !needle.isEmpty else { return projects.map(TodoProjectEntity.init(cached:)) }
-        return projects.filter {
-            $0.name.lowercased().contains(needle)
-                || ($0.hint?.lowercased().contains(needle) ?? false)
-                || $0.macName.lowercased().contains(needle)
-        }.map(TodoProjectEntity.init(cached:))
+    func entities(matching string: String) async throws -> IntentItemCollection<TodoProjectEntity> {
+        let sections = await loadSectionsFast(query: string)
+        return Self.makeCollection(from: sections)
     }
 
-    func suggestedEntities() async throws -> [TodoProjectEntity] {
-        let projects = await loadProjects()
-        return projects.map(TodoProjectEntity.init(cached:))
+    func suggestedEntities() async throws -> IntentItemCollection<TodoProjectEntity> {
+        let sections = await loadSectionsFast(query: "")
+        return Self.makeCollection(from: sections)
     }
 
-    private func loadProjects() async -> [CachedTodoProject] {
+    /// Returns cached per-Mac snapshot projection immediately without waiting on unrelated offline Macs;
+    /// refreshes concurrently only when the local cache is cold.
+    private func loadSectionsFast(query: String) async -> [ProjectedTodoSection] {
+        let offline = await IntentRuntime.offlineService()
+        if offline.hasCachedTodoProjects() {
+            return await offline.projectedTodoSections(query: query)
+        }
         let service = await IntentRuntime.service()
-        let refreshed = await service.refreshTodoProjects(timeout: 8)
-        if !refreshed.isEmpty { return refreshed }
-        return service.cachedTodoProjects()
+        _ = await service.refreshTodoProjects(timeout: 8)
+        return await service.projectedTodoSections(query: query)
+    }
+
+    private static func makeCollection(from sections: [ProjectedTodoSection]) -> IntentItemCollection<TodoProjectEntity> {
+        let items = sections.map { section in
+            IntentItemSection(
+                sectionTitle(for: section.kind),
+                items: section.items.map(TodoProjectEntity.init(projected:))
+            )
+        }
+        return IntentItemCollection(sections: items)
+    }
+
+    private static func sectionTitle(for kind: ProjectedTodoSection.Kind) -> LocalizedStringResource {
+        switch kind {
+        case .defaultProject:
+            return "Default Project"
+        case .withTodos(let macName):
+            if let macName, !macName.isEmpty {
+                return "Todo projects · \(macName)"
+            }
+            return "Todo projects"
+        case .synced:
+            return "Synced with iCloud"
+        case .recent(let macName):
+            if let macName, !macName.isEmpty {
+                return "Recent projects · \(macName)"
+            }
+            return "Recent projects"
+        case .localOnly(_, let macName):
+            return "Only on \(macName)"
+        case .empty:
+            return "No todos yet"
+        }
     }
 }
 
@@ -395,6 +582,8 @@ struct TodoItemEntity: AppEntity, Identifiable, Hashable, Sendable {
     let projectId: String
     let icloudRepo: String?
     let projectHint: String?
+    let claimedBy: String?
+    let reminderOnly: Bool
 
     @Property(title: "Text")
     var text: String
@@ -415,6 +604,8 @@ struct TodoItemEntity: AppEntity, Identifiable, Hashable, Sendable {
         self.projectId = snapshot.project.projectId
         self.icloudRepo = snapshot.project.icloudRepo
         self.projectHint = snapshot.project.projectHint
+        self.claimedBy = snapshot.claimedBy
+        self.reminderOnly = snapshot.reminderOnly
         self.text = snapshot.text
         self.projectName = snapshot.project.projectName
         self.deviceName = snapshot.project.macName
@@ -428,6 +619,8 @@ struct TodoItemEntity: AppEntity, Identifiable, Hashable, Sendable {
         self.projectId = added.project.projectId
         self.icloudRepo = added.project.icloudRepo
         self.projectHint = added.project.projectHint
+        self.claimedBy = nil
+        self.reminderOnly = false
         self.text = added.text
         self.projectName = added.project.projectName
         self.deviceName = added.project.macName
@@ -442,9 +635,20 @@ struct TodoItemEntity: AppEntity, Identifiable, Hashable, Sendable {
     }
 
     var displayRepresentation: DisplayRepresentation {
-        DisplayRepresentation(
+        var parts: [String] = []
+        if !projectName.isEmpty { parts.append(projectName) }
+        let location = icloudRepo != nil ? "iCloud" : deviceName
+        if !location.isEmpty { parts.append(location) }
+        if reminderOnly {
+            parts.append(String(localized: "Reminder only"))
+        } else if let claimedBy, !claimedBy.isEmpty {
+            let label = TodoAgentName.label(claimedBy)
+            parts.append(String(localized: "In progress · \(label)"))
+        }
+        let subtitleText = parts.joined(separator: " · ")
+        return DisplayRepresentation(
             title: IntentDialogHelper.verbatimResource(text),
-            subtitle: IntentDialogHelper.verbatimResource(projectName),
+            subtitle: subtitleText.isEmpty ? nil : IntentDialogHelper.verbatimResource(subtitleText),
             image: .init(systemName: isCompleted ? "checkmark.circle.fill" : "circle")
         )
     }
@@ -459,6 +663,9 @@ struct TodoItemEntity: AppEntity, Identifiable, Hashable, Sendable {
 }
 
 struct TodoItemQuery: EntityStringQuery, Sendable {
+    @IntentParameterDependency<CompleteTodoIntent>(\.$project)
+    var completeTodoIntent
+
     func entities(for identifiers: [String]) async throws -> [TodoItemEntity] {
         guard !identifiers.isEmpty else { return [] }
         let service = await IntentRuntime.service()
@@ -468,20 +675,32 @@ struct TodoItemQuery: EntityStringQuery, Sendable {
     }
 
     func entities(matching string: String) async throws -> [TodoItemEntity] {
-        let needle = string.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let service = await IntentRuntime.service()
-        guard let list = try? await service.getTodos(project: nil, includeCompleted: false, timeout: 8) else { return [] }
-        let items = list.items
-        guard !needle.isEmpty else { return items.map(TodoItemEntity.init(snapshot:)) }
+        let words = string.lowercased().split(whereSeparator: \.isWhitespace)
+        let items = await loadOpenItems()
+        guard !words.isEmpty else { return items.map(TodoItemEntity.init(snapshot:)) }
         return items
-            .filter { $0.text.lowercased().contains(needle) }
+            .filter { item in
+                let haystack = [item.text, item.project.projectName].joined(separator: "\n").lowercased()
+                return words.allSatisfy { haystack.contains($0) }
+            }
             .map(TodoItemEntity.init(snapshot:))
     }
 
     func suggestedEntities() async throws -> [TodoItemEntity] {
+        let items = await loadOpenItems()
+        return items.map(TodoItemEntity.init(snapshot:))
+    }
+
+    private func loadOpenItems() async -> [TodoItemSnapshot] {
         let service = await IntentRuntime.service()
-        guard let list = try? await service.getTodos(project: nil, includeCompleted: false, timeout: 8) else { return [] }
-        return list.items.map(TodoItemEntity.init(snapshot:))
+        let explicit = completeTodoIntent?.project.target
+        guard case .resolved(let target)? = try? await service.resolveTodoTarget(explicit: explicit) else {
+            return []
+        }
+        guard let list = try? await service.getTodos(project: target, includeCompleted: false, timeout: 8) else {
+            return []
+        }
+        return list.items
     }
 }
 
@@ -499,8 +718,14 @@ struct ComputerStatusEntity: AppEntity, Identifiable, Hashable, Sendable {
     @Property(title: "Online")
     var isOnline: Bool
 
+    @Property(title: "Online Devices")
+    var onlineCount: Int
+
+    @Property(title: "Total Devices")
+    var totalCount: Int
+
     @Property(title: "Mode")
-    var mode: ComputerModeOption
+    var mode: ComputerStatusModeOption
 
     @Property(title: "Away Note")
     var awayNote: String?
@@ -521,11 +746,15 @@ struct ComputerStatusEntity: AppEntity, Identifiable, Hashable, Sendable {
         self.id = summary.devices.map(\.id).joined(separator: ",")
         if summary.devices.count == 1, let only = summary.devices.first {
             self.deviceName = only.name
+        } else if summary.isAllPairedDevices {
+            self.deviceName = String(localized: "All paired devices")
         } else {
-            self.deviceName = String(localized: "All devices")
+            self.deviceName = String(localized: "\(summary.devices.count) devices")
         }
         self.isOnline = summary.isOnline
-        self.mode = ComputerModeOption(coreMode: summary.mode)
+        self.onlineCount = summary.onlineCount
+        self.totalCount = summary.totalCount
+        self.mode = ComputerStatusModeOption(coreStatusMode: summary.statusMode)
         self.awayNote = summary.awayNote
         self.autoRepliesCount = summary.autoRepliesCount
         self.pendingQuestionsCount = summary.pendingQuestionsCount
@@ -534,7 +763,7 @@ struct ComputerStatusEntity: AppEntity, Identifiable, Hashable, Sendable {
     }
 
     var displayRepresentation: DisplayRepresentation {
-        let statusWord = isOnline ? IntentFormatting.modeLabel(mode.coreMode) : String(localized: "Offline")
+        let statusWord = IntentFormatting.statusModeLabel(mode.coreStatusMode)
         return DisplayRepresentation(
             title: IntentDialogHelper.verbatimResource(deviceName),
             subtitle: IntentDialogHelper.verbatimResource(statusWord),
@@ -555,27 +784,10 @@ struct ComputerStatusQuery: EntityQuery, Sendable {
     func entities(for identifiers: [String]) async throws -> [ComputerStatusEntity] {
         guard !identifiers.isEmpty else { return [] }
         let service = await IntentRuntime.service()
-        var uniqueMacIds: [String] = []
-        var seen = Set<String>()
-        let parsed: [(id: String, macIds: [String])] = identifiers.map { identifier in
-            let parts = identifier.split(separator: ",").map(String.init).filter { !$0.isEmpty }
-            for macId in parts where seen.insert(macId).inserted {
-                uniqueMacIds.append(macId)
-            }
-            return (identifier, parts)
+        let groups: [[String]] = identifiers.map { identifier in
+            identifier.split(separator: ",").map(String.init).filter { !$0.isEmpty }
         }
-        guard let allSummary = try? await service.computerStatus(
-            targetMacIds: uniqueMacIds.isEmpty ? nil : uniqueMacIds, timeout: 8
-        ) else {
-            return []
-        }
-        let entriesById = Dictionary(allSummary.devices.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return parsed.compactMap { entry in
-            let matched = entry.macIds.isEmpty
-                ? allSummary.devices
-                : entry.macIds.compactMap { entriesById[$0] }
-            guard !matched.isEmpty else { return nil }
-            return ComputerStatusEntity(summary: ComputerStatusSummary(devices: matched))
-        }
+        let summaries = await service.computerStatusForGroups(groups: groups, timeout: 8)
+        return summaries.compactMap { $0.map(ComputerStatusEntity.init(summary:)) }
     }
 }

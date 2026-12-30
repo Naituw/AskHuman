@@ -9,44 +9,75 @@ final class IntentStoreTests: XCTestCase {
         return (LocalStore(root: dir), dir)
     }
 
-    func testCachedTodoProjectsPersistDeduplicateAndCleanUpOnForget() {
+    func testPerMacTodoProjectSnapshotsPreserveCanonicalRankingMetadataAndCleanUpOnForget() {
         let (store, dir) = makeStore()
         defer { try? FileManager.default.removeItem(at: dir) }
 
+        // Canonical ranking puts a history-only active project ("Zeta") ahead of an alphabetically
+        // earlier empty worktree ("Alpha-wt") and keeps all row metadata intact.
         let macAReply = TodoProjects(
-            rev: 1, mode: "icloud",
+            rev: 3, mode: "icloud",
             projects: [
-                TodoProjectRow(id: "p1", name: "Alpha", hint: "work", repo: "example.invalid/org/alpha", pending: 3, scope: "synced"),
-                TodoProjectRow(id: "p2", name: "LocalA", pending: 1, scope: "localOnly"),
+                TodoProjectRow(
+                    id: "p-zeta", name: "Zeta", hint: "main", repo: "example.invalid/org/zeta",
+                    pending: 0, history: 14, scope: "synced", section: "synced", macs: ["Mac A", "Mac B"]
+                ),
+                TodoProjectRow(
+                    id: "p-local-a", name: "LocalOnlyA", pending: 2, history: 5,
+                    scope: "localOnly", section: "localOnly"
+                ),
+                TodoProjectRow(
+                    id: "p-wt", name: "Alpha-wt", pending: 0, history: 0,
+                    scope: "localOnly", section: "empty"
+                ),
             ]
         )
-        store.mergeTodoProjects(macAReply, macId: "mac-a", macName: "Mac A")
+        store.saveTodoProjectSnapshot(macAReply, macId: "mac-a", macName: "Mac A")
 
-        let macBReply = TodoProjects(
-            rev: 1, mode: "local",
-            projects: [
-                TodoProjectRow(id: "p3", name: "LocalB", pending: 2, scope: "local"),
-                TodoProjectRow(id: "p4", name: "CloudGhost", pending: 5, scope: "cloudOnly"),
-            ]
-        )
-        store.mergeTodoProjects(macBReply, macId: "mac-b", macName: "Mac B")
+        // Verify per-Mac storage does not enforce a global 200-item cap across multiple Macs.
+        let macBRows = (0..<150).map { i in
+            TodoProjectRow(id: "b-\(i)", name: "ProjB-\(i)", pending: 0, history: 1, scope: "local", section: "withTodos")
+        }
+        let macBReply = TodoProjects(rev: 1, mode: "local", projects: macBRows)
+        store.saveTodoProjectSnapshot(macBReply, macId: "mac-b", macName: "Mac B")
 
-        // Reload from a fresh LocalStore instance to verify disk persistence.
+        let macCRows = (0..<150).map { i in
+            TodoProjectRow(id: "c-\(i)", name: "ProjC-\(i)", pending: 0, history: 1, scope: "local", section: "withTodos")
+        }
+        store.saveTodoProjectSnapshot(TodoProjects(rev: 1, mode: "local", projects: macCRows), macId: "mac-c", macName: "Mac C")
+
+        // Reload from a fresh LocalStore instance to verify atomic disk persistence.
         let reloaded = LocalStore(root: dir)
-        let items = reloaded.cachedTodoProjects()
-        XCTAssertEqual(items.map(\.name), ["Alpha", "LocalB", "LocalA"])
-        XCTAssertEqual(items[0].id, CachedTodoProject.icloudKey(repo: "example.invalid/org/alpha"))
-        XCTAssertEqual(items[0].icloudRepo, "example.invalid/org/alpha")
-        XCTAssertFalse(items.contains(where: { $0.name == "CloudGhost" }))
+        let snapshots = reloaded.todoProjectSnapshots()
+        XCTAssertEqual(Set(snapshots.keys), ["mac-a", "mac-b", "mac-c"])
 
-        // Forgetting mac-a drops all entries anchored to mac-a (including iCloud entries referencing its macId/projectId).
+        let snapA = try! XCTUnwrap(snapshots["mac-a"])
+        XCTAssertEqual(snapA.projects.projects.map(\.id), ["p-zeta", "p-local-a", "p-wt"], "canonical Mac order preserved")
+        XCTAssertEqual(snapA.projects.projects[0].history, 14)
+        XCTAssertEqual(snapA.projects.projects[0].section, "synced")
+        XCTAssertEqual(snapA.projects.projects[0].macs, ["Mac A", "Mac B"])
+        XCTAssertEqual(snapA.projects.projects[2].section, "empty")
+
+        // Combined across Macs exceeds 200 without dropping entries.
+        let totalCachedRows = snapshots.values.reduce(0) { $0 + $1.projects.projects.count }
+        XCTAssertEqual(totalCachedRows, 303)
+
+        // Atomic replacement removes deleted/un-synced repos from mac-a immediately.
+        let updatedMacA = TodoProjects(
+            rev: 4, mode: "local",
+            projects: [TodoProjectRow(id: "p-local-a", name: "LocalOnlyA", pending: 2, history: 5, scope: "local", section: "withTodos")]
+        )
+        reloaded.saveTodoProjectSnapshot(updatedMacA, macId: "mac-a", macName: "Mac A")
+        XCTAssertEqual(LocalStore(root: dir).todoProjectSnapshot(macId: "mac-a")?.projects.projects.map(\.id), ["p-local-a"])
+
+        // Forgetting a Mac removes its snapshot cleanly on disk while keeping other Macs intact.
         reloaded.forget(macId: "mac-a")
-        let afterForgetA = LocalStore(root: dir).cachedTodoProjects()
-        XCTAssertEqual(afterForgetA.map(\.name), ["LocalB"])
+        XCTAssertNil(LocalStore(root: dir).todoProjectSnapshot(macId: "mac-a"))
+        XCTAssertEqual(Set(LocalStore(root: dir).todoProjectSnapshots().keys), ["mac-b", "mac-c"])
 
-        // Forgetting the last remaining Mac leaves the cache completely empty on disk.
         reloaded.forget(macId: "mac-b")
-        XCTAssertTrue(LocalStore(root: dir).cachedTodoProjects().isEmpty)
+        reloaded.forget(macId: "mac-c")
+        XCTAssertTrue(LocalStore(root: dir).todoProjectSnapshots().isEmpty)
     }
 
     func testFocusFilterStatePersistsAndCleansUpForgottenDevice() {

@@ -45,9 +45,15 @@ public struct FocusFilterRequest: Sendable, Equatable {
         self.alwaysReturnToNormalOnExit = alwaysReturnToNormalOnExit
     }
 
+    /// `alwaysReturnToNormalOnExit` only applies when a computer mode change is configured.
+    public var effectiveAlwaysReturnToNormalOnExit: Bool {
+        computerMode != .unchanged && alwaysReturnToNormalOnExit
+    }
+
     /// iOS signals Focus deactivation by invoking `SetFocusFilterIntent.perform()` with default values.
+    /// Leaving both Computer Mode and Urgent Notifications unchanged never arms a silent exit reset.
     public var isDefaultExitInvocation: Bool {
-        computerMode == .unchanged && urgentNotifications == .unchanged && !alwaysReturnToNormalOnExit
+        computerMode == .unchanged && urgentNotifications == .unchanged
     }
 }
 
@@ -301,11 +307,13 @@ extension IntentService {
             }
         }
 
-        let persistedTargets: [String]? = normalizedRequestedTargets.isEmpty ? nil : normalizedRequestedTargets
+        let persistedTargets: [String]? = (request.computerMode != .unchanged && !normalizedRequestedTargets.isEmpty)
+            ? normalizedRequestedTargets
+            : nil
         let nextState = FocusFilterState(
             appliedDevices: nextAppliedDevices,
             urgentNotificationsOverride: nextUrgentOverride,
-            alwaysRestoreNormal: request.alwaysReturnToNormalOnExit,
+            alwaysRestoreNormal: request.effectiveAlwaysReturnToNormalOnExit,
             targetMacIds: persistedTargets,
             updatedAt: clock.now()
         )
@@ -356,12 +364,14 @@ extension IntentService {
             leaseArg = Set(restoreIds)
         }
 
+        var remainingAppliedDevices: [String: FocusAppliedDevice] = [:]
         if !restoreIds.isEmpty {
             try await backend.withBackgroundLease(macIds: leaseArg, readiness: .away, timeout: timeout) { snapshot in
                 let macsById = Dictionary(snapshot.state.macs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
                 for id in restoreIds {
                     guard snapshot.readyMacIds.contains(id), let mac = macsById[id] else {
                         unreachableMacIds.append(id)
+                        if let record = saved.appliedDevices[id] { remainingAppliedDevices[id] = record }
                         continue
                     }
                     guard mac.caps.away else { continue }
@@ -377,6 +387,7 @@ extension IntentService {
                             changedMacIds.append(id)
                         } catch {
                             unreachableMacIds.append(id)
+                            if let record = saved.appliedDevices[id] { remainingAppliedDevices[id] = record }
                         }
                     } else if let record = saved.appliedDevices[id] {
                         switch await smartRestoreDevice(mac: mac, record: record, timeout: remaining) {
@@ -386,13 +397,26 @@ extension IntentService {
                             skippedManualMacIds.append(id)
                         case .failed:
                             unreachableMacIds.append(id)
+                            remainingAppliedDevices[id] = record
                         }
                     }
                 }
             }
         }
 
-        store.saveFocusFilterState(nil)
+        if remainingAppliedDevices.isEmpty {
+            store.saveFocusFilterState(nil)
+        } else {
+            // Retain only unreachable Focus-applied devices so later Focus transitions can still
+            // smart-restore them without leaving an unconditional `alwaysRestoreNormal` armed.
+            store.saveFocusFilterState(FocusFilterState(
+                appliedDevices: remainingAppliedDevices,
+                urgentNotificationsOverride: nil,
+                alwaysRestoreNormal: false,
+                targetMacIds: nil,
+                updatedAt: clock.now()
+            ))
+        }
         return FocusFilterReport(
             phase: .deactivated,
             changedMacIds: changedMacIds,

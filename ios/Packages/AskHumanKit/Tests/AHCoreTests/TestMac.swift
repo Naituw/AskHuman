@@ -100,6 +100,8 @@ final class TestMac: @unchecked Sendable {
     var ignoreAwayResync = false
     /// Automatically acknowledges `NoteAckBatch` messages in tests that exercise full batch flows.
     var autoAckNoteBatches = false
+    /// Optional per-request status overrides (`"lost"`, `"expired"`, `"invalid"`) when `autoAckNoteBatches` is enabled.
+    var noteAckBatchStatuses: [String: String] = [:]
     // Session marks and titles: see `TestMac+Marks.swift`.
     var marksRev: UInt64 = 0
     var marks: [MarkEntry] = []
@@ -541,7 +543,13 @@ final class TestMac: @unchecked Sendable {
             var nextRev: UInt64 = 0
             lock.withLock {
                 for id in batch.requestIds {
-                    if let idx = inbox.firstIndex(where: { $0.id == id }) {
+                    if let override = noteAckBatchStatuses[id] {
+                        if override == "accepted" || override == "lost" || override == "expired" {
+                            inbox.removeAll { $0.id == id }
+                            if override == "accepted" { rev += 1 }
+                        }
+                        results.append(NoteAckBatchItem(requestId: id, status: override))
+                    } else if let idx = inbox.firstIndex(where: { $0.id == id }) {
                         inbox.remove(at: idx)
                         rev += 1
                         results.append(NoteAckBatchItem(requestId: id, status: "accepted"))

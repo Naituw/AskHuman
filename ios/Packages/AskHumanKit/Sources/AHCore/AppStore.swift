@@ -1054,9 +1054,21 @@ public final class AppStore {
     public var unreadCount: Int { inboxSlice.filter(\.unread).count }
 
     public func hasDraft(for item: InboxItem) -> Bool {
-        if hasTodoDraft(for: item.id) { return true }
-        if let composer = composers[item.id] { return composer.hasContent || composer.directive != nil }
-        return drafts.hasDraft(key: item.id)
+        hasDraft(forItemId: item.id)
+    }
+
+    public func hasDraft(forItemId id: String) -> Bool {
+        if hasTodoDraft(for: id) { return true }
+        if let composer = composers[id] { return composer.hasContent || composer.directive != nil }
+        return drafts.hasDraft(key: id)
+    }
+
+    /// The request shown first at the top of Inbox (newest project group, first projected row).
+    public var topVisibleInboxItem: InboxItem? {
+        inboxSections(filter: .all)
+            .lazy
+            .compactMap { self.requestPages($0.items).rows.first?.anchor }
+            .first
     }
 
     /// A row can stand for several cards. The placement anchor is for navigation only.

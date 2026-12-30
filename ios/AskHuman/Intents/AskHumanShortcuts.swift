@@ -8,17 +8,17 @@ struct AskHumanShortcuts: AppShortcutsProvider {
         AppShortcut(
             intent: SetAwayModeIntent(),
             phrases: [
-                "Toggle away mode in \(.applicationName)",
-                "Switch away mode in \(.applicationName)",
+                "Toggle Away Mode in \(.applicationName)",
+                "Switch Away Mode in \(.applicationName)",
             ],
-            shortTitle: "Away Mode",
+            shortTitle: "Toggle Away Mode",
             systemImageName: "moon.fill"
         )
         AppShortcut(
             intent: SetComputerModeIntent(),
             phrases: [
-                "Set \(.applicationName) to \(\.$mode)",
-                "Switch \(.applicationName) mode to \(\.$mode)",
+                "Set \(.applicationName) computer mode to \(\.$mode)",
+                "Switch \(.applicationName) to \(\.$mode) mode",
             ],
             shortTitle: "Computer Mode",
             systemImageName: "slider.horizontal.3"
@@ -26,9 +26,8 @@ struct AskHumanShortcuts: AppShortcutsProvider {
         AppShortcut(
             intent: GetComputerStatusIntent(),
             phrases: [
-                "Check status in \(.applicationName)",
+                "Check my computers in \(.applicationName)",
                 "Get computer status in \(.applicationName)",
-                "How are my agents in \(.applicationName)",
             ],
             shortTitle: "Computer Status",
             systemImageName: "desktopcomputer"
@@ -36,17 +35,17 @@ struct AskHumanShortcuts: AppShortcutsProvider {
         AppShortcut(
             intent: GetPendingQuestionsIntent(),
             phrases: [
-                "Check pending questions in \(.applicationName)",
-                "Any pending questions in \(.applicationName)",
+                "Any pending questions in \(.applicationName)?",
+                "Check pending requests in \(.applicationName)",
             ],
-            shortTitle: "Pending Questions",
+            shortTitle: "Pending Requests",
             systemImageName: "tray.full"
         )
         AppShortcut(
             intent: GetActiveAgentsIntent(),
             phrases: [
+                "Show active agents in \(.applicationName)",
                 "Check active agents in \(.applicationName)",
-                "List agents in \(.applicationName)",
             ],
             shortTitle: "Active Agents",
             systemImageName: "person.2.wave.2"
@@ -63,19 +62,19 @@ struct AskHumanShortcuts: AppShortcutsProvider {
         AppShortcut(
             intent: AcknowledgeAllNotesIntent(),
             phrases: [
-                "Acknowledge notes in \(.applicationName)",
-                "Mark notes received in \(.applicationName)",
+                "Acknowledge all notes in \(.applicationName)",
+                "Mark all notes received in \(.applicationName)",
             ],
-            shortTitle: "Acknowledge Notes",
+            shortTitle: "Acknowledge All Notes",
             systemImageName: "checkmark.circle"
         )
         AppShortcut(
             intent: OpenNewTaskIntent(),
             phrases: [
-                "Start a new task in \(.applicationName)",
-                "New agent task in \(.applicationName)",
+                "Open a new task in \(.applicationName)",
+                "Draft a new task in \(.applicationName)",
             ],
-            shortTitle: "New Task",
+            shortTitle: "Open New Task",
             systemImageName: "square.and.pencil"
         )
     }

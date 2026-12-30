@@ -400,36 +400,19 @@ public struct TrafficStats: Codable, Equatable, Sendable {
     public var brokerEstimateBytes: UInt64 { BrokerTraffic.add(sentBytes, receivedBytes) }
 }
 
-/// Lightweight cached metadata for a todo project so AppIntents pickers resolve immediately offline.
+/// Per-Mac cached `todo.projects` snapshot retaining full `TodoProjectRow` metadata and the Mac's exact
+/// canonical ranking so AppIntents pickers match the in-app Todos projection immediately offline.
 /// Never stores raw filesystem paths — only display names, hints, opaque IDs, and normalized repo names.
-public struct CachedTodoProject: Codable, Equatable, Hashable, Sendable, Identifiable {
-    public var id: String
+public struct CachedMacTodoProjects: Codable, Equatable, Sendable {
     public var macId: String
     public var macName: String
-    public var projectId: String
-    public var name: String
-    public var hint: String?
-    public var icloudRepo: String?
-    public var pending: UInt64
+    public var projects: TodoProjects
     public var updatedAt: Date
 
-    public var viaICloud: Bool { icloudRepo != nil }
-
-    public static func icloudKey(repo: String) -> String { "icloud|" + repo }
-    public static func macKey(macId: String, projectId: String) -> String { "mac|" + macId + "|" + projectId }
-
-    public init(
-        id: String? = nil, macId: String, macName: String, projectId: String, name: String,
-        hint: String? = nil, icloudRepo: String? = nil, pending: UInt64 = 0, updatedAt: Date = Date()
-    ) {
-        self.id = id ?? (icloudRepo.map(Self.icloudKey) ?? Self.macKey(macId: macId, projectId: projectId))
+    public init(macId: String, macName: String, projects: TodoProjects, updatedAt: Date = Date()) {
         self.macId = macId
         self.macName = macName
-        self.projectId = projectId
-        self.name = name
-        self.hint = hint
-        self.icloudRepo = icloudRepo
-        self.pending = pending
+        self.projects = projects
         self.updatedAt = updatedAt
     }
 }

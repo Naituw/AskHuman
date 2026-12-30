@@ -228,6 +228,7 @@ public actor MockBackend: RemoteBackend {
     /// The next this many asks for a Mac's todo projects get no answer (the call times out).
     public var loseNextTodoProjectAnswers = 0
     /// What the Home MacBook Pro's sync line says is wrong (`notSignedIn`, `quota`, …); `nil` when nothing is.
+    var todoProjectCacheStore: LocalStore?
     public var todoSyncProblem: String?
     /// The Macs that sync their todos through iCloud (`mode: icloud`); the others keep their own.
     var syncingTodoMacs: Set<String> = [MockData.homeMacId]
@@ -1083,6 +1084,10 @@ public actor MockBackend: RemoteBackend {
     /// Refuses the next submission for this inbox item, even if other cards are sent first.
     public func failSubmission(id: String, reason: String) {
         submissionRefusals[id] = reason
+    }
+
+    public func setTodoProjectCacheStore(_ store: LocalStore?) {
+        todoProjectCacheStore = store
     }
 
     // MARK: helpers

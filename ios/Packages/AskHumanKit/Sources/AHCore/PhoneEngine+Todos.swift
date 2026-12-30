@@ -68,7 +68,7 @@ extension PhoneEngine {
         )
         guard case .projects(let projects) = reply else { throw BackendError.invalid("reply") }
         let macName = macs[macId]?.record.displayName ?? ""
-        store.mergeTodoProjects(projects, macId: macId, macName: macName, now: clock.now())
+        store.saveTodoProjectSnapshot(projects, macId: macId, macName: macName, now: clock.now())
         return projects
     }
 

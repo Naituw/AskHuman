@@ -51,20 +51,18 @@ public final class LocalStore: @unchecked Sendable {
     public static let historyMaxAge: TimeInterval = 90 * 24 * 3600
     /// How many sessions' title histories are kept (the most recently told ones).
     public static let titleTimelineLimit = 300
-    /// Maximum cached todo projects kept for offline AppIntents picker resolution.
-    public static let cachedTodoProjectLimit = 200
 
     public let root: URL
     private let requests: JSONDirectory<CachedRequest>
     private let drafts: JSONDirectory<Draft>
     private let outbox: JSONDirectory<OutboxItem>
     private let metas: JSONDirectory<MacMeta>
+    private let todoProjectsDir: JSONDirectory<CachedMacTodoProjects>
     private let historyFile: JSONFile<[HistoryEntry]>
     private let titleTimelinesFile: JSONFile<[SavedTitleTimeline]>
     private let trafficFile: JSONFile<TrafficStats>
     private let trafficLedgerFile: JSONFile<TrafficLedger>
     private let phoneTrafficFile: JSONFile<[String: TrafficStats]>
-    private let todoProjectsCacheFile: JSONFile<[CachedTodoProject]>
     private let focusFilterFile: JSONFile<FocusFilterState>
     private let lock = NSLock()
     private let ioQueue = DispatchQueue(label: "com.askhuman.localstore.io", qos: .utility)
@@ -75,7 +73,7 @@ public final class LocalStore: @unchecked Sendable {
     private var cachedHistory: [HistoryEntry]?
     private var cachedTitleTimelines: [SavedTitleTimeline]?
     private var cachedTrafficLedger: TrafficLedger?
-    private var cachedTodoProjectsList: [CachedTodoProject]?
+    private var cachedMacTodoProjects: [String: CachedMacTodoProjects]?
     private var cachedFocusFilterState: FocusFilterState??
 
     public init(root: URL) {
@@ -84,12 +82,12 @@ public final class LocalStore: @unchecked Sendable {
         drafts = JSONDirectory(url: root.appendingPathComponent("drafts", isDirectory: true))
         outbox = JSONDirectory(url: root.appendingPathComponent("outbox", isDirectory: true))
         metas = JSONDirectory(url: root.appendingPathComponent("macs", isDirectory: true))
+        todoProjectsDir = JSONDirectory(url: root.appendingPathComponent("todo-projects", isDirectory: true))
         historyFile = JSONFile(url: root.appendingPathComponent("history.json"))
         titleTimelinesFile = JSONFile(url: root.appendingPathComponent("title-timelines.json"))
         trafficFile = JSONFile(url: root.appendingPathComponent("traffic.json"))
         trafficLedgerFile = JSONFile(url: root.appendingPathComponent("traffic-ledger.json"))
         phoneTrafficFile = JSONFile(url: root.appendingPathComponent("phone-traffic.json"))
-        todoProjectsCacheFile = JSONFile(url: root.appendingPathComponent("todo-projects-cache.json"))
         focusFilterFile = JSONFile(url: root.appendingPathComponent("focus-filter.json"))
     }
 
@@ -272,7 +270,7 @@ public final class LocalStore: @unchecked Sendable {
         saveHistory(kept)
         lock.unlock()
         removeTitleTimelines { $0.macId == macId }
-        forgetCachedTodoProjects(macId: macId)
+        removeTodoProjectSnapshot(macId: macId)
         forgetFocusFilterDevice(macId: macId)
     }
 
@@ -451,84 +449,54 @@ public final class LocalStore: @unchecked Sendable {
         return trafficLedgerFile.save(ledger)
     }
 
-    // MARK: cached todo projects (AppIntents offline picker)
+    // MARK: per-Mac todo project snapshots (AppIntents offline picker)
 
-    public func cachedTodoProjects() -> [CachedTodoProject] {
+    public func todoProjectSnapshots() -> [String: CachedMacTodoProjects] {
         lock.lock(); defer { lock.unlock() }
-        if let cachedTodoProjectsList { return cachedTodoProjectsList }
-        let loaded = todoProjectsCacheFile.load() ?? []
-        cachedTodoProjectsList = loaded
-        return loaded
+        return loadedTodoProjectSnapshotsLocked()
     }
 
-    @discardableResult
-    public func saveCachedTodoProjects(_ projects: [CachedTodoProject]) -> Bool {
-        let sorted = Self.sortCachedTodoProjects(projects)
-        lock.lock()
-        cachedTodoProjectsList = sorted
-        lock.unlock()
-        if sorted.isEmpty {
-            todoProjectsCacheFile.remove()
-            return true
-        }
-        return todoProjectsCacheFile.save(sorted)
+    public func todoProjectSnapshot(macId: String) -> CachedMacTodoProjects? {
+        lock.lock(); defer { lock.unlock() }
+        return loadedTodoProjectSnapshotsLocked()[macId]
     }
 
-    /// Merges a fresh `todo.projects` reply into the lightweight offline cache.
-    public func mergeTodoProjects(
+    /// Atomically replaces one Mac's ordered `todo.projects` snapshot without altering its canonical ranking.
+    public func saveTodoProjectSnapshot(
         _ reply: TodoProjects, macId: String, macName: String, now: Date = Date()
     ) {
-        let isICloud = reply.mode == "icloud"
         lock.lock()
-        var current = cachedTodoProjectsList ?? todoProjectsCacheFile.load() ?? []
-        // Remove previous non-iCloud entries for this Mac so renamed/deleted local projects disappear.
-        current.removeAll { !$0.viaICloud && $0.macId == macId }
-        var byId = Dictionary(current.map { ($0.id, $0) }, uniquingKeysWith: { _, newer in newer })
-        for row in reply.projects {
-            if !isICloud && row.scope == "cloudOnly" { continue }
-            let isOnlyLocal = row.scope == "localOnly" || row.scope == "local"
-            let repo = (isICloud && !isOnlyLocal) ? row.repo?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
-            let normalizedRepo = (repo?.isEmpty == false) ? repo : nil
-            let entry = CachedTodoProject(
-                macId: macId, macName: macName, projectId: row.id, name: row.name,
-                hint: row.hint, icloudRepo: normalizedRepo, pending: row.pending, updatedAt: now
-            )
-            byId[entry.id] = entry
-        }
-        let sorted = Self.sortCachedTodoProjects(Array(byId.values))
-        let changed = sorted != cachedTodoProjectsList
-        cachedTodoProjectsList = sorted
-        lock.unlock()
-        if changed {
-            if sorted.isEmpty { todoProjectsCacheFile.remove() } else { todoProjectsCacheFile.save(sorted) }
-        }
-    }
-
-    private func forgetCachedTodoProjects(macId: String) {
-        lock.lock()
-        let current = cachedTodoProjectsList ?? todoProjectsCacheFile.load() ?? []
-        // Drop every entry anchored to the forgotten Mac, including iCloud entries whose cached
-        // `macId`/`macName`/`projectId` pointed to it; remaining online iCloud Macs repopulate on sync.
-        let kept = current.filter { $0.macId != macId }
-        guard kept.count != current.count else {
+        var current = loadedTodoProjectSnapshotsLocked()
+        if let existing = current[macId], existing.projects == reply, existing.macName == macName {
             lock.unlock()
             return
         }
-        cachedTodoProjectsList = kept
+        let snapshot = CachedMacTodoProjects(macId: macId, macName: macName, projects: reply, updatedAt: now)
+        current[macId] = snapshot
+        cachedMacTodoProjects = current
         lock.unlock()
-        if kept.isEmpty { todoProjectsCacheFile.remove() } else { todoProjectsCacheFile.save(kept) }
+        todoProjectsDir.save(snapshot, key: macId)
     }
 
-    private static func sortCachedTodoProjects(_ projects: [CachedTodoProject]) -> [CachedTodoProject] {
-        Array(
-            projects.sorted { lhs, rhs in
-                if (lhs.pending > 0) != (rhs.pending > 0) { return lhs.pending > 0 }
-                if lhs.pending != rhs.pending { return lhs.pending > rhs.pending }
-                let nameCmp = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
-                if nameCmp != .orderedSame { return nameCmp == .orderedAscending }
-                return lhs.id < rhs.id
-            }.prefix(cachedTodoProjectLimit)
+    public func removeTodoProjectSnapshot(macId: String) {
+        lock.lock()
+        var current = loadedTodoProjectSnapshotsLocked()
+        let existed = current.removeValue(forKey: macId) != nil
+        cachedMacTodoProjects = current
+        lock.unlock()
+        if existed {
+            todoProjectsDir.remove(macId)
+        }
+    }
+
+    private func loadedTodoProjectSnapshotsLocked() -> [String: CachedMacTodoProjects] {
+        if let cachedMacTodoProjects { return cachedMacTodoProjects }
+        let loaded = Dictionary(
+            todoProjectsDir.all().map { ($0.macId, $0) },
+            uniquingKeysWith: { lhs, rhs in lhs.updatedAt >= rhs.updatedAt ? lhs : rhs }
         )
+        cachedMacTodoProjects = loaded
+        return loaded
     }
 
     // MARK: Focus Filter state (AfterFirstUnlock)

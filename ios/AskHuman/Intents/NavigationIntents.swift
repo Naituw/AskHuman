@@ -32,12 +32,12 @@ struct OpenAskHumanSectionIntent: AppIntent {
 struct OpenPendingQuestionIntent: AppIntent {
     static let title: LocalizedStringResource = "Open Pending Question"
     static let description = IntentDescription(
-        "Open a specific pending question in AskHuman, or jump to the top pending item in Inbox.",
+        "Open a specific pending request in AskHuman, or jump to the top visible item in Inbox.",
         categoryName: "Navigation"
     )
     static let openAppWhenRun = true
 
-    @Parameter(title: "Question", description: "Leave empty to open the top pending item.")
+    @Parameter(title: "Request", description: "Leave empty to open the top visible item in Inbox.")
     var request: PendingRequestEntity?
 
     static var parameterSummary: some ParameterSummary {
@@ -91,20 +91,25 @@ struct OpenNewTaskIntent: AppIntent {
     )
     static let openAppWhenRun = true
 
-    @Parameter(title: "Device")
+    @Parameter(title: "Device", description: "Leave empty to use your last used eligible device.")
     var device: PairedDeviceEntity?
 
     @Parameter(title: "Prompt")
     var prompt: String?
 
     static var parameterSummary: some ParameterSummary {
-        Summary("Start a new task on \(\.$device) with \(\.$prompt)")
+        Summary("Open New Task on \(\.$device)") {
+            \.$prompt
+        }
     }
 
     @MainActor
     func perform() async throws -> some IntentResult {
         let store = await IntentRuntime.foregroundStore()
-        store.openNewTask(macId: device?.id, prompt: prompt)
+        let outcome = store.openNewTask(macId: device?.id, prompt: prompt)
+        if let error = IntentError.from(outcome) {
+            throw error
+        }
         return .result()
     }
 }

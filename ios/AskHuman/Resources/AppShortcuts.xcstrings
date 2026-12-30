@@ -1,19 +1,19 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
-    "Acknowledge notes in ${applicationName}" : {
+    "Acknowledge all notes in ${applicationName}" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Acknowledge notes in ${applicationName}"
+            "value" : "Acknowledge all notes in ${applicationName}"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "确认 ${applicationName} 全部留言"
+            "value" : "确认收到 ${applicationName} 的全部留言"
           }
         }
       }
@@ -30,24 +30,24 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在 ${applicationName} 添加待办"
+            "value" : "在 ${applicationName} 里添加待办"
           }
         }
       }
     },
-    "Any pending questions in ${applicationName}" : {
+    "Any pending questions in ${applicationName}?" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Any pending questions in ${applicationName}"
+            "value" : "Any pending questions in ${applicationName}?"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "${applicationName} 有待处理提问吗"
+            "value" : "${applicationName} 有需要我回答的问题吗？"
           }
         }
       }
@@ -64,41 +64,58 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "查看 ${applicationName} 活跃 Agent"
+            "value" : "检查 ${applicationName} 正在运行的 Agent"
           }
         }
       }
     },
-    "Check pending questions in ${applicationName}" : {
+    "Check my computers in ${applicationName}" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Check pending questions in ${applicationName}"
+            "value" : "Check my computers in ${applicationName}"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "查看 ${applicationName} 待处理提问"
+            "value" : "查看 ${applicationName} 的电脑状态"
           }
         }
       }
     },
-    "Check status in ${applicationName}" : {
+    "Check pending requests in ${applicationName}" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Check status in ${applicationName}"
+            "value" : "Check pending requests in ${applicationName}"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "查看 ${applicationName} 状态"
+            "value" : "查看 ${applicationName} 的待处理请求"
+          }
+        }
+      }
+    },
+    "Draft a new task in ${applicationName}" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Draft a new task in ${applicationName}"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 ${applicationName} 里起草新任务"
           }
         }
       }
@@ -115,75 +132,24 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "查看 ${applicationName} 电脑状态"
+            "value" : "检查 ${applicationName} 的设备状态"
           }
         }
       }
     },
-    "How are my agents in ${applicationName}" : {
+    "Mark all notes received in ${applicationName}" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "How are my agents in ${applicationName}"
+            "value" : "Mark all notes received in ${applicationName}"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "查看 ${applicationName} 的 Agent 状态"
-          }
-        }
-      }
-    },
-    "List agents in ${applicationName}" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "List agents in ${applicationName}"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "列出 ${applicationName} 的 Agent"
-          }
-        }
-      }
-    },
-    "Mark notes received in ${applicationName}" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mark notes received in ${applicationName}"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "标记 ${applicationName} 留言已收到"
-          }
-        }
-      }
-    },
-    "New agent task in ${applicationName}" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "New agent task in ${applicationName}"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在 ${applicationName} 启动新 Agent 任务"
+            "value" : "将 ${applicationName} 的全部留言标为已收到"
           }
         }
       }
@@ -200,92 +166,109 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "新建 ${applicationName} 待办"
+            "value" : "在 ${applicationName} 新建待办"
           }
         }
       }
     },
-    "Set ${applicationName} to ${mode}" : {
+    "Open a new task in ${applicationName}" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Set ${applicationName} to ${mode}"
+            "value" : "Open a new task in ${applicationName}"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "将 ${applicationName} 设为 ${mode}"
+            "value" : "打开 ${applicationName} 的新建任务界面"
           }
         }
       }
     },
-    "Start a new task in ${applicationName}" : {
+    "Set ${applicationName} computer mode to ${mode}" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Start a new task in ${applicationName}"
+            "value" : "Set ${applicationName} computer mode to ${mode}"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在 ${applicationName} 新建任务"
+            "value" : "把 ${applicationName} 的电脑设为${mode}模式"
           }
         }
       }
     },
-    "Switch ${applicationName} mode to ${mode}" : {
+    "Show active agents in ${applicationName}" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Switch ${applicationName} mode to ${mode}"
+            "value" : "Show active agents in ${applicationName}"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "把 ${applicationName} 模式设为 ${mode}"
+            "value" : "查看 ${applicationName} 中活跃的 Agent"
           }
         }
       }
     },
-    "Switch away mode in ${applicationName}" : {
+    "Switch ${applicationName} to ${mode} mode" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Switch away mode in ${applicationName}"
+            "value" : "Switch ${applicationName} to ${mode} mode"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "开关 ${applicationName} 离开模式"
+            "value" : "把 ${applicationName} 切换到${mode}模式"
           }
         }
       }
     },
-    "Toggle away mode in ${applicationName}" : {
+    "Switch Away Mode in ${applicationName}" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Toggle away mode in ${applicationName}"
+            "value" : "Switch Away Mode in ${applicationName}"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "切换 ${applicationName} 离开模式"
+            "value" : "打开或关闭 ${applicationName} 的离开模式"
+          }
+        }
+      }
+    },
+    "Toggle Away Mode in ${applicationName}" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Toggle Away Mode in ${applicationName}"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换 ${applicationName} 的离开模式"
           }
         }
       }

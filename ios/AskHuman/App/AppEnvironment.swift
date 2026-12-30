@@ -355,7 +355,10 @@ final class AppEnvironment {
         let pushCoordinator = PushCoordinator(store: store, vault: vault, simulated: launch.mock)
         push = pushCoordinator
         intents = IntentService(
-            backend: store.backend, vault: vault, store: localStore, preferences: intentPreferences
+            backend: store.backend, vault: vault, store: localStore, preferences: intentPreferences,
+            hasActiveDraft: { id in
+                await MainActor.run { AppEnvironment.current?.store.hasDraft(forItemId: id) ?? false }
+            }
         ) { _ in
             await MainActor.run { AppEnvironment.current?.push.syncUrgentNotifications() }
         }
@@ -370,6 +373,7 @@ final class AppEnvironment {
             headlessInitialized = true
             // These are in place before anything can ask the mock for a list or start a task.
             if let backend = mock {
+                await backend.setTodoProjectCacheStore(localStore)
                 if launch.noModels { await backend.setOffersModels(false) }
                 if launch.maxControl { await backend.setOffersMaxControl(true) }
                 if let reason = launch.failTask { await backend.setFailNextTask(reason) }

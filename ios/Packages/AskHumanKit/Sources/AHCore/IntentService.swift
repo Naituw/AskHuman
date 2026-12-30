@@ -55,14 +55,25 @@ public enum ToggleAction: String, Sendable, Equatable, Hashable {
 public struct PairedDeviceSnapshot: Identifiable, Sendable, Equatable, Hashable {
     public var id: String
     public var name: String
+    public var macName: String
     public var iconSymbol: String
     public var isDirectMode: Bool
+    public var caps: Caps
 
-    public init(id: String, name: String, iconSymbol: String, isDirectMode: Bool) {
+    public init(
+        id: String, name: String, macName: String? = nil, iconSymbol: String,
+        isDirectMode: Bool, caps: Caps = Caps(newTask: false, interject: false, watch: false)
+    ) {
         self.id = id
         self.name = name
+        self.macName = macName ?? name
         self.iconSymbol = iconSymbol
         self.isDirectMode = isDirectMode
+        self.caps = caps
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
     }
 }
 
@@ -124,6 +135,14 @@ public struct AwayCommandReport: Sendable, Equatable {
     public var failed: [DeviceAwayOutcome] {
         outcomes.filter { if case .failed = $0.status { return true }; return false }
     }
+
+    public var succeededCount: Int {
+        outcomes.filter(\.isSuccess).count
+    }
+
+    public var allFailed: Bool {
+        !outcomes.isEmpty && succeededCount == 0
+    }
 }
 
 /// Domain errors thrown by headless intent orchestration.
@@ -132,6 +151,7 @@ public enum IntentServiceError: Error, Sendable, Equatable {
     case deviceNotFound(String)
     case deviceOffline(String)
     case deviceUnsupported(String)
+    case sessionEnded
     case noTodoProjectSelected
     case todoEmpty
     case todoTooLong(limit: Int)
@@ -140,6 +160,7 @@ public enum IntentServiceError: Error, Sendable, Equatable {
     case todoSaveFailed
     case icloudUnreachable
     case timedOut
+    case backendRejected(String)
     case backendFailure(String)
 }
 
@@ -151,6 +172,7 @@ public final class IntentService: Sendable {
     public let preferences: IntentPreferences
     public let clock: EngineClock
     private let onUrgentNotificationsChanged: (@Sendable (Bool) async -> Void)?
+    let hasActiveDraft: (@Sendable (String) async -> Bool)?
 
     public init(
         backend: RemoteBackend,
@@ -158,6 +180,7 @@ public final class IntentService: Sendable {
         store: LocalStore,
         preferences: IntentPreferences = IntentPreferences(),
         clock: EngineClock = SystemEngineClock(),
+        hasActiveDraft: (@Sendable (String) async -> Bool)? = nil,
         onUrgentNotificationsChanged: (@Sendable (Bool) async -> Void)? = nil
     ) {
         self.backend = backend
@@ -165,6 +188,7 @@ public final class IntentService: Sendable {
         self.store = store
         self.preferences = preferences
         self.clock = clock
+        self.hasActiveDraft = hasActiveDraft
         self.onUrgentNotificationsChanged = onUrgentNotificationsChanged
     }
 
@@ -180,31 +204,31 @@ public final class IntentService: Sendable {
             return records.map { record in
                 if let live = liveById[record.macId] {
                     return PairedDeviceSnapshot(
-                        id: live.id, name: live.name, iconSymbol: live.effectiveIcon.sfSymbol,
-                        isDirectMode: live.isDirectMode
+                        id: live.id, name: live.name, macName: live.macName,
+                        iconSymbol: live.effectiveIcon.sfSymbol, isDirectMode: live.isDirectMode, caps: live.caps
                     )
                 }
                 return PairedDeviceSnapshot(
-                    id: record.macId, name: record.displayName, iconSymbol: record.effectiveIcon.sfSymbol,
-                    isDirectMode: record.direct != nil
+                    id: record.macId, name: record.displayName, macName: record.macName,
+                    iconSymbol: record.effectiveIcon.sfSymbol, isDirectMode: record.direct != nil, caps: record.caps
                 )
             }
         }
         return state.macs.map { mac in
             PairedDeviceSnapshot(
-                id: mac.id, name: mac.name, iconSymbol: mac.effectiveIcon.sfSymbol,
-                isDirectMode: mac.isDirectMode
+                id: mac.id, name: mac.name, macName: mac.macName,
+                iconSymbol: mac.effectiveIcon.sfSymbol, isDirectMode: mac.isDirectMode, caps: mac.caps
             )
         }
     }
 
-    func resolveTargetMacIds(_ requested: [String]?) async throws -> (ordered: [String], leaseSet: Set<String>?, names: [String: String]) {
+    func resolveTargetMacIds(_ requested: [String]?) async throws -> (ordered: [String], leaseSet: Set<String>?, names: [String: String], totalPaired: Int) {
         let all = await pairedDevices()
         guard !all.isEmpty else { throw IntentServiceError.noPairedDevices }
         let names = Dictionary(all.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         let requestedList = (requested ?? []).filter { !$0.isEmpty }
         if requestedList.isEmpty {
-            return (all.map(\.id), nil, names)
+            return (all.map(\.id), nil, names, all.count)
         }
         var seen = Set<String>()
         var ordered: [String] = []
@@ -212,7 +236,7 @@ public final class IntentService: Sendable {
             guard names[id] != nil else { throw IntentServiceError.deviceNotFound(id) }
             ordered.append(id)
         }
-        return (ordered, Set(ordered), names)
+        return (ordered, Set(ordered), names, all.count)
     }
 
     // MARK: local urgent notifications (offline, instant)
@@ -274,10 +298,16 @@ public final class IntentService: Sendable {
                     continue
                 }
                 let remaining = max(2, timeout - clock.now().timeIntervalSince(startedAt))
+                // Preserve an existing manual away note when reapplying Away without a replacement note.
+                let effectiveNote: String? = if desiredOn {
+                    cleanedNote ?? (Self.computerMode(of: mac) == .away ? mac.away?.global?.note : nil)
+                } else {
+                    nil
+                }
                 do {
                     // Always pass `muteAll: nil` to preserve the Pause safety invariant.
                     let confirmed = try await backend.setAwayConfirmed(
-                        macId: id, on: desiredOn, note: desiredOn ? cleanedNote : nil, muteAll: nil, timeout: remaining
+                        macId: id, on: desiredOn, note: effectiveNote, muteAll: nil, timeout: remaining
                     )
                     if confirmed.muteAll == true {
                         outcomes.append(DeviceAwayOutcome(macId: id, macName: name, status: .preservedPaused))
@@ -287,6 +317,8 @@ public final class IntentService: Sendable {
                     }
                 } catch BackendError.macOffline {
                     outcomes.append(DeviceAwayOutcome(macId: id, macName: name, status: .offline))
+                } catch let error as BackendError {
+                    outcomes.append(DeviceAwayOutcome(macId: id, macName: name, status: .failed(Self.failureCode(of: error))))
                 } catch {
                     outcomes.append(DeviceAwayOutcome(macId: id, macName: name, status: .failed(error.localizedDescription)))
                 }
@@ -322,16 +354,24 @@ public final class IntentService: Sendable {
                 // Pass `muteAll` explicitly whenever supported so concurrent Pause toggles cannot leave
                 // a device paused while `SetComputerModeIntent` reports Normal or Away.
                 let muteAll: Bool? = mac.away?.muteAll != nil ? (mode == .paused) : nil
+                // Preserve an existing manual away note when reapplying Away without a replacement note.
+                let effectiveNote: String? = if mode == .away {
+                    cleanedNote ?? (Self.computerMode(of: mac) == .away ? mac.away?.global?.note : nil)
+                } else {
+                    nil
+                }
                 let remaining = max(2, timeout - clock.now().timeIntervalSince(startedAt))
                 do {
                     let confirmed = try await backend.setAwayConfirmed(
-                        macId: id, on: mode == .away, note: mode == .away ? cleanedNote : nil,
+                        macId: id, on: mode == .away, note: effectiveNote,
                         muteAll: muteAll, timeout: remaining
                     )
                     let resultingMode = Self.computerMode(from: confirmed)
                     outcomes.append(DeviceAwayOutcome(macId: id, macName: name, status: .applied(resultingMode)))
                 } catch BackendError.macOffline {
                     outcomes.append(DeviceAwayOutcome(macId: id, macName: name, status: .offline))
+                } catch let error as BackendError {
+                    outcomes.append(DeviceAwayOutcome(macId: id, macName: name, status: .failed(Self.failureCode(of: error))))
                 } catch {
                     outcomes.append(DeviceAwayOutcome(macId: id, macName: name, status: .failed(error.localizedDescription)))
                 }
@@ -341,6 +381,7 @@ public final class IntentService: Sendable {
     }
 
     /// Sets per-session away override (`follow` / `away` / `normal` / `mute` + optional note).
+    /// Rejects sessions that are already ended on the device.
     @discardableResult
     public func setSessionAway(
         macId: String, sessionId: String, setting: AwaySessionSetting, note: String? = nil, timeout: TimeInterval = 13
@@ -351,7 +392,7 @@ public final class IntentService: Sendable {
         }
         let startedAt = clock.now()
         let cleanedNote = setting == .away ? AwayNote.clean(note) : nil
-        return try await backend.withBackgroundLease(macIds: [macId], readiness: .away, timeout: timeout) { snapshot in
+        return try await backend.withBackgroundLease(macIds: [macId], readiness: [.away, .agents], timeout: timeout) { snapshot in
             guard snapshot.readyMacIds.contains(macId),
                   let mac = snapshot.state.macs.first(where: { $0.id == macId })
             else {
@@ -359,6 +400,10 @@ public final class IntentService: Sendable {
             }
             guard mac.caps.away else {
                 throw IntentServiceError.deviceUnsupported(device.name)
+            }
+            if let liveAgent = snapshot.state.agents.first(where: { $0.macId == macId && $0.view.sessionId == sessionId }),
+               liveAgent.isEnded {
+                throw IntentServiceError.sessionEnded
             }
             let remaining = max(2, timeout - clock.now().timeIntervalSince(startedAt))
             do {
@@ -369,6 +414,8 @@ public final class IntentService: Sendable {
                 throw IntentServiceError.deviceOffline(mac.name)
             } catch BackendError.timedOut {
                 throw IntentServiceError.timedOut
+            } catch let error as BackendError {
+                throw Self.mapBackendError(error)
             } catch {
                 throw IntentServiceError.backendFailure(error.localizedDescription)
             }
@@ -376,6 +423,33 @@ public final class IntentService: Sendable {
     }
 
     // MARK: helpers
+
+    static func mapBackendError(_ error: BackendError) -> IntentServiceError {
+        switch error {
+        case .timedOut: return .timedOut
+        case .rejected(let code), .unavailable(let code), .invalid(let code):
+            return .backendRejected(code)
+        default:
+            return .backendFailure(error.localizedDescription)
+        }
+    }
+
+    static func failureCode(of error: BackendError) -> String {
+        switch error {
+        case .timedOut: return "timeout"
+        case .rejected(let code), .unavailable(let code), .invalid(let code): return code
+        case .macOffline: return "offline"
+        case .unknownMac: return "unknownMac"
+        case .unknownRequest: return "notFound"
+        case .cancelled: return "cancelled"
+        case .tooLarge: return "tooLarge"
+        }
+    }
+
+    public static func confirmedSessionMode(sessionId: String, in state: AwayState) -> AwaySessionMode {
+        guard let session = state.sessions.first(where: { $0.sessionId == sessionId }) else { return .follow }
+        return AwaySessionMode(rawValue: session.mode) ?? .follow
+    }
 
     static func computerMode(of mac: MacState) -> ComputerMode {
         guard let away = mac.away else { return .normal }

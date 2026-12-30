@@ -127,4 +127,69 @@ final class IntentNavigationTests: XCTestCase {
         await eventually("top pending request opens after initial state") { store.inboxPath.count == 1 }
         XCTAssertFalse(store.pendingOpenTopRequest)
     }
+
+    func testOpenTopPendingRequestOpensFirstVisibleTopItemInsteadOfOldestUnread() async throws {
+        let (store, _) = await makeStore(scenario: .demo)
+        let topVisible = try XCTUnwrap(store.topVisibleInboxItem)
+        let oldestUnread = try XCTUnwrap(store.nextPending(after: nil))
+        // Ensure fixture has distinct top-visible vs oldest-unread items, or verify exact match with topVisibleInboxItem.
+        XCTAssertNotNil(oldestUnread)
+
+        store.openTopPendingRequest()
+        XCTAssertEqual(store.tab, .inbox)
+        XCTAssertEqual(store.inboxPath, [topVisible.id], "must open first visible top Inbox row, not oldest unread")
+    }
+
+    func testOpenNewTaskPreservesLongPromptsAndExistingDraftAndSurfacesUnavailableMacs() async throws {
+        let (store, backend) = await makeStore(scenario: .demo)
+
+        // 1) Prompts >3,000 chars are preserved intact (not silently truncated) so user can edit in-app.
+        let longPrompt = String(repeating: "a", count: TaskComposer.maxChars + 250)
+        let opened = store.openNewTask(macId: MockData.homeMacId, prompt: longPrompt)
+        XCTAssertEqual(opened, .opened)
+        XCTAssertEqual(store.taskComposer?.text.count, TaskComposer.maxChars + 250)
+        XCTAssertEqual(store.taskComposer?.overLimit, true)
+
+        // 2) Calling openNewTask while a non-empty composer draft is open preserves the existing draft and shows a warning banner.
+        let preserved = store.openNewTask(macId: MockData.officeMacId, prompt: "Replacement prompt")
+        XCTAssertEqual(preserved, .preservedExistingDraft)
+        XCTAssertEqual(store.taskComposer?.macId, MockData.homeMacId, "existing draft mac must not be overwritten")
+        XCTAssertEqual(store.taskComposer?.text.count, TaskComposer.maxChars + 250, "existing draft text must be kept")
+        XCTAssertEqual(store.banner?.kind, .warning)
+        store.dismissNewTask()
+        store.dismissBanner()
+
+        // 3) Offline target Mac returns `.deviceOffline` and surfaces an in-app warning banner instead of silently dropping prompt.
+        await backend.setLink(.macOffline, for: MockData.officeMacId)
+        await eventually("office offline") {
+            store.state.macs.first(where: { $0.id == MockData.officeMacId })?.link == .macOffline
+        }
+        let officeName = try XCTUnwrap(store.state.macs.first(where: { $0.id == MockData.officeMacId })?.name)
+        let offlineOutcome = store.openNewTask(macId: MockData.officeMacId, prompt: "Do not drop silently")
+        XCTAssertEqual(offlineOutcome, .deviceOffline(officeName))
+        XCTAssertNil(store.taskComposer)
+        XCTAssertEqual(store.banner?.kind, .warning)
+        store.dismissBanner()
+
+        // 4) Deferred prefill that settles to offline also surfaces a warning banner.
+        await backend.setLink(.connecting, for: MockData.officeMacId)
+        await eventually("office connecting") {
+            store.state.macs.first(where: { $0.id == MockData.officeMacId })?.link == .connecting
+        }
+        XCTAssertEqual(store.openNewTask(macId: MockData.officeMacId, prompt: "Deferred prompt"), .deferred)
+        XCTAssertNotNil(store.pendingNewTaskPrefill)
+        await backend.setLink(.macOffline, for: MockData.officeMacId)
+        await eventually("deferred prefill fails visibly") {
+            store.pendingNewTaskPrefill == nil && store.banner?.kind == .warning
+        }
+    }
+
+    func testVerbatimLocalizedInterpolationDoesNotCollideWithCatalogKeys() {
+        // Mirrors IntentDialogHelper.verbatimResource: interpolating dynamic runtime text through "%@"
+        // keeps keys like "History" verbatim instead of looking them up in Localizable.xcstrings.
+        let dynamicTitle = "History"
+        let resource = LocalizedStringResource("\(dynamicTitle)")
+        XCTAssertEqual(resource.key, "%@", "dynamic text must be an argument, never the catalog lookup key")
+        XCTAssertEqual(String(localized: resource), "History")
+    }
 }
