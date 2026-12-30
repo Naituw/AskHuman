@@ -190,10 +190,7 @@ pub(crate) struct PhoneDelivery {
 pub(crate) struct Pending {
     receipt_deadline: i64,
     pub approval_phone_only: bool,
-    pub mac_view_all: crate::ios::multiplex::view::DeferredMacView,
-    pub mac_view_todo_only: crate::ios::multiplex::view::DeferredMacView,
-    pub mac_view_agent_only: crate::ios::multiplex::view::DeferredMacView,
-    pub mac_view_plain: crate::ios::multiplex::view::DeferredMacView,
+    pub mac_views: crate::ios::multiplex::view::MacViewCache,
     pub view: RequestView,
     pub summary: RequestSummary,
     pub sink: Sink,
@@ -211,12 +208,7 @@ impl Pending {
         message_refs: bool,
         agent_refs: bool,
     ) -> &crate::ios::multiplex::view::MacView {
-        match (message_refs, agent_refs) {
-            (true, true) => &self.mac_view_all,
-            (true, false) => &self.mac_view_todo_only,
-            (false, true) => &self.mac_view_agent_only,
-            (false, false) => &self.mac_view_plain,
-        }
+        self.mac_views.get(message_refs, agent_refs)
     }
 }
 
@@ -323,7 +315,14 @@ fn push_session(view: &RequestView) -> Option<String> {
 /// after `PUSH_PREVIEW_MAX_CHARS` characters. It is not the first line: see `preview_line`. The phone makes the
 /// same preview of a request it holds in full (`RequestView.previewLine`), so both must follow the same rule.
 pub(crate) fn preview_of(view: &RequestView) -> String {
-    let line = |source: &str| preview_line(source, PUSH_PREVIEW_MAX_CHARS);
+    let agent_titles = crate::ios::message_refs::agent_titles_from_refs(&view.refs);
+    let line = |source: &str| {
+        let todo_plain = crate::todo_refs::flatten(source);
+        let plain = crate::agent_refs::flatten_with(&todo_plain, |target| {
+            agent_titles.get(&target.key()).cloned()
+        });
+        preview_line(&plain, PUSH_PREVIEW_MAX_CHARS)
+    };
     let first_with_words = |sources: Vec<&str>| {
         sources
             .into_iter()
@@ -828,16 +827,7 @@ impl Actor {
         // Only the Mac projection names the repository: a receiving Mac joins it with its own synced
         // todo projects, while a phone has no use for it on a request.
         original.project.repo = self.host.project_repo(&original.project.key);
-        let mut todo_only_original = original.clone();
-        crate::ios::message_refs::flatten_request_for(&mut todo_only_original, true, false);
-        let mut agent_only_original = original.clone();
-        crate::ios::message_refs::flatten_request_for(&mut agent_only_original, false, true);
-        let mut plain_original = original.clone();
-        crate::ios::message_refs::flatten_request(&mut plain_original);
-        let mac_view_all = crate::ios::multiplex::view::MacView::defer(original);
-        let mac_view_todo_only = crate::ios::multiplex::view::MacView::defer(todo_only_original);
-        let mac_view_agent_only = crate::ios::multiplex::view::MacView::defer(agent_only_original);
-        let mac_view_plain = crate::ios::multiplex::view::MacView::defer(plain_original);
+        let mac_views = crate::ios::multiplex::view::MacViewCache::new(original);
         view.popup_kind = None;
         view.content_hash = String::new();
         let (view, json) = fit_view(view);
@@ -851,10 +841,7 @@ impl Actor {
         let mut pending = Pending {
             receipt_deadline: now + PUSH_FALLBACK_SECS as i64 * 1000,
             approval_phone_only,
-            mac_view_all,
-            mac_view_todo_only,
-            mac_view_agent_only,
-            mac_view_plain,
+            mac_views,
             view,
             summary,
             sink: req.sink,

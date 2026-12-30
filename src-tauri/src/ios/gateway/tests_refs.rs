@@ -269,3 +269,28 @@ async fn agent_refs_capability_gates_independently_of_todo_refs() {
     );
     assert_eq!(new.request.refs[1].title.as_deref(), Some("Fix login test"));
 }
+
+#[tokio::test]
+async fn summary_and_push_preview_flatten_empty_or_escaped_refs_and_use_live_titles() {
+    let agent_key = "codex:0195a1b2-3c4d-7e8f";
+    let agent_resolved = "codex:0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b";
+
+    // Empty label + escaped bracket + stale author label must all flatten cleanly with live title.
+    let (_, mut view) = sample_ask("r-preview");
+    let ask = view.ask.as_mut().unwrap();
+    ask.message.text = format!(
+        "See [](askhuman://agent/{agent_key}) and [a \\] b](askhuman://agent/pi:abcd1234) and [](askhuman://todo/{ID})"
+    );
+    view.refs = vec![agent_ref_view(
+        agent_key,
+        agent_resolved,
+        "Live Codex Title",
+        "working",
+    )];
+
+    let preview = super::requests::preview_of(&view);
+    assert!(!preview.contains("askhuman://"), "{preview}");
+    assert!(preview.contains("[Codex] Live Codex Title"), "{preview}");
+    assert!(preview.contains("[Pi] a ] b"), "{preview}");
+    assert!(preview.contains("📌 todo (#11111111)"), "{preview}");
+}

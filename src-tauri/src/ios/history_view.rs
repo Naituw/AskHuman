@@ -84,7 +84,11 @@ fn question_of(text: &str, answer: Option<&HistoryAnswer>) -> SessionQuestion {
             .user_input
             .as_deref()
             .filter(|input| !input.trim().is_empty())
-            .map(|input| clip(input, HISTORY_INPUT_MAX_CHARS));
+            .map(|input| {
+                let todo_plain = crate::todo_refs::flatten(input);
+                let plain = crate::agent_refs::flatten(&todo_plain);
+                clip(&plain, HISTORY_INPUT_MAX_CHARS)
+            });
         question.images = answer.images.len() as u64;
         question.files = answer.files.len() as u64;
     }
@@ -121,11 +125,15 @@ pub fn exchange_of(entry: &HistoryEntry) -> SessionExchange {
         attachment_annotations: project_attachment_annotations(entry),
         r#async: entry.r#async,
         away_report: entry.away_report,
-        note_reply: entry.note_reply.as_ref().map(|reply| SessionNoteReply {
-            delivery: reply.delivery,
-            text: clip(&reply.text, HISTORY_INPUT_MAX_CHARS),
-            attachments: reply.attachments.len() as u64,
-            notes: reply.annotations.len() as u64,
+        note_reply: entry.note_reply.as_ref().map(|reply| {
+            let todo_plain = crate::todo_refs::flatten(&reply.text);
+            let plain = crate::agent_refs::flatten(&todo_plain);
+            SessionNoteReply {
+                delivery: reply.delivery,
+                text: clip(&plain, HISTORY_INPUT_MAX_CHARS),
+                attachments: reply.attachments.len() as u64,
+                notes: reply.annotations.len() as u64,
+            }
         }),
         inline_assets: Vec::new(),
         refs: Vec::new(),
@@ -142,9 +150,59 @@ fn clip_whole(text: &str, max: usize) -> String {
     cut
 }
 
+fn flatten_plain_reply_fields(
+    entry: &HistoryEntry,
+    exchange: &mut SessionExchange,
+    titles: &std::collections::HashMap<String, String>,
+) {
+    for (shown, answer) in exchange.qs.iter_mut().zip(&entry.answers) {
+        if let Some(input) = answer
+            .user_input
+            .as_deref()
+            .filter(|input| !input.trim().is_empty() && crate::agent_refs::may_contain(input))
+        {
+            let todo_plain = crate::todo_refs::flatten(input);
+            let plain = crate::agent_refs::flatten_with(&todo_plain, |target| {
+                titles.get(&target.key()).cloned()
+            });
+            shown.input = Some(clip(&plain, HISTORY_INPUT_MAX_CHARS));
+        }
+    }
+    if let (Some(shown), Some(reply)) = (exchange.note_reply.as_mut(), entry.note_reply.as_ref()) {
+        if crate::agent_refs::may_contain(&reply.text) {
+            let todo_plain = crate::todo_refs::flatten(&reply.text);
+            let plain = crate::agent_refs::flatten_with(&todo_plain, |target| {
+                titles.get(&target.key()).cloned()
+            });
+            shown.text = clip(&plain, HISTORY_INPUT_MAX_CHARS);
+        }
+    }
+}
+
+fn append_reply_agent_texts<'a>(entry: &'a HistoryEntry, texts: &mut Vec<&'a str>) {
+    for answer in &entry.answers {
+        if let Some(input) = answer
+            .user_input
+            .as_deref()
+            .filter(|s| crate::agent_refs::may_contain(s))
+        {
+            texts.push(input);
+        }
+    }
+    if let Some(reply) = entry
+        .note_reply
+        .as_ref()
+        .filter(|r| crate::agent_refs::may_contain(&r.text))
+    {
+        texts.push(reply.text.as_str());
+    }
+}
+
 /// For a peer that opens `todo-ref` (`keep_todo`) and/or `agent-ref` (`keep_agent`): restores the
 /// links it supports from `entry`, flattens the rest (with live titles for `agent-ref`), clips
 /// without splitting any kept link, and populates `exchange.refs` with only the kept kinds.
+/// Human replies (`qs[].input` and `note_reply.text`) are shown as plain text on mobile, so they
+/// always stay flattened (upgrading `agent-ref`s to live titles when available).
 pub fn keep_refs_for(
     entry: &HistoryEntry,
     exchange: &mut SessionExchange,
@@ -158,18 +216,27 @@ pub fn keep_refs_for(
     let has_agent = std::iter::once(entry.message.text.as_str())
         .chain(entry.questions.iter().map(|q| q.message.as_str()))
         .any(crate::agent_refs::may_contain);
+    let has_reply_agent = entry
+        .answers
+        .iter()
+        .filter_map(|a| a.user_input.as_deref())
+        .chain(entry.note_reply.iter().map(|r| r.text.as_str()))
+        .any(crate::agent_refs::may_contain);
     let need_todo_restore = entry.is_markdown && keep_todo && has_todo;
     let need_agent_restore = entry.is_markdown && keep_agent && has_agent;
-    let need_agent_live_flatten = has_agent && !need_agent_restore;
+    let need_agent_live_flatten = (has_agent && !need_agent_restore) || has_reply_agent;
     if !need_todo_restore && !need_agent_restore && !need_agent_live_flatten {
         return;
     }
 
-    if !need_agent_restore && has_agent {
+    if !need_agent_restore && (has_agent || has_reply_agent) {
         // Resolve live agent titles before flattening `agent-ref` links.
-        let raw_texts: Vec<&str> = std::iter::once(entry.message.text.as_str())
+        let mut raw_texts: Vec<&str> = std::iter::once(entry.message.text.as_str())
             .chain(entry.questions.iter().map(|q| q.message.as_str()))
             .collect();
+        if has_reply_agent {
+            append_reply_agent_texts(entry, &mut raw_texts);
+        }
         let mut resolved = resolve(&raw_texts);
         let titles = super::message_refs::agent_titles_from_refs(&resolved);
         let shape = |raw: &str, max: usize| -> String {
@@ -191,6 +258,9 @@ pub fn keep_refs_for(
         for (shown, question) in exchange.qs.iter_mut().zip(&entry.questions) {
             shown.text = shape(&question.message, HISTORY_QUESTION_MAX_CHARS);
         }
+        if has_reply_agent {
+            flatten_plain_reply_fields(entry, exchange, &titles);
+        }
         if need_todo_restore {
             resolved.retain(|item| item.kind == "todo");
             exchange.refs = resolved;
@@ -199,7 +269,7 @@ pub fn keep_refs_for(
         return;
     }
 
-    // No agent-ref flattening needed: shape & clip first so `resolve` only inspects links that fit.
+    // No agent-ref flattening needed on message/questions: shape & clip first so `resolve` only inspects links that fit.
     let shape = |raw: &str, max: usize| -> String {
         let shaped = if keep_todo {
             std::borrow::Cow::Borrowed(raw)
@@ -212,10 +282,17 @@ pub fn keep_refs_for(
     for (shown, question) in exchange.qs.iter_mut().zip(&entry.questions) {
         shown.text = shape(&question.message, HISTORY_QUESTION_MAX_CHARS);
     }
-    let clipped_texts: Vec<&str> = std::iter::once(exchange.message.as_str())
+    let mut clipped_texts: Vec<&str> = std::iter::once(exchange.message.as_str())
         .chain(exchange.qs.iter().map(|q| q.text.as_str()))
         .collect();
+    if has_reply_agent {
+        append_reply_agent_texts(entry, &mut clipped_texts);
+    }
     let mut resolved = resolve(&clipped_texts);
+    if has_reply_agent {
+        let titles = super::message_refs::agent_titles_from_refs(&resolved);
+        flatten_plain_reply_fields(entry, exchange, &titles);
+    }
     resolved.retain(|item| match item.kind.as_str() {
         "todo" => keep_todo,
         "agent" => keep_agent,
@@ -229,6 +306,7 @@ pub fn keep_refs_for(
 /// an exchange that [`exchange_of`] wrote them out of, and says in `exchange.refs` how each linked todo stands
 /// (`resolve` looks them up). A text is cut as before, but never inside a link. A plain-text record has no way to
 /// show a link, so it stays written out.
+#[cfg(test)]
 pub fn keep_refs(
     entry: &HistoryEntry,
     exchange: &mut SessionExchange,
@@ -1060,6 +1138,67 @@ mod tests {
             "Check 📌 Fix login (#a1b2c3d4) and [Codex] Fix login test"
         );
         assert!(neither.refs.is_empty());
+    }
+
+    #[test]
+    fn history_human_replies_always_flatten_todo_and_agent_refs() {
+        let todo_link = crate::todo_refs::link("Fix login", LINK_ID);
+        let agent_link = "[Old](askhuman://agent/codex:0195a1b2-3c4d-7e8f)";
+        let agent_ref = RefView {
+            kind: "agent".into(),
+            id: "codex:0195a1b2-3c4d-7e8f".into(),
+            state: "working".into(),
+            project: None,
+            resolved_id: Some("codex:0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b".into()),
+            agent_kind: Some("codex".into()),
+            title: Some("Fresh Codex Title".into()),
+            ambiguous: false,
+        };
+        let mut recorded = entry();
+        recorded.answers[0].user_input = Some(format!("Pick {todo_link} and ask {agent_link}"));
+        recorded.note_reply = Some(crate::history::NoteReply {
+            delivery: crate::history::NoteDelivery::Interject,
+            text: format!("See {agent_link} for {todo_link}"),
+            attachments: Vec::new(),
+            annotations: Vec::new(),
+        });
+
+        // Base `exchange_of` flattens replies without needing live resolution.
+        let plain = exchange_of(&recorded);
+        let q_input = plain.qs[0].input.as_deref().unwrap();
+        let note_text = plain.note_reply.as_ref().unwrap().text.as_str();
+        assert!(!q_input.contains("askhuman://"), "{q_input}");
+        assert!(!note_text.contains("askhuman://"), "{note_text}");
+        assert!(q_input.contains("📌 Fix login (#a1b2c3d4)"), "{q_input}");
+        assert!(q_input.contains("[Codex] Old"), "{q_input}");
+        assert!(note_text.contains("[Codex] Old"), "{note_text}");
+
+        // Even when the peer supports chips (`keep_todo=true, keep_agent=true`), plain-text replies
+        // stay flattened (upgraded with live agent titles) and emit no unused sidecar entries.
+        let mut kept = exchange_of(&recorded);
+        keep_refs_for(
+            &recorded,
+            &mut kept,
+            true,
+            true,
+            |_| vec![agent_ref.clone()],
+        );
+        let q_input_live = kept.qs[0].input.as_deref().unwrap();
+        let note_text_live = kept.note_reply.as_ref().unwrap().text.as_str();
+        assert!(!q_input_live.contains("askhuman://"), "{q_input_live}");
+        assert!(!note_text_live.contains("askhuman://"), "{note_text_live}");
+        assert!(
+            q_input_live.contains("[Codex] Fresh Codex Title"),
+            "{q_input_live}"
+        );
+        assert!(
+            note_text_live.contains("[Codex] Fresh Codex Title"),
+            "{note_text_live}"
+        );
+        assert!(
+            kept.refs.is_empty(),
+            "reply-only refs must not leak into exchange.refs"
+        );
     }
 
     #[test]

@@ -45,7 +45,7 @@ fn bounded(input: &str, max: usize) -> String {
 }
 
 /// Flatten `askhuman://todo/...` and `askhuman://agent/...` links before rendering IM cards.
-fn flatten_im_refs(input: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn flatten_im_refs(input: &str) -> std::borrow::Cow<'_, str> {
     if !crate::todo_refs::may_contain(input) && !crate::agent_refs::may_contain(input) {
         return std::borrow::Cow::Borrowed(input);
     }

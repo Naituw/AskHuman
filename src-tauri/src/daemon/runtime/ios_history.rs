@@ -38,10 +38,14 @@ pub(super) async fn session_history(
     let get = get.clone();
     let fallback = wire::SessionHistory::empty(&get.req_id, &get.agent_key);
     tokio::task::spawn_blocking(move || {
+        // Lazily build the local agent-ref index at most once across all exchanges on this page.
+        let cached_index = std::cell::OnceCell::new();
         let resolver = |texts: &[&str]| {
-            message_refs::resolve_with_agent_index(texts, || match state.as_deref() {
-                Some(live) => super::ios::live_agent_ref_index(live),
-                None => crate::agent_refs::ResolutionIndex::load_local_from_disk(),
+            message_refs::resolve_with_agent_ref(texts, || {
+                cached_index.get_or_init(|| match state.as_deref() {
+                    Some(live) => super::ios::live_agent_ref_index(live),
+                    None => crate::agent_refs::ResolutionIndex::load_local_from_disk(),
+                })
             })
         };
         page_with(

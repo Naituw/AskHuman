@@ -430,6 +430,7 @@ fn question_text_for_im_with<'a>(
 /// Format a question's body for IM channels, appending the todo overflow note in one shared place
 /// instead of baking it into `Question::message` (which popup, iOS, and history also read). Inline
 /// `todo-ref` and `agent-ref` links are written out as plain text: no IM client can open them.
+#[cfg(test)]
 pub(super) fn question_text_for_im<'a>(question: &'a Question, lang: Lang) -> Cow<'a, str> {
     question_text_for_im_with(question, lang, &mut |_| None)
 }
@@ -448,6 +449,7 @@ fn message_text_for_im_with<'a>(
 }
 
 /// The message an IM channel sends: its text with every `todo-ref` and `agent-ref` written out.
+#[cfg(test)]
 fn message_text_for_im(message: &MessagePrompt) -> Cow<'_, MessagePrompt> {
     message_text_for_im_with(message, &mut |_| None)
 }
@@ -499,13 +501,19 @@ pub async fn run_conversation(
         sink.notify_finalized();
         return;
     }
-    // Lazily load local session index only when the message or any question carries `askhuman://agent/`.
-    let agent_index = (crate::agent_refs::may_contain(&request.message.text)
+    // Lazily load local session index on the blocking pool only when `askhuman://agent/` appears.
+    let needs_agent_index = crate::agent_refs::may_contain(&request.message.text)
         || request
             .questions
             .iter()
-            .any(|q| crate::agent_refs::may_contain(&q.message)))
-    .then(crate::agent_refs::ResolutionIndex::load_local_from_disk);
+            .any(|q| crate::agent_refs::may_contain(&q.message));
+    let agent_index = if needs_agent_index {
+        tokio::task::spawn_blocking(crate::agent_refs::ResolutionIndex::load_local_from_disk)
+            .await
+            .ok()
+    } else {
+        None
+    };
     let mut resolve_agent = |target: &crate::agent_refs::AgentRefTarget| {
         agent_index
             .as_ref()

@@ -534,7 +534,7 @@ export interface AgentMentionItem {
   shortId: string;
   ref: string;
   title: string | null;
-  state: AgentRefState;
+  state: Exclude<AgentRefState, "gone">;
   parentSessionId: string | null;
   supervisorSessionId: string | null;
   spawnLabel: string | null;
@@ -768,11 +768,24 @@ export interface InlineAssetRef {
 }
 
 export interface RemoteTodoRef {
-  kind: string;
+  kind: "todo";
   id: string;
   state: TodoRefState;
   project?: string;
 }
+
+export interface RemoteAgentRef {
+  kind: "agent";
+  id: string;
+  state: AgentRefState;
+  resolvedId?: string;
+  agentKind?: AgentKind;
+  title?: string;
+  ambiguous?: boolean;
+}
+
+/** One entry in `RequestView.refs` or `SessionExchange.refs` over the Mac/mobile wire protocol. */
+export type RemoteRefView = RemoteTodoRef | RemoteAgentRef;
 
 export interface RemoteSessionQuestion {
   text: string;
@@ -826,7 +839,7 @@ export interface RemoteSessionExchange {
   awayReport?: boolean;
   noteReply?: RemoteSessionNoteReply | null;
   inlineAssets?: InlineAssetRef[];
-  refs?: RemoteTodoRef[];
+  refs?: RemoteRefView[];
 }
 
 export type PopupSessionHistoryPage =
@@ -861,7 +874,7 @@ export interface RemoteOrigin {
   attachments?: RemoteAttachmentRef[];
   view?: {
     inlineAssets?: InlineAssetRef[];
-    refs?: RemoteTodoRef[];
+    refs?: RemoteRefView[];
   } | null;
 }
 

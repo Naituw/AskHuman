@@ -248,7 +248,7 @@ Registered in `src-tauri/src/app/invoke.rs` (`Group::Integration`) and typed in 
 
 ### 6.2 Event-driven live updates (zero polling)
 
-- `src-tauri/src/app/agent_refs_watch.rs` watches `config_dir()/agents.json` and `state_dir()/session-titles.json` using OS file-system events (`daemon::config_watch::spawn_file`), debounced at `150 ms`, and emits `"agent-refs-updated"` in both `popup_inbox` and `gui_host` (plus standalone popup/history).
+- `src-tauri/src/app/agent_refs_watch.rs` watches `config_dir()/agents.json` and `state_dir()/session-titles.json` using OS file-system events (`daemon::config_watch::spawn_file`), with independent stream tracking and a `40 ms` secondary coalesce window, and emits `"agent-refs-updated"` in both `popup_inbox` and `gui_host` (plus standalone popup/history).
 - Desktop `watchAgentRefs` (Track 2) refreshes on `"agent-refs-updated"`, `"agents-updated"`, `"history-titles-updated"`, and popup inbox request lifecycle events — zero polling.
 
 ### 6.3 Desktop `@` mention grouping rules (Track 2)

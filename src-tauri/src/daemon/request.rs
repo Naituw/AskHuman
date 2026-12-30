@@ -1601,7 +1601,7 @@ impl RequestRegistry {
                                 (
                                     entry.agent_session_id.clone(),
                                     entry.request_id.clone(),
-                                    preview_line(
+                                    preview_plain(
                                         &entry.request.detail.summary,
                                         TRAY_PREVIEW_MAX_CHARS,
                                     ),
@@ -1649,7 +1649,7 @@ impl RequestRegistry {
                         entry.seq,
                         PendingRequestInfo {
                             id: entry.request_id.clone(),
-                            preview: preview_line(
+                            preview: preview_plain(
                                 &entry.request.detail.summary,
                                 TRAY_PREVIEW_MAX_CHARS,
                             ),
@@ -1741,13 +1741,21 @@ pub const GUI_CONNECT_TIMEOUT_SECS: u64 = 10;
 /// carry. A native menu is as wide as its widest item, so it is cut shorter than the `MAX_CHARS` of a list row.
 pub const TRAY_PREVIEW_MAX_CHARS: usize = 40;
 
+/// Flatten inline `todo-ref` and `agent-ref` links before computing a one-line preview so
+/// empty-label (`[]`) or escaped-bracket (`[a \] b]`) links never leak `askhuman://` URLs.
+fn preview_plain(source: &str, max: usize) -> String {
+    let todo_plain = crate::todo_refs::flatten(source);
+    let plain = crate::agent_refs::flatten(&todo_plain);
+    preview_line(&plain, max)
+}
+
 /// The preview of a request, in the tray's pending submenu and on the Agents console's "waiting for an answer"
 /// banner: its message, else its first question that says anything, as one plain line cut after
 /// `TRAY_PREVIEW_MAX_CHARS` characters. It is not the first line: see `preview_line`.
 pub fn preview_of(req: &AskRequest) -> String {
     std::iter::once(req.message.text.as_str())
         .chain(req.questions.iter().map(|q| q.message.as_str()))
-        .map(|source| preview_line(source, TRAY_PREVIEW_MAX_CHARS))
+        .map(|source| preview_plain(source, TRAY_PREVIEW_MAX_CHARS))
         .find(|preview| !preview.is_empty())
         .unwrap_or_default()
 }
@@ -2771,5 +2779,40 @@ mod tests {
         registry.remove_confirm(&c1.request_id);
         registry.remove_confirm(&c2.request_id);
         assert!(registry.in_flight_projects().is_empty());
+    }
+
+    #[test]
+    fn tray_preview_flattens_empty_and_escaped_inline_refs_without_leaking_urls() {
+        let mut ask = AskRequest::new(
+            crate::models::MessagePrompt::new(
+                "Check [](askhuman://agent/codex:abcd1234) and [a \\] b](askhuman://agent/pi:1234)"
+                    .into(),
+                Vec::new(),
+            ),
+            Vec::new(),
+            true,
+        );
+        let preview = preview_of(&ask);
+        assert!(!preview.contains("askhuman://"), "{preview}");
+        assert!(preview.contains("[Codex]"), "{preview}");
+
+        ask.message.text = "[](askhuman://todo/a1b2c3d4)".into();
+        let todo_preview = preview_of(&ask);
+        assert!(!todo_preview.contains("askhuman://"), "{todo_preview}");
+        assert!(
+            todo_preview.contains("📌 todo (#a1b2c3d4)"),
+            "{todo_preview}"
+        );
+
+        let confirm_preview =
+            preview_plain("Approve [a \\] b](askhuman://agent/claude:abcd1234)", 60);
+        assert!(
+            !confirm_preview.contains("askhuman://"),
+            "{confirm_preview}"
+        );
+        assert!(
+            confirm_preview.contains("[Claude Code] a ] b"),
+            "{confirm_preview}"
+        );
     }
 }

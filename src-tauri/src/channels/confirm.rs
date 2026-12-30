@@ -388,10 +388,10 @@ fn dingtalk_param_map(request: &crate::models::ConfirmRequest, lang: Lang) -> se
             .collect()
     };
     let markdown = if task_input {
-        let mut value = request.detail.summary.clone();
+        let mut value = choice_cards::flatten_im_refs(&request.detail.summary).into_owned();
         if !request.detail.body_md.trim().is_empty() {
             value.push_str("\n\n");
-            value.push_str(&request.detail.body_md);
+            value.push_str(&choice_cards::flatten_im_refs(&request.detail.body_md));
         }
         value
             .lines()
@@ -1582,5 +1582,56 @@ mod tests {
         assert!(options[1]["md"].as_str().unwrap().contains("【TODO】"));
         assert!(!options[1]["md"].as_str().unwrap().contains("Run todo:"));
         assert!(!todo_payload["options"].as_str().unwrap().contains("Cancel"));
+    }
+
+    #[test]
+    fn dingtalk_task_input_form_flattens_todo_and_agent_refs() {
+        let request = ConfirmSpec {
+            title: "Start task".into(),
+            context: Vec::new(),
+            detail: ConfirmDetail {
+                summary: "Follow [Fix login](askhuman://todo/a1b2c3d4)".into(),
+                body_md: "- Child [Worker](askhuman://agent/codex:0195a1b2-3c4d-7e8f)".into(),
+            },
+            choices: vec![
+                ConfirmChoice {
+                    id: "start".into(),
+                    label: "Start".into(),
+                    description: String::new(),
+                    role: crate::confirm::ActionRole::Primary,
+                    variant: None,
+                },
+                ConfirmChoice {
+                    id: "cancel".into(),
+                    label: "Cancel".into(),
+                    description: String::new(),
+                    role: crate::confirm::ActionRole::Destructive,
+                    variant: None,
+                },
+            ],
+            presentation: ConfirmPresentation::SingleSelectSubmit {
+                input: Some(ConfirmInput {
+                    id: "task".into(),
+                    visible_when_action_id: "start".into(),
+                    visible_when_action_ids: Vec::new(),
+                    always_visible: false,
+                    required: true,
+                    prefix_chars_by_action_id: Default::default(),
+                    label: "Task".into(),
+                    placeholder: "Describe".into(),
+                    max_chars: 3000,
+                }),
+                submit_label: "Start task".into(),
+                default_action_id: Some("start".into()),
+            },
+            dismiss_action_id: "cancel".into(),
+        }
+        .into_request("task-ref".into(), 1, 2)
+        .unwrap();
+        let payload = dingtalk_param_map(&request, Lang::En);
+        let markdown = payload["markdown"].as_str().unwrap();
+        assert!(!markdown.contains("askhuman://"), "{markdown}");
+        assert!(markdown.contains("📌 Fix login (#a1b2c3d4)"), "{markdown}");
+        assert!(markdown.contains("[Codex] Worker"), "{markdown}");
     }
 }

@@ -13,12 +13,17 @@
 //!   (`[AgentLabel] <title>`) and no `kind == "agent"` sidecars.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::todos_view::project_id;
 use super::wire::{RefView, RequestView, SessionExchange, MAX_MESSAGE_REFS};
-use crate::agent_refs::ResolutionIndex;
+use crate::agent_refs::{AgentRefTarget, ResolutionIndex};
 use crate::todos::{RefState, TodoFile};
+
+enum FoundRef {
+    Todo(String),
+    Agent(AgentRefTarget),
+}
 
 /// The word a todo state goes by on the wire; the same as its serialized name.
 pub(crate) fn state_word(state: RefState) -> &'static str {
@@ -31,34 +36,55 @@ pub(crate) fn state_word(state: RefState) -> &'static str {
     }
 }
 
-/// Resolve both todo and agent references in `texts` into `RefView` sidecars, capped at
-/// [`MAX_MESSAGE_REFS`] total entries.
+/// Resolve both todo and agent references in `texts` into `RefView` sidecars in order of first
+/// appearance across the texts, capped at [`MAX_MESSAGE_REFS`] total entries so many refs of one
+/// kind never starve earlier refs of the other kind.
 pub fn refs_in_with(
     texts: &[&str],
     file: &TodoFile,
     now_ms: u64,
     agents: &ResolutionIndex,
 ) -> Vec<RefView> {
-    let mut out: Vec<RefView> = crate::todo_refs::ids_in(texts.iter().copied())
-        .into_iter()
-        .take(MAX_MESSAGE_REFS)
-        .map(|id| match file.locate(&id) {
-            Some(found) => RefView::todo(
-                id,
-                state_word(found.state(now_ms)),
-                Some(project_id(found.project())),
-            ),
-            None => RefView::todo(id, state_word(RefState::Gone), None),
-        })
-        .collect();
-    let remaining = MAX_MESSAGE_REFS.saturating_sub(out.len());
-    if remaining > 0 {
-        out.extend(
-            crate::agent_refs::targets_in(texts.iter().copied())
-                .into_iter()
-                .take(remaining)
-                .map(|target| agents.resolve_wire_ref(&target)),
-        );
+    let mut hits: Vec<(usize, usize, FoundRef)> = Vec::new();
+    for (text_idx, &text) in texts.iter().enumerate() {
+        if crate::todo_refs::may_contain(text) {
+            for found in crate::todo_refs::find(text) {
+                hits.push((text_idx, found.range.start, FoundRef::Todo(found.id)));
+            }
+        }
+        if crate::agent_refs::may_contain(text) {
+            for found in crate::agent_refs::find(text) {
+                hits.push((text_idx, found.range.start, FoundRef::Agent(found.target)));
+            }
+        }
+    }
+    hits.sort_by_key(|(text_idx, start, _)| (*text_idx, *start));
+    let mut seen_todos = HashSet::new();
+    let mut seen_agents = HashSet::new();
+    let mut out = Vec::new();
+    for (_, _, hit) in hits {
+        if out.len() >= MAX_MESSAGE_REFS {
+            break;
+        }
+        match hit {
+            FoundRef::Todo(id) => {
+                if seen_todos.insert(id.clone()) {
+                    out.push(match file.locate(&id) {
+                        Some(found) => RefView::todo(
+                            id,
+                            state_word(found.state(now_ms)),
+                            Some(project_id(found.project())),
+                        ),
+                        None => RefView::todo(id, state_word(RefState::Gone), None),
+                    });
+                }
+            }
+            FoundRef::Agent(target) => {
+                if seen_agents.insert(target.key()) {
+                    out.push(agents.resolve_wire_ref(&target));
+                }
+            }
+        }
     }
     out
 }
@@ -69,11 +95,11 @@ pub fn refs_in(texts: &[&str], file: &TodoFile, now_ms: u64) -> Vec<RefView> {
     refs_in_with(texts, file, now_ms, &ResolutionIndex::default())
 }
 
-/// Resolve todo and agent references against this Mac's stores, lazily building the agent
+/// Resolve todo and agent references against this Mac's stores, lazily borrowing a caller-cached
 /// [`ResolutionIndex`] only when a text actually contains `askhuman://agent/`.
-pub fn resolve_with_agent_index(
+pub fn resolve_with_agent_ref<'a>(
     texts: &[&str],
-    load_agents: impl FnOnce() -> ResolutionIndex,
+    load_agents: impl FnOnce() -> &'a ResolutionIndex,
 ) -> Vec<RefView> {
     let has_todo = texts.iter().any(|text| crate::todo_refs::may_contain(text));
     let has_agent = texts
@@ -88,17 +114,55 @@ pub fn resolve_with_agent_index(
         TodoFile::default()
     };
     let now_ms = if has_todo { crate::todos::now_ms() } else { 0 };
-    let agents = if has_agent {
-        load_agents()
+    if has_agent {
+        refs_in_with(texts, &file, now_ms, load_agents())
     } else {
-        ResolutionIndex::default()
-    };
-    refs_in_with(texts, &file, now_ms, &agents)
+        refs_in_with(texts, &file, now_ms, &ResolutionIndex::default())
+    }
+}
+
+/// Resolve todo and agent references against this Mac's stores, lazily building an owned
+/// [`ResolutionIndex`] only when a text actually contains `askhuman://agent/`.
+pub fn resolve_with_agent_index(
+    texts: &[&str],
+    load_agents: impl FnOnce() -> ResolutionIndex,
+) -> Vec<RefView> {
+    let mut owned = None;
+    resolve_with_agent_ref(texts, || owned.insert(load_agents()))
 }
 
 /// Resolve todo and agent references from disk stores (used when live daemon state is not passed).
 pub fn resolve(texts: &[&str]) -> Vec<RefView> {
     resolve_with_agent_index(texts, ResolutionIndex::load_local_from_disk)
+}
+
+fn request_texts(view: &RequestView) -> Vec<&str> {
+    let mut texts = Vec::new();
+    if let Some(ask) = view.ask.as_ref() {
+        texts.push(ask.message.text.as_str());
+        texts.extend(ask.questions.iter().map(|q| q.text.as_str()));
+    }
+    if let Some(confirm) = view.confirm.as_ref() {
+        texts.push(confirm.detail.summary.as_str());
+        texts.push(confirm.detail.body_md.as_str());
+    }
+    texts
+}
+
+/// Cheap check whether `view` carries any `todo-ref` sidecar or link text.
+pub(crate) fn request_has_todo_refs(view: &RequestView) -> bool {
+    view.refs.iter().any(|r| r.kind == "todo")
+        || request_texts(view)
+            .into_iter()
+            .any(crate::todo_refs::may_contain)
+}
+
+/// Cheap check whether `view` carries any `agent-ref` sidecar or link text.
+pub(crate) fn request_has_agent_refs(view: &RequestView) -> bool {
+    view.refs.iter().any(|r| r.kind == "agent")
+        || request_texts(view)
+            .into_iter()
+            .any(crate::agent_refs::may_contain)
 }
 
 /// Prefix of `text` of at most `max_chars` characters that never splits either a `todo-ref` or an
@@ -424,6 +488,22 @@ mod tests {
             .message
             .text
             .contains("askhuman://agent/"));
+    }
+
+    #[test]
+    fn agent_ref_before_cap_is_not_starved_by_many_todo_refs() {
+        let agent_link = crate::agent_refs::link(AgentKind::Codex, AGENT_SHORT, Some("Worker"));
+        let mut text = format!("Lead {agent_link} ");
+        for n in 0..(MAX_MESSAGE_REFS + 5) {
+            text.push_str(&link("x", &format!("todo-{n}")));
+            text.push(' ');
+        }
+        let refs = refs_in_with(&[&text], &TodoFile::default(), 0, &agents_index());
+        assert_eq!(refs.len(), MAX_MESSAGE_REFS);
+        assert_eq!(refs[0].kind, "agent");
+        assert_eq!(refs[0].id, format!("codex:{AGENT_SHORT}"));
+        assert_eq!(refs[1].kind, "todo");
+        assert_eq!(refs[1].id, "todo-0");
     }
 
     fn ask_text(view: &RequestView) -> String {
