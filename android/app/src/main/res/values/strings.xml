@@ -214,6 +214,12 @@
     <string name="agent_detail_withdrawn">Message withdrawn</string>
     <string name="agent_detail_already_read">The agent already read this message.</string>
     <string name="agent_detail_sent_no_notify">Delivered. Result notification limit reached.</string>
+    <string name="agent_ref_working">Working</string>
+    <string name="agent_ref_waiting">Waiting for your reply</string>
+    <string name="agent_ref_idle">Idle</string>
+    <string name="agent_ref_ended">Ended</string>
+    <string name="agent_ref_gone">Session not found</string>
+    <string name="agent_ref_ambiguous">Ambiguous session reference</string>
     <string name="mode_title">Away &amp; pause</string>
     <string name="mode_question">Question mode</string>
     <string name="mode_paused">AskHuman paused</string>

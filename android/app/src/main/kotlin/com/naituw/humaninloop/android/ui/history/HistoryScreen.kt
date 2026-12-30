@@ -711,11 +711,13 @@ private fun HistoryDetail(
         imageAnnotations.mapNotNull { g -> g.pictureId?.let { it to g.marks } }.toMap(),
     )
     val liveFallbackLookup by rememberUpdatedState(liveByHistoryId)
+    val openAgent by rememberUpdatedState(onOpenAgent)
     val browser = remember(backend, entry.macId, request) {
         val editor = RequestEditor(controller, RequestKey(entry.macId, request.id), context.applicationContext, Draft())
         AttachmentBrowser(
             editor, request, scope,
             onOpenTodo = { controller.postDeepLink(DeepLinkTarget.Todo(it, entry.macId)) },
+            onOpenAgent = { openAgent(it) },
             editable = { false }, historyRequestId = request.id, historyMarks = { marksByAssetId },
             historyLiveFallback = { liveFallbackLookup[it] },
         )

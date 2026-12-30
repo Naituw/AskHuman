@@ -404,6 +404,8 @@ class MockBackend(
                 } else {
                     null
                 },
+                inlineAssets = entry.request.inlineAssets,
+                refs = entry.request.refs,
             )
         }
         val titles = data.titleTimelines.find { it.macId == macId && it.agentKey == agentKey }?.changes.orEmpty()

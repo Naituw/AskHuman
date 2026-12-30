@@ -24,9 +24,13 @@ class MockBackendTest {
         api.start()
         val state = api.state
         assertEquals(2, state.value.macs.size)
-        val ask = state.value.request(STUDIO, "review")!!.view!!.ask!!
+        val reviewView = state.value.request(STUDIO, "review")!!.view!!
+        val ask = reviewView.ask!!
         assertEquals(2, ask.questions.size)
         assertTrue(ask.message.text.contains("mermaid") && ask.message.text.contains("html preview"))
+        assertTrue(ask.message.text.contains("askhuman://agent/$BUILD"))
+        assertTrue(state.value.macs.getValue(STUDIO).caps.agentRefs)
+        assertEquals(BUILD, reviewView.refs.single { it.kind == "agent" }.resolvedId)
         api.openRequest(STUDIO, "review")
         assertFalse(state.value.request(STUDIO, "review")!!.unread)
         val trace = api.fetchInlineAssetLink(STUDIO, "review", MockScenarios.traceKey)!!
@@ -36,7 +40,9 @@ class MockBackendTest {
         api.saveDraft(STUDIO, "review", Draft(listOf(DraftAnswer(text = "Canary"))))
         assertTrue(state.value.request(STUDIO, "review")!!.hasDraft)
         api.fetchSessionHistory(STUDIO, REVIEW)
-        assertEquals("baseline", state.value.sessionHistory.values.single().single().items.single().id)
+        val historyExchange = state.value.sessionHistory.values.single().single().items.single()
+        assertEquals("baseline", historyExchange.id)
+        assertTrue(historyExchange.refs.any { it.kind == "agent" && it.resolvedId == BUILD })
         val exchange = api.fetchHistoryExchange(STUDIO, "baseline")!!
         assertEquals(listOf("hist:baseline:0", "hist:baseline:1"), exchange.pictures.map { it.assetId })
         assertEquals(exchange, state.value.historyExchanges[RequestKey(STUDIO, "baseline")])

@@ -5,6 +5,7 @@ import java.net.URISyntaxException
 
 sealed interface LinkAction {
     data class TodoRef(val id: String) : LinkAction
+    data class AgentRef(val key: String, val kind: String, val id: String) : LinkAction
     data class LocalFile(val path: String, val lineStart: Long?, val lineEnd: Long?, val refKey: String) : LinkAction
     data class Localhost(val url: String, val host: String, val port: Int) : LinkAction
     data class ExternalWeb(val url: String) : LinkAction
@@ -22,8 +23,11 @@ object LinkPolicy {
         if (url.isEmpty() || url.any(Char::isISOControl)) return LinkAction.Rejected("Invalid link")
         val prefix = scheme.find(url)?.value?.lowercase()
         when (prefix) {
-            "askhuman:" -> return TodoRefs.idOfHref(url)?.let(LinkAction::TodoRef)
-                ?: LinkAction.Rejected("Invalid todo reference")
+            "askhuman:" -> {
+                TodoRefs.idOfHref(url)?.let { return LinkAction.TodoRef(it) }
+                AgentRefs.parseHref(url)?.let { return LinkAction.AgentRef(it.key, it.kind, it.id) }
+                return LinkAction.Rejected("Invalid internal reference")
+            }
             "http:", "https:" -> return web(url)
             "file:" -> if (!url.startsWith("file://", ignoreCase = true)) return LinkAction.Rejected("Invalid file URL")
             null -> Unit

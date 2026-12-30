@@ -415,7 +415,7 @@ internal suspend fun PhoneEngine.hello(id: String) {
             binary = binary, compression = compression, inlineSnapshot = inlineSnapshot,
             trafficUsage = if (direct) false else trafficUsage,
             lifecycleResults = lifecycleResults, leanWatch = leanWatch, leanAgents = leanAgents,
-            inlineAssets = inlineAssets, messageRefs = messageRefs, sessionMarks = sessionMarks,
+            inlineAssets = inlineAssets, messageRefs = messageRefs, agentRefs = agentRefs, sessionMarks = sessionMarks,
             foreground = if (direct) current.foreground else null,
         )
     }

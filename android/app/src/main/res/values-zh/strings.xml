@@ -211,6 +211,12 @@
     <string name="agent_detail_withdrawn">已撤回</string>
     <string name="agent_detail_already_read">Agent 已读取这条消息。</string>
     <string name="agent_detail_sent_no_notify">消息已发送，结果通知已达关注上限。</string>
+    <string name="agent_ref_working">工作中</string>
+    <string name="agent_ref_waiting">等待你回复</string>
+    <string name="agent_ref_idle">空闲</string>
+    <string name="agent_ref_ended">已结束</string>
+    <string name="agent_ref_gone">未找到该会话</string>
+    <string name="agent_ref_ambiguous">会话引用有歧义</string>
     <string name="mode_title">离开与暂停</string>
     <string name="mode_question">提问模式</string>
     <string name="mode_paused">已暂停接管</string>

@@ -41,6 +41,7 @@ import com.naituw.humaninloop.android.ui.theme.AskHumanColors
 import com.naituw.humaninloop.android.ui.theme.LocalMessageSurfaceColor
 import com.naituw.humaninloop.android.ui.theme.toCssRgb
 import com.naituw.humaninloop.android.webview.*
+import com.naituw.humaninloop.engine.AgentKey
 import com.naituw.humaninloop.engine.LocalPreviewTarget
 import com.naituw.humaninloop.engine.MacRuntimeState
 import com.naituw.humaninloop.engine.messageAreaText
@@ -50,6 +51,8 @@ import com.naituw.humaninloop.store.DraftAttachment
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import java.nio.ByteBuffer
@@ -96,6 +99,7 @@ internal class AttachmentBrowser(
     val request: RequestView,
     val scope: CoroutineScope,
     val onOpenTodo: (String) -> Unit,
+    val onOpenAgent: (AgentKey) -> Unit,
     private val editable: () -> Boolean,
     val historyRequestId: String? = null,
     val historyMarks: () -> Map<String, List<ImageMark>> = { emptyMap() },
@@ -158,12 +162,22 @@ internal class AttachmentBrowser(
     fun link(
         action: LinkAction, refs: List<InlineAssetRef>, parent: Document?, readOnly: Boolean,
         docLinks: DocumentLinks, cachedDocImages: MutableMap<String, AssetRef>, isDocumentImage: Boolean = false,
+        agentRefs: Map<String, AgentRefRenderEntry> = emptyMap(),
     ) {
         when (action) {
             is LinkAction.TodoRef -> {
                 parents.clear()
                 gallery = emptyList()
                 onOpenTodo(action.id)
+            }
+            is LinkAction.AgentRef -> when (val decision = AgentRefResolver.decideTap(agentRefs[action.key])) {
+                is AgentRefTapDecision.OpenAgent -> {
+                    parents.clear()
+                    gallery = emptyList()
+                    onOpenAgent(AgentKey(macId, decision.resolvedId))
+                }
+                AgentRefTapDecision.Ambiguous -> notice(R.string.agent_ref_ambiguous)
+                AgentRefTapDecision.Gone -> notice(R.string.agent_ref_gone)
             }
             is LinkAction.ExternalWeb -> external = action.url
             is LinkAction.Localhost -> {
@@ -459,11 +473,37 @@ internal fun RequestMarkdown(
     val assets = if (links && projectFileLinks) docLinks.refs else inlineAssets
     val images = remember(assets) { InlineImages(assets) }
     val tableSurface = LocalMessageSurfaceColor.current?.toCssRgb().orEmpty()
-    val options = remember(assets, refs, links, parent, tableSurface) {
+    val agentRefsFlow = remember(editor.controller, mac.macId, refs, source) {
+        editor.controller.state
+            .map { engineState ->
+                val online = engineState.macs[mac.macId]?.online ?: false
+                AgentRefResolver.merge(refs, engineState.agents[mac.macId].orEmpty(), online, source)
+            }
+            .distinctUntilChanged()
+    }
+    val agentRefs by agentRefsFlow.collectAsState(
+        initial = AgentRefResolver.merge(
+            refs,
+            editor.controller.state.value.agents[mac.macId].orEmpty(),
+            editor.controller.state.value.macs[mac.macId]?.online ?: mac.online,
+            source,
+        ),
+    )
+    val agentRefStrings = mapOf(
+        "agentWorking" to stringResource(R.string.agent_ref_working),
+        "agentWaiting" to stringResource(R.string.agent_ref_waiting),
+        "agentIdle" to stringResource(R.string.agent_ref_idle),
+        "agentEnded" to stringResource(R.string.agent_ref_ended),
+        "agentGone" to stringResource(R.string.agent_ref_gone),
+        "agentAmbiguous" to stringResource(R.string.agent_ref_ambiguous),
+    )
+    val options = remember(assets, refs, agentRefs, links, parent, tableSurface, agentRefStrings) {
         WebMarkdownOptions(inlineRefs = assets, assetProvider = images, inlineAutoUpgrade = true,
             attachmentLinks = links, projectFileLinks = projectFileLinks,
             todoRefs = refs.filter { it.kind == "todo" }.associate { it.id to it.state },
-            tableSurface = tableSurface)
+            agentRefs = agentRefs,
+            tableSurface = tableSurface,
+            strings = agentRefStrings)
     }
     val textGroup = target?.let { editor.group(it) } as? AttachmentAnnotationGroup.Text
     val notes = when {
@@ -493,10 +533,10 @@ internal fun RequestMarkdown(
         annotations = MarkdownAnnotations(enabled, notes, pending, attachment, editor.draft.annotationCount,
             canEdit && message && mac.caps.htmlAnnotations, htmlCounts, inlineCounts),
         callbacks = WebMarkdownCallbacks(
-            onLink = { browser.link(it, assets, parent, readOnly, docLinks, resolvedDocImages) },
+            onLink = { browser.link(it, assets, parent, readOnly, docLinks, resolvedDocImages, agentRefs = agentRefs) },
             onInlineAssetTap = { action, isDocImage ->
                 browser.link(action, assets, parent, readOnly, isDocumentImage = isDocImage,
-                    docLinks = docLinks, cachedDocImages = resolvedDocImages)
+                    docLinks = docLinks, cachedDocImages = resolvedDocImages, agentRefs = agentRefs)
             },
             onSettled = onSettled, onFind = find.onResult, onAddAnnotation = { pending = it },
             onNoteTap = { id ->

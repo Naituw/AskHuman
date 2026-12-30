@@ -90,6 +90,7 @@ data class Caps(
     val attachmentImages: Boolean = false,
     val inlineAssets: Boolean = false,
     val messageRefs: Boolean = false,
+    val agentRefs: Boolean = false,
     val sessionMarks: Boolean = false,
     val localTransfer: Boolean = false,
 )
@@ -163,6 +164,7 @@ data class Hello(
     val inlineSnapshot: Boolean = false,
     val inlineAssets: Boolean = false,
     val messageRefs: Boolean = false,
+    val agentRefs: Boolean = false,
     val sessionMarks: Boolean = false,
     val deviceKind: String? = null,
     val receivePaused: Boolean = false,
@@ -395,6 +397,10 @@ data class RefView(
     val id: String,
     val state: String,
     val project: String? = null,
+    val resolvedId: String? = null,
+    val agentKind: String? = null,
+    val title: String? = null,
+    val ambiguous: Boolean? = null,
 )
 
 @Serializable
@@ -1348,6 +1354,7 @@ data class SessionHistoryGet(
     val pictures: Boolean = false,
     val inlineAssets: Boolean = false,
     val refs: Boolean = false,
+    val agentRefs: Boolean = false,
 ) : WireMessage
 
 @Serializable
@@ -1429,6 +1436,7 @@ data class HistoryExchangeGet(
     val id: String,
     val inlineAssets: Boolean = false,
     val refs: Boolean = false,
+    val agentRefs: Boolean = false,
 ) : WireMessage
 
 @Serializable

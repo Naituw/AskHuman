@@ -32,6 +32,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -45,6 +46,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.viewinterop.AndroidView
+import com.naituw.humaninloop.android.R
+import com.naituw.humaninloop.markdown.AgentRefs
 import com.naituw.humaninloop.markdown.InlineRefKey
 import com.naituw.humaninloop.markdown.Inlines
 import com.naituw.humaninloop.markdown.LinkAction
@@ -67,6 +70,14 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlin.math.roundToInt
 
+data class AgentRefRenderEntry(
+    val agentKind: String,
+    val title: String?,
+    val state: String,
+    val resolvedId: String?,
+    val ambiguous: Boolean = false,
+)
+
 data class WebMarkdownOptions(
     val inlineRefs: List<InlineAssetRef> = emptyList(),
     val assetProvider: InlineAssetProvider? = null,
@@ -74,6 +85,7 @@ data class WebMarkdownOptions(
     val attachmentLinks: Boolean = false,
     val projectFileLinks: Boolean = false,
     val todoRefs: Map<String, String> = emptyMap(),
+    val agentRefs: Map<String, AgentRefRenderEntry> = emptyMap(),
     val tableSurface: String = "",
     val strings: Map<String, String> = emptyMap(),
 ) {
@@ -255,6 +267,17 @@ internal data class MarkdownInput(
             put("attachmentLinks", options.attachmentLinks)
             put("projectFileLinks", options.projectFileLinks)
             put("todoRefs", JsonObject(options.todoRefs.mapValues { JsonPrimitive(it.value) }))
+            put("agentRefs", buildJsonObject {
+                for ((key, entry) in options.agentRefs) {
+                    put(key, buildJsonObject {
+                        put("agentKind", entry.agentKind)
+                        put("title", entry.title?.let(::JsonPrimitive) ?: JsonNull)
+                        put("state", entry.state)
+                        put("resolvedId", entry.resolvedId?.let(::JsonPrimitive) ?: JsonNull)
+                        put("ambiguous", entry.ambiguous)
+                    })
+                }
+            })
             put("tableSurface", options.tableSurface)
             put("notes", annotations.noteList())
             put("pending", annotations.anchor())
@@ -288,7 +311,12 @@ private fun Map<String, Int>.json() = JsonObject(mapValues { JsonPrimitive(it.va
 
 // render.js supplies English defaults for all other keys.
 private fun labels(chinese: Boolean) = if (!chinese) {
-    mapOf("copy" to "Copy", "expand" to "Expand", "todoGone" to "Unavailable")
+    mapOf(
+        "copy" to "Copy", "expand" to "Expand", "todoGone" to "Unavailable",
+        "agentWorking" to "Working", "agentWaiting" to "Waiting for your reply",
+        "agentIdle" to "Idle", "agentEnded" to "Ended",
+        "agentGone" to "Session not found", "agentAmbiguous" to "Ambiguous session reference",
+    )
 } else {
     mapOf(
         "copy" to "复制", "imageUnavailable" to "无法显示图片", "wrap" to "换行", "card" to "卡片",
@@ -301,6 +329,8 @@ private fun labels(chinese: Boolean) = if (!chinese) {
         "htmlTooLarge" to "HTML 预览超过 256 KB，显示源码", "htmlTooMany" to "自动预览已达上限，点按预览",
         "todoPending" to "待办", "todoClaimed" to "进行中", "todoWaiting" to "等待你回复",
         "todoDone" to "已完成", "todoGone" to "不可用",
+        "agentWorking" to "工作中", "agentWaiting" to "等待你回复", "agentIdle" to "空闲",
+        "agentEnded" to "已结束", "agentGone" to "未找到该会话", "agentAmbiguous" to "会话引用有歧义",
     )
 }
 
@@ -362,6 +392,17 @@ fun WebMarkdownView(
         val chinese = LocalConfiguration.current.locales[0].language == "zh"
         val fontScale = LocalConfiguration.current.fontScale
         val density = LocalDensity.current.density
+        val localizedAgentStrings = mapOf(
+            "agentWorking" to stringResource(R.string.agent_ref_working),
+            "agentWaiting" to stringResource(R.string.agent_ref_waiting),
+            "agentIdle" to stringResource(R.string.agent_ref_idle),
+            "agentEnded" to stringResource(R.string.agent_ref_ended),
+            "agentGone" to stringResource(R.string.agent_ref_gone),
+            "agentAmbiguous" to stringResource(R.string.agent_ref_ambiguous),
+        )
+        val resolvedOptions = remember(options, localizedAgentStrings) {
+            options.copy(strings = localizedAgentStrings + options.strings)
+        }
         var viewport by remember { mutableStateOf(ImageViewport()) }
         var impatient by remember { mutableStateOf(false) }
         var animateHeight by remember { mutableStateOf(false) }
@@ -417,7 +458,7 @@ fun WebMarkdownView(
                 update = { view ->
                     if (view is MarkdownPage) {
                         view.update(
-                            MarkdownInput(source, options, widthDp, dark, chinese, fontScale),
+                            MarkdownInput(source, resolvedOptions, widthDp, dark, chinese, fontScale),
                             annotations, viewport, findController, callbacks,
                             height = { measured, settled ->
                                 // Commit the first layout while transparent and animate later diagram and image resizes.
@@ -451,14 +492,23 @@ private fun NativeMarkdownView(
 ) {
     val blocks = remember(source) { NativeMarkdown.parse(source) }
     val accent = MaterialTheme.colorScheme.primary
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val text = buildAnnotatedString {
-        appendBlocks(blocks, accent) { href -> callbacks.onLink(options.classifyInlineLink(href)) }
+        appendBlocks(blocks, accent, muted, options.agentRefs) { href ->
+            callbacks.onLink(options.classifyInlineLink(href))
+        }
     }
     SelectionContainer(modifier.fillMaxWidth()) { Text(text, style = MaterialTheme.typography.bodyLarge) }
     LaunchedEffect(Unit) { callbacks.onSettled() }
 }
 
-private fun AnnotatedString.Builder.appendBlocks(blocks: List<MarkdownBlock>, accent: Color, link: (String) -> Unit) {
+private fun AnnotatedString.Builder.appendBlocks(
+    blocks: List<MarkdownBlock>,
+    accent: Color,
+    muted: Color,
+    agentRefs: Map<String, AgentRefRenderEntry>,
+    link: (String) -> Unit,
+) {
     fun inline(nodes: Inlines) {
         for (node in nodes) {
             when (node) {
@@ -470,8 +520,28 @@ private fun AnnotatedString.Builder.appendBlocks(blocks: List<MarkdownBlock>, ac
                 is MarkdownInline.Strike -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
                     inline(node.content)
                 }
-                is MarkdownInline.Link -> withLink(LinkAnnotation.Clickable(node.href) { link(node.href) }) {
-                    withStyle(SpanStyle(color = accent, textDecoration = TextDecoration.Underline)) { inline(node.label) }
+                is MarkdownInline.Link -> {
+                    val agentTarget = AgentRefs.parseHref(node.href)
+                    if (agentTarget != null) {
+                        val entry = agentRefs[agentTarget.key]
+                        val liveTitle = entry?.takeIf { !it.ambiguous }?.title?.takeIf { it.isNotBlank() }
+                        val clickable = entry != null && entry.state != "gone" && !entry.ambiguous && !entry.resolvedId.isNullOrBlank()
+                        val style = when {
+                            !clickable -> SpanStyle(color = muted)
+                            entry?.state == "ended" -> SpanStyle(color = muted, textDecoration = TextDecoration.Underline)
+                            else -> SpanStyle(color = accent, textDecoration = TextDecoration.Underline)
+                        }
+                        withLink(LinkAnnotation.Clickable(node.href) { link(node.href) }) {
+                            withStyle(style) {
+                                if (liveTitle != null) append(liveTitle)
+                                else inline(node.label)
+                            }
+                        }
+                    } else {
+                        withLink(LinkAnnotation.Clickable(node.href) { link(node.href) }) {
+                            withStyle(SpanStyle(color = accent, textDecoration = TextDecoration.Underline)) { inline(node.label) }
+                        }
+                    }
                 }
             }
         }
@@ -488,7 +558,7 @@ private fun AnnotatedString.Builder.appendBlocks(blocks: List<MarkdownBlock>, ac
             MarkdownBlock.Rule -> append("────────")
             is MarkdownBlock.Quote -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
                 append("│ ")
-                appendBlocks(block.blocks, accent, link)
+                appendBlocks(block.blocks, accent, muted, agentRefs, link)
             }
             is MarkdownBlock.ListBlock -> block.items.forEachIndexed { number, item ->
                 if (number > 0) append("\n")
@@ -497,7 +567,7 @@ private fun AnnotatedString.Builder.appendBlocks(blocks: List<MarkdownBlock>, ac
                     false -> "☐ "
                     null -> if (block.ordered) "${block.start + number}. " else "• "
                 })
-                appendBlocks(item.blocks, accent, link)
+                appendBlocks(item.blocks, accent, muted, agentRefs, link)
             }
             is MarkdownBlock.Table -> (listOf(block.header) + block.rows).forEachIndexed { row, cells ->
                 if (row > 0) append("\n")

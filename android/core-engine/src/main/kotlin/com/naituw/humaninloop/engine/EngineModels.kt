@@ -22,6 +22,7 @@ data class FeatureCapabilities(
     val leanAgents: Boolean = true,
     val leanWatch: Boolean = true,
     val messageRefs: Boolean = true,
+    val agentRefs: Boolean = true,
     val sessionMarks: Boolean = true,
 ) {
     internal fun available(caps: Caps): Caps = when (this) {
@@ -32,16 +33,16 @@ data class FeatureCapabilities(
             pushProbe = caps.pushProbe, unifiedPush = caps.unifiedPush,
         )
         M2 -> caps.copy(todos = false, answerTodos = false, sessionHistory = false, historyPictures = false,
-            messageRefs = false, sessionMarks = false)
+            messageRefs = false, agentRefs = false, sessionMarks = false)
         else -> caps
     }
 
     companion object {
         val M1 = FeatureCapabilities(
             inlineAssets = false, lifecycleResults = false, leanAgents = false,
-            leanWatch = false, messageRefs = false, sessionMarks = false,
+            leanWatch = false, messageRefs = false, agentRefs = false, sessionMarks = false,
         )
-        val M2 = FeatureCapabilities(messageRefs = false, sessionMarks = false)
+        val M2 = FeatureCapabilities(messageRefs = false, agentRefs = false, sessionMarks = false)
         val FULL = FeatureCapabilities()
     }
 }

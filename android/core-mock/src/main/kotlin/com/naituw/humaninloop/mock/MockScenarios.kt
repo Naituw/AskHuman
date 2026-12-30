@@ -25,7 +25,7 @@ object MockScenarios {
         todos = true, answerTodos = true, away = true, annotations = true, attachmentAnnotations = true,
         htmlAnnotations = true, notes = true, batchNoteAck = true, sessionHistory = true, historyPictures = true,
         leanAgents = true, binary = true, assetPreview = true, htmlBlocks = true, attachmentLinks = true,
-        attachmentImages = true, inlineAssets = true, messageRefs = true, sessionMarks = true,
+        attachmentImages = true, inlineAssets = true, messageRefs = true, agentRefs = true, sessionMarks = true,
     )
 
     internal val files = mapOf(
@@ -187,7 +187,7 @@ object MockScenarios {
     private val report = """
         ## Cold launch results
 
-        Deferring the index cut first display time by **32%**. The [raw trace](trace.csv) includes both runs.
+        Deferring the index cut first display time by **32%**. The [raw trace](trace.csv) includes both runs, validated with [Verify offline cache](askhuman://agent/claude:build).
 
         | Metric | Before | After |
         | --- | ---: | ---: |
@@ -264,6 +264,36 @@ object MockScenarios {
                 id, kind, nowMs - age, ref, project, "cli", hash, sessionTitle = agent.title, agentKey = agent.key,
                 sessionInfo = RequestSessionInfo(model = "Default", workspace = "SampleApp"), ask = ask, confirm = confirm,
                 inlineAssets = if (id == "review") listOf(InlineAssetRef(listOf(traceKey), InlineAssetStatus.FILE, trace)) else emptyList(),
+                refs = when (id) {
+                    "review" -> listOf(
+                        RefView(
+                            kind = "agent",
+                            id = BUILD,
+                            state = "working",
+                            resolvedId = BUILD,
+                            agentKind = "claude",
+                            title = build.title,
+                        ),
+                    )
+                    "baseline" -> listOf(
+                        RefView(
+                            kind = "agent",
+                            id = BUILD,
+                            state = "working",
+                            resolvedId = BUILD,
+                            agentKind = "claude",
+                            title = build.title,
+                        ),
+                        RefView(
+                            kind = "agent",
+                            id = "codex:deadbeef",
+                            state = "gone",
+                            agentKind = "codex",
+                            title = "Old benchmark",
+                        ),
+                    )
+                    else -> emptyList()
+                },
                 popupKind = if (confirm != null) "permission" else null,
             )
             return InboxItem(mac, RequestSummary(id, kind, project, ref, view.createdAt, PreviewLine.make(text),
@@ -304,7 +334,7 @@ object MockScenarios {
             review,
             3_600_000,
             ask.copy(message = MessageView(
-                "Record a baseline?",
+                "Record a baseline with [Verify offline cache](askhuman://agent/claude:build) (superseding [Old benchmark](askhuman://agent/codex:deadbeef))?",
                 listOf(
                     file("shot-launch", "cold-launch.png", "image/png", preview = true),
                     file("shot-flame", "flamegraph.png", "image/png"),
