@@ -45,6 +45,7 @@ import com.naituw.humaninloop.android.ui.request.AttachmentBrowser
 import com.naituw.humaninloop.android.ui.request.AttachmentDialogs
 import com.naituw.humaninloop.android.ui.request.Document
 import com.naituw.humaninloop.android.ui.request.FindText
+import com.naituw.humaninloop.android.ui.request.InlineMarkdownText
 import com.naituw.humaninloop.android.ui.request.LocalPageSearch
 import com.naituw.humaninloop.android.ui.request.NoteBadge
 import com.naituw.humaninloop.android.ui.request.NoteReceivedChip
@@ -521,7 +522,17 @@ private fun Responses(
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        SelectionContainer { FindText(summary, style = MaterialTheme.typography.bodyLarge) }
+                        SelectionContainer {
+                            InlineMarkdownText(
+                                source = summary,
+                                browser = browser,
+                                mac = mac,
+                                inlineAssets = inlineRefs,
+                                refs = refs,
+                                readOnly = true,
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                        }
                     }
                 }
                 if (body.isNotEmpty()) {
@@ -563,7 +574,21 @@ private fun Responses(
                 "${stringResource(R.string.inbox_kind_question)} ${index + 1}",
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (ask?.isDirectAsk != true) FindText(question.text, style = MaterialTheme.typography.titleMedium)
+            if (ask?.isDirectAsk != true) {
+                if (ask?.isMarkdown != false) {
+                    InlineMarkdownText(
+                        source = question.text,
+                        browser = browser,
+                        mac = mac,
+                        inlineAssets = inlineRefs,
+                        refs = refs,
+                        readOnly = true,
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                } else {
+                    FindText(question.text, style = MaterialTheme.typography.titleMedium)
+                }
+            }
             question.options.forEachIndexed { optionIndex, option ->
                 OptionRow(option.text, optionIndex in answer?.sel.orEmpty())
             }

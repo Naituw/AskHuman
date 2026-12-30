@@ -55,6 +55,7 @@ import com.naituw.humaninloop.markdown.LinkPolicy
 import com.naituw.humaninloop.markdown.MarkdownBlock
 import com.naituw.humaninloop.markdown.MarkdownInline
 import com.naituw.humaninloop.markdown.NativeMarkdown
+import com.naituw.humaninloop.markdown.TodoRefs
 import com.naituw.humaninloop.protocol.InlineAssetRef
 import com.naituw.humaninloop.protocol.InlineAssetStatus
 import com.naituw.humaninloop.protocol.MAX_ANNOTATIONS
@@ -493,13 +494,38 @@ private fun NativeMarkdownView(
     val blocks = remember(source) { NativeMarkdown.parse(source) }
     val accent = MaterialTheme.colorScheme.primary
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    val text = buildAnnotatedString {
-        appendBlocks(blocks, accent, muted, options.agentRefs) { href ->
-            callbacks.onLink(options.classifyInlineLink(href))
-        }
+    val text = buildNativeMarkdownText(blocks, accent, muted, options.agentRefs, options.todoRefs) { href ->
+        callbacks.onLink(options.classifyInlineLink(href))
     }
     SelectionContainer(modifier.fillMaxWidth()) { Text(text, style = MaterialTheme.typography.bodyLarge) }
     LaunchedEffect(Unit) { callbacks.onSettled() }
+}
+
+internal fun buildNativeMarkdownText(
+    source: String,
+    accent: Color,
+    muted: Color,
+    agentRefs: Map<String, AgentRefRenderEntry> = emptyMap(),
+    todoRefs: Map<String, String> = emptyMap(),
+    onLink: (String) -> Unit,
+): AnnotatedString = buildNativeMarkdownText(
+    blocks = NativeMarkdown.parse(source),
+    accent = accent,
+    muted = muted,
+    agentRefs = agentRefs,
+    todoRefs = todoRefs,
+    onLink = onLink,
+)
+
+internal fun buildNativeMarkdownText(
+    blocks: List<MarkdownBlock>,
+    accent: Color,
+    muted: Color,
+    agentRefs: Map<String, AgentRefRenderEntry> = emptyMap(),
+    todoRefs: Map<String, String> = emptyMap(),
+    onLink: (String) -> Unit,
+): AnnotatedString = buildAnnotatedString {
+    appendBlocks(blocks, accent, muted, agentRefs, todoRefs, onLink)
 }
 
 private fun AnnotatedString.Builder.appendBlocks(
@@ -507,6 +533,7 @@ private fun AnnotatedString.Builder.appendBlocks(
     accent: Color,
     muted: Color,
     agentRefs: Map<String, AgentRefRenderEntry>,
+    todoRefs: Map<String, String>,
     link: (String) -> Unit,
 ) {
     fun inline(nodes: Inlines) {
@@ -522,23 +549,48 @@ private fun AnnotatedString.Builder.appendBlocks(
                 }
                 is MarkdownInline.Link -> {
                     val agentTarget = AgentRefs.parseHref(node.href)
-                    if (agentTarget != null) {
-                        val entry = agentRefs[agentTarget.key]
-                        val liveTitle = entry?.takeIf { !it.ambiguous }?.title?.takeIf { it.isNotBlank() }
-                        val clickable = entry != null && entry.state != "gone" && !entry.ambiguous && !entry.resolvedId.isNullOrBlank()
-                        val style = when {
-                            !clickable -> SpanStyle(color = muted)
-                            entry?.state == "ended" -> SpanStyle(color = muted, textDecoration = TextDecoration.Underline)
-                            else -> SpanStyle(color = accent, textDecoration = TextDecoration.Underline)
-                        }
-                        withLink(LinkAnnotation.Clickable(node.href) { link(node.href) }) {
-                            withStyle(style) {
-                                if (liveTitle != null) append(liveTitle)
-                                else inline(node.label)
+                    val todoId = if (agentTarget == null) TodoRefs.idOfHref(node.href) else null
+                    when {
+                        agentTarget != null -> {
+                            val entry = agentRefs[agentTarget.key]
+                            val liveTitle = entry?.takeIf { !it.ambiguous }?.title?.takeIf { it.isNotBlank() }
+                            val clickable = entry != null && entry.state != "gone" && !entry.ambiguous && !entry.resolvedId.isNullOrBlank()
+                            val style = when {
+                                !clickable -> SpanStyle(color = muted, background = muted.copy(alpha = 0.08f))
+                                entry?.state == "ended" -> SpanStyle(
+                                    color = muted,
+                                    background = muted.copy(alpha = 0.10f),
+                                    textDecoration = TextDecoration.Underline,
+                                )
+                                else -> SpanStyle(
+                                    color = accent,
+                                    background = accent.copy(alpha = 0.10f),
+                                    fontWeight = FontWeight.Medium,
+                                    textDecoration = TextDecoration.Underline,
+                                )
+                            }
+                            withLink(LinkAnnotation.Clickable(node.href) { link(node.href) }) {
+                                withStyle(style) {
+                                    if (liveTitle != null) append(liveTitle)
+                                    else inline(node.label)
+                                }
                             }
                         }
-                    } else {
-                        withLink(LinkAnnotation.Clickable(node.href) { link(node.href) }) {
+                        todoId != null -> {
+                            val todoState = todoRefs[todoId]
+                            val mutedTodo = todoState == "done" || todoState == "gone"
+                            val tint = if (mutedTodo) muted else accent
+                            val style = SpanStyle(
+                                color = tint,
+                                background = tint.copy(alpha = 0.10f),
+                                fontWeight = if (mutedTodo) null else FontWeight.Medium,
+                                textDecoration = TextDecoration.Underline,
+                            )
+                            withLink(LinkAnnotation.Clickable(node.href) { link(node.href) }) {
+                                withStyle(style) { inline(node.label) }
+                            }
+                        }
+                        else -> withLink(LinkAnnotation.Clickable(node.href) { link(node.href) }) {
                             withStyle(SpanStyle(color = accent, textDecoration = TextDecoration.Underline)) { inline(node.label) }
                         }
                     }
@@ -558,7 +610,7 @@ private fun AnnotatedString.Builder.appendBlocks(
             MarkdownBlock.Rule -> append("────────")
             is MarkdownBlock.Quote -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
                 append("│ ")
-                appendBlocks(block.blocks, accent, muted, agentRefs, link)
+                appendBlocks(block.blocks, accent, muted, agentRefs, todoRefs, link)
             }
             is MarkdownBlock.ListBlock -> block.items.forEachIndexed { number, item ->
                 if (number > 0) append("\n")
@@ -567,7 +619,7 @@ private fun AnnotatedString.Builder.appendBlocks(
                     false -> "☐ "
                     null -> if (block.ordered) "${block.start + number}. " else "• "
                 })
-                appendBlocks(item.blocks, accent, muted, agentRefs, link)
+                appendBlocks(item.blocks, accent, muted, agentRefs, todoRefs, link)
             }
             is MarkdownBlock.Table -> (listOf(block.header) + block.rows).forEachIndexed { row, cells ->
                 if (row > 0) append("\n")

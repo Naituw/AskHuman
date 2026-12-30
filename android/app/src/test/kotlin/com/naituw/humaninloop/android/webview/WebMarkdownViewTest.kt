@@ -1,8 +1,13 @@
 package com.naituw.humaninloop.android.webview
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.LinkAnnotation
 import com.naituw.humaninloop.android.ui.request.documentRefs
+import com.naituw.humaninloop.android.ui.request.highlightMatches
+import com.naituw.humaninloop.markdown.FindMatcher
 import com.naituw.humaninloop.markdown.InlineRefKey
 import com.naituw.humaninloop.markdown.LinkAction
+import com.naituw.humaninloop.markdown.LinkPolicy
 import com.naituw.humaninloop.protocol.InlineAssetRef
 import com.naituw.humaninloop.protocol.InlineAssetStatus
 import kotlinx.serialization.json.buildJsonObject
@@ -160,5 +165,61 @@ class WebMarkdownViewTest {
         assertEquals("b.png", links.imageDisplayNames[bKey])
         assertTrue(traceKey in links.linkRefKeys)
         assertTrue(traceKey !in links.imageRefKeys)
+    }
+
+    @Test
+    fun inlineMarkdownRendersAgentAndTodoRefsWithoutLeakingUrlsAndPreservesSearchAndLinks() {
+        val source = "Review [Old label](askhuman://agent/codex:0195a1b2-3c4d-7e8f), " +
+            "[Ambiguous](askhuman://agent/claude:abcd), " +
+            "[Ship fix](askhuman://todo/t1), and [Bad](askhuman://agent/unknown:abcd1234)?"
+        val agentRefs = mapOf(
+            "codex:0195a1b2-3c4d-7e8f" to AgentRefRenderEntry(
+                agentKind = "codex",
+                title = "Latest live title",
+                state = "working",
+                resolvedId = "codex:0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b",
+                ambiguous = false,
+            ),
+            "claude:abcd" to AgentRefRenderEntry(
+                agentKind = "claude",
+                title = "Must not show",
+                state = "gone",
+                resolvedId = null,
+                ambiguous = true,
+            ),
+        )
+        val clicked = mutableListOf<String>()
+        val annotated = buildNativeMarkdownText(
+            source = source,
+            accent = Color.Blue,
+            muted = Color.Gray,
+            agentRefs = agentRefs,
+            todoRefs = mapOf("t1" to "pending"),
+            onLink = { clicked.add(it) },
+        )
+
+        assertEquals("Review Latest live title, Ambiguous, Ship fix, and Bad?", annotated.text)
+        assertTrue("askhuman://" !in annotated.text)
+
+        val hits = FindMatcher.ranges("live title", annotated.text)
+        assertEquals(1, hits.size)
+        val highlighted = highlightMatches(annotated, hits, active = 0)
+        assertEquals(annotated.text, highlighted.text)
+
+        val linkRanges = highlighted.getLinkAnnotations(0, highlighted.length)
+        assertEquals(4, linkRanges.size)
+        linkRanges.forEach { range ->
+            val clickable = range.item as LinkAnnotation.Clickable
+            clickable.linkInteractionListener?.onClick(clickable)
+        }
+        assertEquals(
+            listOf(
+                LinkAction.AgentRef("codex:0195a1b2-3c4d-7e8f", "codex", "0195a1b2-3c4d-7e8f"),
+                LinkAction.AgentRef("claude:abcd", "claude", "abcd"),
+                LinkAction.TodoRef("t1"),
+                LinkAction.Rejected("Invalid internal reference"),
+            ),
+            clicked.map { LinkPolicy.classify(it) },
+        )
     }
 }

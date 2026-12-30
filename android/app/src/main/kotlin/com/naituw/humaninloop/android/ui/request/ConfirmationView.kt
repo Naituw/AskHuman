@@ -126,7 +126,17 @@ internal fun ConfirmationView(
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    SelectionContainer { FindText(summary, style = MaterialTheme.typography.bodyLarge) }
+                    SelectionContainer {
+                        InlineMarkdownText(
+                            source = summary,
+                            browser = browser,
+                            mac = mac,
+                            inlineAssets = browser.request.inlineAssets,
+                            refs = browser.request.refs,
+                            readOnly = true,
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                    }
                 }
             }
             if (body.isNotEmpty()) {

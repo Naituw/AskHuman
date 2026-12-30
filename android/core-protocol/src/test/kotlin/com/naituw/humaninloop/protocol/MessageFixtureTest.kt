@@ -216,11 +216,12 @@ class MessageFixtureTest {
         assertEquals(RefView("todo", "t1", "pending", project = "p1"), todoRef)
         assertEquals(todoJson, WireCodec.json.encodeToJsonElement(todoRef))
 
-        // Agent RefView normal round-trip (omitting project and null ambiguous).
+        // Agent RefView normal round-trip (omitting project and false ambiguous).
         val agentJson = Json.parseToJsonElement(
             """{"kind":"agent","id":"codex:0195a1b2-3c4d-7e8f","state":"working","resolvedId":"codex:0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b","agentKind":"codex","title":"Fix login test"}""",
         )
         val agentRef = WireCodec.json.decodeFromJsonElement<RefView>(agentJson)
+        assertFalse(agentRef.ambiguous)
         assertEquals(
             RefView(
                 kind = "agent",
@@ -229,10 +230,23 @@ class MessageFixtureTest {
                 resolvedId = "codex:0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b",
                 agentKind = "codex",
                 title = "Fix login test",
+                ambiguous = false,
             ),
             agentRef,
         )
         assertEquals(agentJson, WireCodec.json.encodeToJsonElement(agentRef))
+        // Explicit "ambiguous": false decodes to false and omits the default on wire re-encode.
+        val explicitFalseJson = Json.parseToJsonElement(
+            """{"kind":"agent","id":"codex:0195a1b2-3c4d-7e8f","state":"working","resolvedId":"codex:0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b","agentKind":"codex","title":"Fix login test","ambiguous":false}""",
+        )
+        assertEquals(agentRef, WireCodec.json.decodeFromJsonElement<RefView>(explicitFalseJson))
+        assertEquals(agentJson, WireCodec.json.encodeToJsonElement(WireCodec.json.decodeFromJsonElement<RefView>(explicitFalseJson)))
+
+        // Local-store JSON (encodeDefaults = true) persists boolean false, never null.
+        val storeJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        val persisted = storeJson.encodeToJsonElement(agentRef).jsonObject
+        assertEquals("false", persisted["ambiguous"]?.jsonPrimitive?.content)
+        assertEquals(agentRef, storeJson.decodeFromJsonElement<RefView>(persisted))
 
         // Agent RefView ambiguous round-trip (omitting resolvedId and title).
         val ambiguousJson = Json.parseToJsonElement(

@@ -4,6 +4,7 @@ import com.naituw.humaninloop.android.webview.AgentRefRenderEntry
 import com.naituw.humaninloop.markdown.AgentRefs
 import com.naituw.humaninloop.protocol.AgentView
 import com.naituw.humaninloop.protocol.RefView
+import java.util.Locale
 
 internal sealed interface AgentRefTapDecision {
     data class OpenAgent(val resolvedId: String) : AgentRefTapDecision
@@ -23,6 +24,21 @@ internal object AgentRefResolver {
         macOnline: Boolean = true,
         source: String = "",
     ): Map<String, AgentRefRenderEntry> {
+        val sourceTargets = if (source.isEmpty()) emptyList() else AgentRefs.find(source).map { it.target }
+        return merge(refs, liveAgents, macOnline, sourceTargets)
+    }
+
+    /**
+     * Overload accepting pre-parsed [sourceTargets] so Compose callers avoid rescanning Markdown
+     * on unrelated [EngineState] emissions.
+     */
+    fun merge(
+        refs: List<RefView>,
+        liveAgents: Map<String, AgentView>,
+        macOnline: Boolean = true,
+        sourceTargets: List<AgentRefs.Target>,
+    ): Map<String, AgentRefRenderEntry> {
+        if (sourceTargets.isEmpty() && refs.none { it.kind == "agent" }) return emptyMap()
         val activeAgents = if (macOnline) liveAgents else emptyMap()
         val result = linkedMapOf<String, AgentRefRenderEntry>()
 
@@ -32,17 +48,14 @@ internal object AgentRefResolver {
             val key = parsed?.key ?: ref.id
             val kind = ref.agentKind?.let(AgentRefs::normalizeKind)
                 ?: parsed?.kind
-                ?: ref.id.substringBefore(':').lowercase()
+                ?: ref.id.substringBefore(':').lowercase(Locale.ROOT)
             val idPrefix = parsed?.id ?: ref.id.substringAfter(':', "")
             result[key] = resolvePinnedRef(ref, kind, idPrefix, activeAgents)
         }
 
-        if (source.isNotEmpty()) {
-            for (found in AgentRefs.find(source)) {
-                val target = found.target
-                if (target.key in result) continue
-                result[target.key] = resolveUnpinnedTarget(target.kind, target.id, activeAgents)
-            }
+        for (target in sourceTargets) {
+            if (target.key in result) continue
+            result[target.key] = resolveUnpinnedTarget(target.kind, target.id, activeAgents)
         }
 
         return result
@@ -62,7 +75,7 @@ internal object AgentRefResolver {
         liveAgents: Map<String, AgentView>,
     ): AgentRefRenderEntry {
         // Ambiguous prefix resolution is fail-closed: never guess from a subset of live agents.
-        if (ref.ambiguous == true) {
+        if (ref.ambiguous) {
             return AgentRefRenderEntry(
                 agentKind = kind,
                 title = null,
@@ -172,7 +185,7 @@ internal object AgentRefResolver {
     }
 
     private fun agentKindMatches(agent: AgentView, kind: String): Boolean =
-        (AgentRefs.normalizeKind(agent.kind) ?: agent.kind.lowercase()) == kind
+        (AgentRefs.normalizeKind(agent.kind) ?: agent.kind.lowercase(Locale.ROOT)) == kind
 
     private fun liveTitle(agent: AgentView, fallback: String?): String? =
         agent.title.trim().takeIf { it.isNotEmpty() }

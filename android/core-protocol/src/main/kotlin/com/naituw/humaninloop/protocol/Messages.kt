@@ -400,7 +400,7 @@ data class RefView(
     val resolvedId: String? = null,
     val agentKind: String? = null,
     val title: String? = null,
-    val ambiguous: Boolean? = null,
+    val ambiguous: Boolean = false,
 )
 
 @Serializable

@@ -1,5 +1,7 @@
 package com.naituw.humaninloop.markdown
 
+import java.util.Locale
+
 object AgentRefs {
     const val PREFIX = "askhuman://agent/"
     const val MIN_ID_CHARS = 4
@@ -59,8 +61,6 @@ object AgentRefs {
         return true
     }
 
-    fun isAgentTarget(target: String): Boolean = target.trimStart(::isMarkdownSpace).hasAgentPrefix()
-
     fun parseKey(raw: String): Target? {
         val trimmed = raw.trim(::isMarkdownSpace)
         val colon = trimmed.indexOf(':')
@@ -88,7 +88,7 @@ object AgentRefs {
         return find(text).singleOrNull()?.takeIf { it.range == text.indices }?.target?.key
     }
 
-    fun href(kind: String, id: String): String = "$PREFIX${normalizeKind(kind) ?: kind.lowercase()}:$id"
+    fun href(kind: String, id: String): String = "$PREFIX${normalizeKind(kind) ?: kind.lowercase(Locale.ROOT)}:$id"
 
     fun labelFor(text: String): String {
         val out = StringBuilder()

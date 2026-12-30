@@ -198,4 +198,11 @@ class AgentRefResolverTest {
         )
         assertEquals(AgentRefTapDecision.Gone, AgentRefResolver.decideTap(null))
     }
+
+    @Test
+    fun shortCircuitsWhenNeitherSidecarsNorPreparsedSourceTargetsContainAgentRefs() {
+        val todoOnly = listOf(RefView("todo", "t1", "pending", project = "p"))
+        val live = mapOf("claude:build" to agent("claude", "build", "Build", "working"))
+        assertEquals(emptyMap<String, AgentRefRenderEntry>(), AgentRefResolver.merge(todoOnly, live, macOnline = true, sourceTargets = emptyList()))
+    }
 }
