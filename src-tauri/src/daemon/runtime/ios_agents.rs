@@ -209,10 +209,11 @@ fn agent_view_with(
 
 /// Every session the registry knows, as the phone's list shows them.
 pub(super) fn agent_views(state: &Arc<ServerState>, projects: &ProjectCache) -> Vec<AgentView> {
-    let snapshot = agents_snapshot_for_gui(state);
+    let snapshot = annotate_agent_requests(state, state.agents.snapshot_without_forks());
     let Some(records) = snapshot.as_array() else {
         return Vec::new();
     };
+    let can_send = agent_control::send_probe(state, records);
     records
         .iter()
         .filter_map(|rec| {
@@ -221,7 +222,7 @@ pub(super) fn agent_views(state: &Arc<ServerState>, projects: &ProjectCache) -> 
                 rec["pendingInterjectCount"].as_u64().unwrap_or_default(),
                 state.interject.editable_plain_count(text(rec, "sessionId")) as u64,
                 projects,
-                agent_control::can_send(state, rec),
+                can_send(rec),
             )
         })
         .collect()

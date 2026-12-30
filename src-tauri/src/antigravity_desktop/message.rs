@@ -191,12 +191,12 @@ impl Route for create::Live {
     }
 }
 
-/// Whether the conversation is one of the App's (not `agy`'s, which has no sidecar), and the
-/// route is allowed. Reads the settings and looks for the conversation's log, so callers cache it.
-pub fn available(session_id: &str) -> bool {
+/// Settings and App availability are common to a list. Each conversation still needs its own log.
+pub(crate) fn message_probe() -> impl Fn(&str) -> bool {
     let config = crate::config::AppConfig::load_without_secrets().antigravity_desktop;
-    launch::message_reason(launch::message_facts(&config)).is_none()
-        && is_app_conversation(&crate::paths::integration_home(), session_id)
+    let enabled = launch::message_reason(launch::message_facts(&config)).is_none();
+    let home = crate::paths::integration_home();
+    move |sid| enabled && is_app_conversation(&home, sid)
 }
 
 fn is_app_conversation(home: &Path, session_id: &str) -> bool {

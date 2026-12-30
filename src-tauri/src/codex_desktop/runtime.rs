@@ -4,7 +4,7 @@ use crate::agents::model_catalog::ModelChoice;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::File,
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
@@ -121,6 +121,8 @@ fn bundled_cli_version(executable: &Path) -> Option<(u64, u64, u64)> {
 }
 
 fn bundle_version(plist: &Path) -> Option<(u64, u64, u64)> {
+    #[cfg(test)]
+    tests::PLIST_READS.set(tests::PLIST_READS.get() + 1);
     let bytes = std::fs::read(plist).ok()?;
     if bytes.starts_with(b"bplist") {
         let output = Command::new("/usr/libexec/PlistBuddy")
@@ -229,6 +231,8 @@ pub(super) fn data_home(config: &Config) -> PathBuf {
 }
 
 fn thread_database(home: &Path) -> Result<rusqlite::Connection, String> {
+    #[cfg(test)]
+    tests::DB_OPENS.set(tests::DB_OPENS.get() + 1);
     let mut databases: Vec<_> = std::fs::read_dir(home)
         .map_err(|e| e.to_string())?
         .flatten()
@@ -403,6 +407,32 @@ pub fn is_desktop_thread(home: &Path, session_id: &str) -> bool {
         )
         .is_ok()
     })
+}
+
+/// One indexed read for the requested IDs, including older threads outside the recent list.
+pub(super) fn desktop_threads(home: &Path, ids: &[&str]) -> Option<HashSet<String>> {
+    if ids.is_empty() {
+        return Some(HashSet::new());
+    }
+    let conn = thread_database(home).ok()?;
+    let mut found = HashSet::new();
+    for chunk in ids.chunks(500) {
+        let params = std::iter::repeat_n("?", chunk.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT id FROM threads WHERE id IN ({params}) AND {DESKTOP_THREAD}"
+            ))
+            .ok()?;
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(chunk), |row| row.get(0))
+            .ok()?;
+        for row in rows {
+            found.insert(row.ok()?);
+        }
+    }
+    Some(found)
 }
 
 pub fn thread_writer_locked(home: &Path, session_id: &str) -> bool {
@@ -1184,6 +1214,11 @@ fn wait_for_app_server(child: &mut Child) -> bool {
 pub(super) mod tests {
     use super::*;
 
+    thread_local! {
+        pub(in crate::codex_desktop) static PLIST_READS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        pub(in crate::codex_desktop) static DB_OPENS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
     const VERSION_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -1390,6 +1425,14 @@ pub(super) mod tests {
             .unwrap();
             assert_eq!(is_desktop_thread(dir.path(), id), desktop, "{id}");
         }
+        assert_eq!(
+            desktop_threads(
+                dir.path(),
+                &["work", "older", "cli", "archived", "subagent", "missing"]
+            )
+            .unwrap(),
+            HashSet::from(["work".to_owned(), "older".to_owned()]),
+        );
         assert!(!is_desktop_thread(dir.path(), "missing"));
         assert_eq!(
             thread_rollout_path(dir.path(), "created").as_deref(),

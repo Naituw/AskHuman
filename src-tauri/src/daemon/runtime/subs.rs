@@ -28,7 +28,13 @@ pub(super) fn has_agent_subs(state: &Arc<ServerState>) -> bool {
 /// （`pendingInterject: true`，spec agent-interject D7）与在途提问的 `waitingRequestId`
 /// （spec gui-agent-console C7/R2）；IM /status 等其它 snapshot 消费方不注入。
 pub(super) fn agents_snapshot_for_gui(state: &Arc<ServerState>) -> serde_json::Value {
-    let mut snap = state.agents.snapshot();
+    annotate_agent_requests(state, state.agents.snapshot())
+}
+
+pub(super) fn annotate_agent_requests(
+    state: &Arc<ServerState>,
+    mut snap: serde_json::Value,
+) -> serde_json::Value {
     let waiting = state.registry.in_flight_human_agent_requests();
     let supervised = state.registry.in_flight_supervised_agent_requests();
     let counts = state.registry.pending_inbox_counts();
@@ -70,7 +76,11 @@ pub(super) fn agents_snapshot_for_gui(state: &Arc<ServerState>) -> serde_json::V
 /// The phone derives its canInterject field from the same capability check.
 pub(super) fn agents_snapshot_for_console(state: &Arc<ServerState>) -> serde_json::Value {
     let mut snap = agents_snapshot_for_gui(state);
-    super::agent_control::mark_messageable(state, &mut snap, &super::agent_control::cached_chat);
+    super::agent_control::mark_messageable(
+        state,
+        &mut snap,
+        &super::agent_control::snapshot_chat(),
+    );
     if let Some(rows) = snap.as_array_mut() {
         for row in rows.iter_mut().filter(|r| r["state"] != "ended") {
             if let (Some(kind), Some(id)) = (
@@ -278,12 +288,12 @@ pub(super) fn build_tray_state(state: &Arc<ServerState>) -> ServerMsg {
     let pending_ij = state.interject.pending_sessions();
     // Away mode and mute: the picture for the icon, the menu group and each Agent's two toggles.
     let away_picture = away_snapshot(state);
-    let agents = state
-        .agents
-        .tray_agent_entries()
+    let entries = state.agents.tray_agent_entries();
+    let can_send = agent_control::send_probe(state, entries.iter().map(|(_, rec)| rec));
+    let agents = entries
         .into_iter()
         .map(|(mut a, rec)| {
-            a.can_send = Some(super::agent_control::can_send(state, &rec).ok);
+            a.can_send = Some(can_send(&rec).ok);
             if pending_ij.iter().any(|p| p == &a.session_id) {
                 a.pending_interject = true;
             }

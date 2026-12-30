@@ -14,6 +14,7 @@ use crate::ios::gateway::{AgentEventInfo, InterjectResult};
 use crate::models::FileAttachment;
 use crate::pi_host::{self, PiSendMode};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 
 /// The continuation instruction of a failure card. The `--show-last` pointer stays neutral on
 /// purpose: it does not claim anything about what the Agent was doing when the turn stopped.
@@ -503,7 +504,7 @@ impl NativeChat for LiveChats {
                 system_chats_allowed() && crate::cursor_desktop::messages_available(session_id)
             }
             AgentKind::Antigravity => {
-                system_chats_allowed() && crate::antigravity_desktop::message_available(session_id)
+                system_chats_allowed() && crate::antigravity_desktop::message_probe()(session_id)
             }
             // Any connected host can resume a session of its own home; which one holds it is
             // found out when the message goes.
@@ -582,10 +583,8 @@ pub(super) fn for_phone(mut result: InterjectResult) -> InterjectResult {
     result
 }
 
-/// How long an answer about a native chat is trusted when it only feeds a snapshot or a button.
-/// Each answer reads Cursor's database or Antigravity's settings and logs, and snapshots follow
-/// every Agent event. Sending always asks again, so a stale answer can at worst show a composer
-/// that then says it is unavailable.
+/// Cursor reads a database per chat and snapshots follow every Agent event.
+/// Sending always asks again, so a stale answer can at worst show an unavailable composer.
 const CHAT_ANSWER_TTL: Duration = Duration::from_secs(20);
 
 static CHAT_ANSWERS: std::sync::LazyLock<
@@ -594,9 +593,8 @@ static CHAT_ANSWERS: std::sync::LazyLock<
 
 /// [`NativeChat::available`] with the answer remembered for [`CHAT_ANSWER_TTL`].
 pub(super) fn cached_chat(kind: AgentKind, session_id: &str) -> bool {
-    // A table of connections held in memory: asking is free, and a host that just went away must
-    // not leave a composer on the screen for another 20 seconds.
-    if kind == AgentKind::Dsh {
+    // DSH connections and Antigravity settings must reflect changes on the next list.
+    if kind != AgentKind::Cursor {
         return LiveChats.available(kind, session_id);
     }
     let now = std::time::Instant::now();
@@ -616,6 +614,52 @@ pub(super) fn cached_chat(kind: AgentKind, session_id: &str) -> bool {
     }
     answers.insert(key, (now, ok));
     ok
+}
+
+pub(super) fn snapshot_chat() -> impl Fn(AgentKind, &str) -> bool {
+    let allowed = system_chats_allowed();
+    let app = std::cell::LazyCell::new(crate::antigravity_desktop::message_probe);
+    move |kind, sid| match kind {
+        AgentKind::Antigravity => allowed && app(sid),
+        _ => cached_chat(kind, sid),
+    }
+}
+
+/// Check each record with the same probe for one list. Keep delivery on fresh observations.
+pub(super) fn send_probe<'a, 'r>(
+    state: &'a ServerState,
+    records: impl IntoIterator<Item = &'r Value>,
+) -> impl Fn(&Value) -> crate::ios::wire::CanInterject + 'a {
+    let probe = SendProbe::for_list(records);
+    let has_chat = snapshot_chat();
+    move |rec| preview_send(state, rec, &has_chat, probe.as_ref())
+}
+
+struct SendProbe {
+    codex: HashSet<String>,
+    sockets: std::cell::RefCell<HashMap<std::path::PathBuf, bool>>,
+    antigravity: crate::antigravity_desktop::DiscoveryProbe,
+}
+
+impl SendProbe {
+    fn for_list<'a>(records: impl IntoIterator<Item = &'a Value>) -> Option<Self> {
+        if !system_chats_allowed() {
+            return None;
+        }
+        let ids = records
+            .into_iter()
+            .filter(|r| {
+                r["kind"] == "codex" && r["state"] != "working" && r["desktop"]["connected"] != true
+            })
+            .filter_map(|r| r["sessionId"].as_str());
+        Some(Self {
+            codex: crate::codex_desktop::queue_sendable(ids),
+            sockets: Default::default(),
+            antigravity: crate::antigravity_desktop::DiscoveryProbe::new(
+                crate::paths::integration_home().join(".gemini"),
+            ),
+        })
+    }
 }
 
 pub(super) fn can_send(state: &Arc<ServerState>, rec: &Value) -> crate::ios::wire::CanInterject {
@@ -657,7 +701,7 @@ pub(super) fn messenger(
     rec: &Value,
     has_chat: &dyn Fn(AgentKind, &str) -> bool,
 ) -> Option<AgentMessenger> {
-    resolve_messenger(state, rec, &LiveChats, has_chat)
+    resolve_messenger(state, rec, &LiveChats, has_chat, None)
 }
 
 pub(super) fn messenger_for(
@@ -665,7 +709,13 @@ pub(super) fn messenger_for(
     rec: &Value,
     chats: &impl NativeChat,
 ) -> Option<AgentMessenger> {
-    resolve_messenger(state, rec, chats, &|kind, sid| chats.available(kind, sid))
+    resolve_messenger(
+        state,
+        rec,
+        chats,
+        &|kind, sid| chats.available(kind, sid),
+        None,
+    )
 }
 
 pub(super) fn native_active_turn_id(rec: &Value) -> Option<&str> {
@@ -712,6 +762,7 @@ fn resolve_messenger(
     rec: &Value,
     chats: &impl NativeChat,
     has_chat: &dyn Fn(AgentKind, &str) -> bool,
+    probe: Option<&SendProbe>,
 ) -> Option<AgentMessenger> {
     messenger_for_state(
         state,
@@ -720,6 +771,7 @@ fn resolve_messenger(
         has_chat,
         effective_state(state, rec),
         |kind, sid| state.agent_controls.pending(kind, sid),
+        probe,
     )
 }
 
@@ -745,6 +797,7 @@ pub(super) fn can_continue_failure_with(
         &|kind, sid| chats.available(kind, sid),
         effective,
         |_, _| false,
+        None,
     )
     .is_some_and(|messenger| {
         messenger
@@ -769,6 +822,7 @@ pub(super) fn can_wake_when_idle(
         &|k, s| chats.available(k, s),
         EffectiveState::Idle,
         |_, _| false,
+        None,
     )
     .ok_or("idleUnsupported")?;
     messenger.can_send(&Sender::Agent {
@@ -785,6 +839,7 @@ fn messenger_for_state(
     has_chat: &dyn Fn(AgentKind, &str) -> bool,
     effective: EffectiveState,
     pending: impl FnOnce(AgentKind, &str) -> bool,
+    preview: Option<&SendProbe>,
 ) -> Option<AgentMessenger> {
     let kind = AgentKind::parse(rec["kind"].as_str()?)?;
     let sid = rec["sessionId"].as_str()?;
@@ -804,7 +859,13 @@ fn messenger_for_state(
             AgentKind::Cursor | AgentKind::Antigravity => has_chat(kind, sid),
             AgentKind::Codex => {
                 legacy_desktop
-                    || (system_chats_allowed() && crate::codex_desktop::queue_send_available(sid))
+                    || preview.map_or_else(
+                        || {
+                            system_chats_allowed()
+                                && crate::codex_desktop::queue_send_available(sid)
+                        },
+                        |probe| probe.codex.contains(sid),
+                    )
             }
             _ => false,
         };
@@ -813,7 +874,22 @@ fn messenger_for_state(
         && !legacy_desktop
         && terminal_offered(kind, rec)
         && !(kind == AgentKind::Antigravity
-            && owner.is_some_and(|pid| chats.antigravity_presence_conflict(sid, pid)));
+            && owner.is_some_and(|pid| {
+                preview.map_or_else(
+                    || chats.antigravity_presence_conflict(sid, pid),
+                    |probe| probe.antigravity.conflict(sid, pid),
+                )
+            }));
+    let cli_available = || match preview {
+        None => chats.codex_cli_available(sid),
+        Some(probe) => codex_home(sid).is_some_and(|home| {
+            *probe
+                .sockets
+                .borrow_mut()
+                .entry(home)
+                .or_insert_with_key(|home| codex_cli::socket_available(home))
+        }),
+    };
     Some(AgentMessenger {
         kind,
         state: effective,
@@ -830,14 +906,17 @@ fn messenger_for_state(
             && effective != EffectiveState::WaitingHuman
             && antigravity_surface(rec, owner).is_some_and(|surface| {
                 !(surface == SurfaceHint::Cli && effective == EffectiveState::Ended)
-                    && chats.antigravity_ls_available(surface, sid, owner)
+                    && preview.map_or_else(
+                        || chats.antigravity_ls_available(surface, sid, owner),
+                        |probe| probe.antigravity.available(surface, sid, owner),
+                    )
             }),
         codex_cli: kind == AgentKind::Codex
             && live
             && !legacy_desktop
             && codex_host
                 .as_ref()
-                .map_or_else(|| chats.codex_cli_available(sid), codex_cli::Hosted::live),
+                .map_or_else(cli_available, codex_cli::Hosted::live),
         codex_host,
         grok_rpc: kind == AgentKind::Grok && live && chats.grok_rpc_available(sid),
         rex,
@@ -860,7 +939,16 @@ pub(super) fn can_send_with(
     rec: &Value,
     has_chat: &dyn Fn(AgentKind, &str) -> bool,
 ) -> crate::ios::wire::CanInterject {
-    let reason = messenger(state, rec, has_chat)
+    preview_send(state, rec, has_chat, None)
+}
+
+fn preview_send(
+    state: &ServerState,
+    rec: &Value,
+    has_chat: &dyn Fn(AgentKind, &str) -> bool,
+    probe: Option<&SendProbe>,
+) -> crate::ios::wire::CanInterject {
+    let reason = resolve_messenger(state, rec, &LiveChats, has_chat, probe)
         .ok_or("notFound")
         .and_then(|m| m.can_send(&Sender::human("preview")))
         .err();
@@ -1950,8 +2038,9 @@ pub(super) fn mark_messageable(
     let Some(records) = snapshot.as_array_mut() else {
         return;
     };
+    let probe = SendProbe::for_list(records.iter());
     for rec in records.iter_mut() {
-        let can = can_send_with(state, rec, has_chat);
+        let can = preview_send(state, rec, has_chat, probe.as_ref());
         if can.ok && effective_state(state, rec).wakes() {
             rec["canMessage"] = Value::Bool(true);
         }
@@ -4114,6 +4203,35 @@ pub(super) mod tests {
         let gone = can_send_with(&state, &rec, &|_, _| false);
         assert!(!gone.ok);
         assert_eq!(gone.reason.as_deref(), Some("idleUnsupported"));
+    }
+
+    #[test]
+    fn list_queue_membership_only_enables_wakes_for_the_matching_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        let probe = SendProbe {
+            codex: HashSet::from(["queued".into()]),
+            sockets: Default::default(),
+            antigravity: crate::antigravity_desktop::DiscoveryProbe::new(dir.path().into()),
+        };
+        let can = |rec| preview_send(&state, &rec, &|_, _| false, Some(&probe)).ok;
+        for phase in ["idle", "ended"] {
+            assert!(can(
+                json!({"kind":"codex","state":phase,"sessionId":"queued"})
+            ));
+            assert!(!can(
+                json!({"kind":"codex","state":phase,"sessionId":"archived"})
+            ));
+        }
+        assert!(!can(
+            json!({"kind":"codex","state":"working","sessionId":"queued","silent":true})
+        ));
+        assert!(!can(
+            json!({"kind":"codex","state":"idle","sessionId":"queued","silent":true,"waitingRequestId":"ask"})
+        ));
+        assert!(can(
+            json!({"kind":"codex","state":"idle","sessionId":"other","desktop":{"connected":true}})
+        ));
     }
 
     #[test]

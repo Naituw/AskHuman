@@ -22,9 +22,11 @@ pub use create::Request as CreateRequest;
 pub use launch::{launch_status, resolve_launch, LaunchStatus};
 pub use link::{shared as manager, CheckIn, Down, Manager, Outbound, Up};
 pub(crate) use ls_rpc::{
-    has_live_discovery, send as send_ls, DeliveryStrategy, LsSendRequest, SurfaceHint,
+    has_live_discovery, send as send_ls, DeliveryStrategy, DiscoveryProbe, LsSendRequest,
+    SurfaceHint,
 };
-pub use message::{available as message_available, send as send_message, Failure, Message};
+pub(crate) use message::message_probe;
+pub use message::{send as send_message, Failure, Message};
 // What the daemon's link tests stand in for; nothing else outside this module sends commands yet.
 #[cfg(test)]
 pub use link::{Command, Outcome, RunError};

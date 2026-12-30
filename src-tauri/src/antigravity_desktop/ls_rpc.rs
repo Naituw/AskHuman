@@ -4,7 +4,12 @@ use crate::agents::antigravity_presence::{self, Ownership};
 use reqwest::{Client, RequestBuilder, StatusCode};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{fs, path::Path, time::Duration};
+use std::{
+    cell::OnceCell,
+    fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SurfaceHint {
@@ -47,29 +52,15 @@ struct Endpoint {
     token: String,
 }
 
-fn discover_endpoints_in(
-    root: &Path,
-    surface: SurfaceHint,
-    session_id: &str,
-    owner_pid: Option<u32>,
-    alive: impl Fn(u32) -> bool,
-    inspect_presence: impl Fn(u32, &str) -> Ownership,
-    holds_db: impl Fn(u32, &str) -> bool,
-) -> Vec<Endpoint> {
-    let (dir, prefix, owner) = match surface {
-        SurfaceHint::App => ("antigravity/daemon", "hub_", None),
-        SurfaceHint::Cli => {
-            let Some(owner) = owner_pid.filter(|&pid| alive(pid)) else {
-                return Vec::new();
-            };
-            ("antigravity-cli/daemon", "cli_", Some(owner))
-        }
+fn read_endpoints(root: &Path, surface: SurfaceHint, alive: impl Fn(u32) -> bool) -> Vec<Endpoint> {
+    let (dir, prefix) = match surface {
+        SurfaceHint::App => ("antigravity/daemon", "hub_"),
+        SurfaceHint::Cli => ("antigravity-cli/daemon", "cli_"),
     };
     let Ok(entries) = fs::read_dir(root.join(dir)) else {
         return Vec::new();
     };
     let mut endpoints = Vec::new();
-    let mut shared = None;
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
@@ -111,13 +102,31 @@ fn discover_endpoints_in(
             port,
             token: record.csrf_token,
         };
-        if is_shared {
-            shared = Some(endpoint);
-        } else if owner.is_none_or(|pid| pid == endpoint.pid) {
-            endpoints.push(endpoint);
-        }
+        endpoints.push(endpoint);
     }
-    let Some(owner) = owner else { return endpoints };
+    endpoints
+}
+
+fn discover_endpoints_in(
+    root: &Path,
+    surface: SurfaceHint,
+    session_id: &str,
+    owner_pid: Option<u32>,
+    alive: impl Fn(u32) -> bool,
+    inspect_presence: impl Fn(u32, &str) -> Ownership,
+    holds_db: impl Fn(u32, &str) -> bool,
+) -> Vec<Endpoint> {
+    if surface == SurfaceHint::App {
+        return read_endpoints(root, surface, alive);
+    }
+    let Some(owner) = owner_pid.filter(|&pid| alive(pid)) else {
+        return Vec::new();
+    };
+    let mut endpoints = read_endpoints(root, surface, alive);
+    let shared = endpoints
+        .iter()
+        .position(|e| e.is_shared)
+        .map(|i| endpoints.remove(i));
     let allowed = |endpoint: &Endpoint| {
         cli_endpoint_allowed(owner, endpoint, session_id, &inspect_presence, &holds_db)
     };
@@ -166,6 +175,53 @@ fn discover(surface: SurfaceHint, session_id: &str, owner_pid: Option<u32>) -> V
         |pid, sid| antigravity_presence::inspect_in(&root, pid, sid),
         |pid, sid| antigravity_presence::pid_holds_conversation_db_in(&root, pid, sid),
     )
+}
+
+/// Preview only. Sending re-discovers endpoints and rechecks ownership after the metadata RPC.
+pub(crate) struct DiscoveryProbe {
+    root: PathBuf,
+    app: OnceCell<bool>,
+    cli: OnceCell<Vec<Endpoint>>,
+    presence: antigravity_presence::PresenceProbe,
+}
+
+impl DiscoveryProbe {
+    pub(crate) fn new(root: PathBuf) -> Self {
+        Self {
+            presence: antigravity_presence::PresenceProbe::new(&root),
+            root,
+            app: OnceCell::new(),
+            cli: OnceCell::new(),
+        }
+    }
+
+    pub(crate) fn conflict(&self, sid: &str, pid: u32) -> bool {
+        self.presence.inspect(pid, sid).is_conflict()
+    }
+
+    pub(crate) fn available(&self, surface: SurfaceHint, sid: &str, owner: Option<u32>) -> bool {
+        use crate::agents::detect::pid_alive;
+        if surface == SurfaceHint::App {
+            return *self
+                .app
+                .get_or_init(|| !read_endpoints(&self.root, surface, pid_alive).is_empty());
+        }
+        let Some(owner) = owner.filter(|&pid| pid_alive(pid)) else {
+            return false;
+        };
+        self.cli
+            .get_or_init(|| read_endpoints(&self.root, surface, pid_alive))
+            .iter()
+            .any(|endpoint| {
+                cli_endpoint_allowed(
+                    owner,
+                    endpoint,
+                    sid,
+                    &|pid, sid| self.presence.inspect(pid, sid),
+                    &|pid, sid| self.presence.holds_db(pid, sid),
+                )
+            })
+    }
 }
 
 pub(crate) fn has_live_discovery(
@@ -371,6 +427,55 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
         }
+    }
+
+    #[test]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn list_discovery_reuses_each_surface_and_pid_until_the_next_list() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let cli = root.join("antigravity-cli/daemon");
+        let app = root.join("antigravity/daemon");
+        let presence = root.join("antigravity-cli/presence");
+        fs::create_dir_all(&presence).unwrap();
+        let pid = std::process::id();
+        let record = json!({"pid":pid,"port":1001,"csrfToken":"token"});
+        write(&app, "hub_a.json", record.clone());
+        write(&cli, "cli_a.json", record.clone());
+        let lock = presence.join("other.lock");
+        fs::write(&lock, "").unwrap();
+        let probe = DiscoveryProbe::new(root.to_owned());
+        assert!(probe.available(SurfaceHint::Cli, "first", Some(pid)));
+        assert!(probe.available(SurfaceHint::App, "first", None));
+        fs::remove_file(cli.join("cli_a.json")).unwrap();
+        fs::remove_file(app.join("hub_a.json")).unwrap();
+        let held = fs::File::open(lock).unwrap();
+        for n in 0..16 {
+            let sid = format!("session-{n}");
+            assert!(probe.available(SurfaceHint::Cli, &sid, Some(pid)));
+            assert!(probe.available(SurfaceHint::App, &sid, None));
+            assert!(!probe.conflict(&sid, pid));
+        }
+        let next = DiscoveryProbe::new(root.to_owned());
+        assert!(!next.available(SurfaceHint::Cli, "first", Some(pid)));
+        assert!(!next.available(SurfaceHint::App, "first", None));
+        assert!(next.conflict("first", pid));
+        write(&cli, "cli_a.json", record);
+        let next = DiscoveryProbe::new(root.to_owned());
+        assert!(!next.available(SurfaceHint::Cli, "first", Some(pid)));
+        assert!(next.available(SurfaceHint::Cli, "other", Some(pid)));
+        drop(held);
+        assert!(DiscoveryProbe::new(root.to_owned()).available(
+            SurfaceHint::Cli,
+            "first",
+            Some(pid)
+        ));
+        let other = tempfile::tempdir().unwrap();
+        assert!(!DiscoveryProbe::new(other.path().to_owned()).available(
+            SurfaceHint::Cli,
+            "first",
+            Some(pid)
+        ));
     }
 
     #[test]

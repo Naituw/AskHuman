@@ -239,6 +239,14 @@ pub struct AgentRecord {
 }
 
 impl AgentRecord {
+    fn forkable(&self, ready: &mut impl FnMut(AgentKind) -> bool) -> bool {
+        self.cwd
+            .as_deref()
+            .is_some_and(|cwd| std::path::Path::new(cwd).is_dir())
+            && ready(self.kind)
+            && super::transcript_full::transcript_mtime(self.kind, &self.session_id).is_some()
+    }
+
     fn resolve_terminal(&mut self) {
         if self.terminal.is_none() {
             if let Some(pid) = self.pid {
@@ -3491,6 +3499,7 @@ impl AgentRegistry {
                 .then(b.last_activity.cmp(&a.last_activity))
         });
         drop(inner);
+        let mut ready = crate::integrations::agent_launch::fork_probe();
         list.into_iter()
             .map(|r| {
                 let info = crate::ipc::TrayAgentInfo {
@@ -3524,13 +3533,7 @@ impl AgentRegistry {
                         Some("windows-terminal") => r.launch_id.is_some(),
                         _ => false,
                     },
-                    forkable: r
-                        .cwd
-                        .as_deref()
-                        .is_some_and(|cwd| std::path::Path::new(cwd).is_dir())
-                        && crate::integrations::agent_launch::fork_readiness(r.kind).ready
-                        && crate::agents::transcript_full::transcript_mtime(r.kind, &r.session_id)
-                            .is_some(),
+                    forkable: r.forkable(&mut ready),
                     pid: r.pid,
                     launch_id: r.launch_id.clone(),
                     // Filled in by the daemon from the away engine.
@@ -3666,6 +3669,22 @@ impl AgentRegistry {
     }
 
     pub fn snapshot(&self) -> Value {
+        let mut ready = crate::integrations::agent_launch::fork_probe();
+        self.snapshot_with_forks(|r| {
+            Some(
+                r.terminal.as_deref() != Some("codex-app")
+                    && r.state != AgentState::Ended
+                    && r.forkable(&mut ready),
+            )
+        })
+    }
+
+    /// The phone's AgentView has no fork action. Skip even the per-session transcript lookup.
+    pub(crate) fn snapshot_without_forks(&self) -> Value {
+        self.snapshot_with_forks(|_| None)
+    }
+
+    fn snapshot_with_forks(&self, mut fork: impl FnMut(&AgentRecord) -> Option<bool>) -> Value {
         // 标题按 TTL 重读原生名：改名、或 agent 稍后才生成的名字都会在下一次快照里出现；
         // ended 记录的会话文件依然在盘上，同样处理。
         self.refresh_titles(None);
@@ -3720,15 +3739,9 @@ impl AgentRegistry {
                     if let Some(ts) = r.turn_started_at {
                         obj.insert("turnStartedAt".to_string(), serde_json::json!(ts));
                     }
-                    let fork_ready = r.terminal.as_deref() != Some("codex-app")
-                        && r.state != AgentState::Ended
-                        && r.cwd
-                            .as_deref()
-                            .is_some_and(|cwd| std::path::Path::new(cwd).is_dir())
-                        && crate::integrations::agent_launch::fork_readiness(r.kind).ready
-                        && crate::agents::transcript_full::transcript_mtime(r.kind, &r.session_id)
-                            .is_some();
-                    obj.insert("forkReady".to_string(), serde_json::json!(fork_ready));
+                    if let Some(ready) = fork(r) {
+                        obj.insert("forkReady".into(), Value::Bool(ready));
+                    }
                 }
                 v
             })

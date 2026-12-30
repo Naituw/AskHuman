@@ -4,7 +4,8 @@ pub(crate) mod actions;
 mod launch;
 pub use launch::{
     available, catalog_home, catalog_runtime, integration_enabled, launch_status,
-    queue_send_available, resolve_launch, select_target, LaunchStatus, UnavailableReason,
+    queue_send_available, queue_sendable, resolve_launch, select_target, LaunchStatus,
+    UnavailableReason,
 };
 pub(crate) mod models;
 pub use models::list_models;
