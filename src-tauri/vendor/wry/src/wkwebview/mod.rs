@@ -513,6 +513,7 @@ impl InnerWebView {
         }
 
         webview.setAllowsBackForwardNavigationGestures(attributes.back_forward_navigation_gestures);
+        drag_drop::register_extra_dragged_types(&webview);
 
         // <https://developer.apple.com/documentation/webkit/wkpreferences/tabfocuseslinks>
         // Available: macOS 12+
