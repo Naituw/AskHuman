@@ -76,12 +76,13 @@ pub struct AgentRecord {
 ```
 
 #### 运行时路由状态机
-1. **被监督会话调用 `AskHuman`（`ask` 或 `--whats-next`）且 `supervisor = Some(S)`（且 S 仍存活未 `ended`）**：
-   - 正常进入 `Coordinator` 登记为待答请求，标记 `supervised_by = Some((S.kind, S.session_id))`；
+1. **被监督会话调用 `AskHuman`（`ask`、`--whats-next`，或受支持的宿主原生提问工具：Claude `AskUserQuestion`、DeepSeek Harness `ask_user_question`、Codex Desktop `requestUserInput`）且 `supervisor = Some(S)`（且 S 仍存活未 `ended`）**：
+   - 正常进入 `Coordinator` 登记为待答请求，标记 `supervised_by = Some((S.kind, S.session_id))`；原生提问工具（`ask_user_question: true`）与普通 `ask` 一样先由活跃监督者托管，而其余 daemon 自持的人类卡片（`note/...`、`cursor-away-report/...`、`failure:...`、`failure-feedback:...`、`todo-q:...`、`cursor-max:...`、`probe:...`、`dev-relay:...`）严禁路由给监督者；
+   - 即使本机开启全局暂停（`mute_all`），被监督 Claude / DSH 子会话的原生提问仍优先路由至活跃监督者；仅对未被监督的静音会话透传返回，静默回退至宿主原生 TUI 选择器而不拒绝工具调用；
    - **不向人类弹窗 / 不推手机 / 不推 IM**（彻底消除子 Agent 审批噪音），但在 Agents 控制台对应节点清晰显示「等待 `<S>` 回复（点此可由你直接答复或解绑）」；
    - Daemon 立即通过 **`AgentMessenger`**（Tier 1–4 统一投递）向 Supervisor `S` 发送一条结构化待答信封：含 `reqId`、来源会话 `<kind>:<short_id>`、标题、问题/选项/附件路径（若是 `whats_next` 注明是完工交卷），并提示调用 `agents reply <reqId>`（答复/打回/批准结束/升级给人类）；
-   - Supervisor `S` 调 **`agents reply <reqId>`** 后，`Coordinator` 单点收敛写回历史并唤醒被监督会话的 `AskHuman` 调用，原样返回标准 `[selected_options]` / `[user_input]`（或 `[user_confirmed_end_turn]`）；
-   - **单点收敛兜底**：如果人类主动在控制台点开该待答请求先答了，或点了「解绑」，`Coordinator` 只接受第一个终态答案并通知另一侧取消，绝不重复答复。
+   - Supervisor `S` 调 **`agents reply <reqId>`** 后，`Coordinator` 单点收敛写回历史并唤醒被监督会话的调用：普通 `AskHuman` 调用原样返回标准 `[selected_options]` / `[user_input]`（或 `[user_confirmed_end_turn]`），原生提问工具则保持原生答案负载纯净（绝不向选项字符串注入 `[answered_by: ...]` 标注）；
+   - **单点收敛兜底**：如果人类主动在控制台点开该待答请求先答了、在 Codex Desktop App 内直接答复了原生提问，或点了「解绑」，`Coordinator` 只接受第一个终态答案并通知另一侧取消，绝不重复答复。
 2. **无缝解绑与父死兜底（Zero-Loss Failover）**：
    - 触发条件：① 用户在控制台点「解绑」或调 `agents detach <target>`；② Supervisor `S` 上报 `SessionEnd`（或进程已亡）；③ Supervisor 主动调 `agents reply <reqId> --escalate "<理由>"`；④ 触发防死循环熔断（同一会话的 `whats_next` 与 `ask` 分别计数，连续 `5` 次重复提交之间均无非 AskHuman 工具进展时，前 `5` 条由监督者托管，第 `6` 条升级人类，均不设总次数上限）；
    - 动作：清除 `supervisor`（仅第 ③/④ 项针对单次请求升级，保留后续监督或附带升级上下文），**立刻把在途的 `Coordinator` 请求呈现到人类弹窗 / iOS / IM**（标明原监督方与历史打回摘要）——被监督 Agent 毫无感知、零中断！
@@ -91,8 +92,13 @@ pub struct AgentRecord {
 4. **子会话完工（`TurnEnd`）与父级等待门禁**：
    - 被监督会话的普通 `Stop` 确认卡默认静默（不弹人类）；每当其自然 `TurnEnd`（或失败 `Failed`）而未调 `AskHuman` 时，Daemon 通过 `AgentMessenger` 向 Supervisor `S` 推送一条简洁完成/失败通知（附最新摘要）；
    - 当开启 `Stop` 确认的 Supervisor `S` 名下仍有 `working` 状态的被监督子会话时，`S` 自己的 `Stop` 确认卡默认静默抑制：若抵达 `Stop` 时收件箱已有未决项则零等待续轮；若收件箱为空且 `S` 具备可用空闲唤醒通道（Tier 1/2：`antigravityLs` / `antigravityApp` / `codexCli` / `codexDesktop` / `piControl` / `dshHost` / `cursorDesktop` / `rexTerminal`），或属于 `Antigravity` 宿主（其同步 `Stop` hook 会阻塞 TUI 与 LS RPC），则立即放行 `Stop` 回到干净 `idle`（`quiescence` 仍保持 `waitingChildren`，不阻塞人类 `steer`/续聊），待子会话上报或完工时由 `AgentMessenger` 异步唤醒；仅当其他宿主确实没有任何可用空闲唤醒通道时，才兜底挂起 `Stop` hook 等待（且人类插话抵达时会立即打断续轮消费）。（Grok 不走 `stop_confirmation` 流程，其 `Stop` 生命周期直接结束回合，后续由 `grokRpc` / `rexTerminal` 异步唤醒。）
-5. **OS 权限红线**：
-   - 被监督会话触发宿主原生 `PermissionRequest`（越界文件/危险 Shell 等操作系统权限）**始终归人类审批**，Supervisor Agent 不得替人类批 OS 权限。
+5. **OS 权限红线与只读审批可见性**：
+   - 被监督会话触发的所有人工确认卡（`ConfirmEntry`：宿主原生 `PermissionRequest`、Codex Desktop `requestApproval`、子会话发起的协作授权/工作区信任确认）**始终严格归人类审批**，绝不附带 `supervised_by`、不混入桌面 `gui_read_supervisor_inbox`、不唤醒空闲监督者，也不向收件箱推送 `ChildNotice` / 指针；
+   - 监督者对这类阻塞确认拥有**实时只读可见性**（从 `RequestRegistry.confirm_by_id` 实时派发，排除 Mac 配对与 Dev relay，确认一旦放行/拒绝/超时/断连即自动消失，零陈旧通知）：
+     - `agents list`（对调用者可见的被监督子会话）与 `agents read` 在子会话阻塞于可见确认卡时返回只读 `pendingApproval: { reqId, kind: "permission" | "collab" | "workspaceTrust", tool?, title, summary, createdAt }`；
+     - `agents inbox` 额外返回只读数组 `pendingHumanApprovals`（与可回复 `items` 和 `notices` 独立分栏，含 `childKind`/`childSessionId`/`childTitle`/`childRef`），CLI 与 MCP 均明示只读、勿调 `agents reply`；
+     - `agents wait <target>` / `agents wait --any` 保持冻结 IPC v7 与既有 `quiescence: "waitingHuman"`，按每监督者内存已见 `confirm_id` 集合执行**边沿触发唤醒**：首次遇到未见确认卡立即返回 `status: "waitingHuman"`、`waitingReason: "humanApproval"` 与 `pendingApproval`；再次等待同一未决确认卡时不空转，持续阻塞直至确认解除后子会话静默、出现新的未见确认卡或超时；`wait --any` 将 `waitingHuman` 子会话纳入追踪集合（不会误报 `noActiveSessions`），并在高于未见确认卡的优先级先检查可回复 `supervised_requests_for`；
+     - 若监督者误对存活的确认卡调用 `agents reply <reqId>`，明确 fail-closed 返回错误码 `permissionApprovalHumanOnly`（而非含糊的 `requestNotFound`）。
 
 ### 2.2 命令与 MCP 工具全景（CLI 与 MCP 100% 同源）
 
@@ -140,8 +146,8 @@ AskHuman agents dock [--json]
    - `activity`：来自 `ActivityTimeline` 的最近动作轨（默认最近 10 条，实时可见）；
    - `messages`：来自 `transcript_full.rs` 的最近 `limit` 条（默认 `6`）用户/助手核心消息，每条按 `maxCharsPerItem`（默认 `1200`，`--full` 放宽至 `20000`）裁切并显式返回 `clipped: bool` 与 `totalMessages`；
    - **同步反哺 Agents 控制台面板**：将 `ActivityTimeline` 挂到 `AgentDetail` 推送帧中，在控制台会话详情顶部展示紧凑可展开的「当前回合进度轨」（正在执行 + 最近 3–5 步关键动作），直接解决面板看不出进度的问题！
-4. **`agents wait <target> [--timeout SEC]`（对齐 T3 `t3_thread_wait`）**：
-   - 事件驱动等待（`tokio::sync::Notify`，0 轮询），上限默认 60s（最大 300s），一旦目标进入静默（`idle` / `failed` / `ended`）或发起需要当前调用者处理的 `waitingSupervisor` 请求即刻返回最新 `read` 快照。
+4. **`agents wait <target> [--timeout SEC]` / `agents wait --any [--timeout SEC]`（对齐 T3 `t3_thread_wait`）**：
+   - 事件驱动等待（`tokio::sync::Notify`，0 轮询），上限默认 60s（最大 300s），一旦目标进入静默（`idle` / `failed` / `ended`）、发起需要当前调用者处理的 `waitingSupervisor` 请求，或被监督子会话首次阻塞于未见人类确认卡（`status: "waitingHuman"`、`waitingReason: "humanApproval"`、`pendingApproval`，已见同一 `reqId` 不重复空转唤醒）即刻返回最新 `read` 快照。
 
 ### 2.4 统一 7 家、零二次审批的语义授权门禁
 
@@ -249,11 +255,12 @@ AskHuman agents dock [--json]
   - 批准结束：`--approve-end` / `approveEnd: true`（可附简短收尾评语）
   - 打回返工：直接传新指令正文（`rework_rounds + 1`，轮次仅供展示，升级时附最近 5 条返工指令）
 - **升级转交人类**：`--escalate "<理由>"` / `escalate: "<理由>"`（原请求原地弹给人类并附主 Agent 升级理由，子 Agent 零感知持续等待）
-- **参数校验 fail-closed**：`select_only=true` 时拒绝无选项纯文本；`single=true` 时拒绝单题多选；选项序号越界或文本不匹配时返回明确错误与有效选项列表，由主 Agent 纠正重发，不消耗子 Agent 请求。
+- **参数校验 fail-closed**：`select_only=true` 时拒绝无选项纯文本；`single=true` 时拒绝单题多选；原生多题提问（`ask_user_question=true` 且 `questions.len() > 1`）拒绝无结构的纯文本回复（报 `invalidAnswerShape`），要求使用结构化 `answers` 覆盖每一题；选项支持按序号、完整原文或无歧义的裸标签前缀（去除 `" · "` / `" — "` 后的描述）匹配（多选项同名裸标签则 fail-closed 报 `invalidOption`）；对人类确认卡调用 `reply` 明确返回 `permissionApprovalHumanOnly`。所有校验失败均不消耗子 Agent 请求。
 
 #### 5）子 Agent 收到的结果形态（✅ 已确认）
 - **保持 100% 标准 `AskHuman` 输出格式**（`[selected_options]` / `[user_input]` / `[attached_files]` / `whats_next` 结束回执或新任务文本），零破坏子 Agent 既有协议；
-- **诚实标注回答方**：头部附一行 `[answered_by: supervisor <kind>:<short_id>]`（与 D2 不可伪装人类原则一致；解绑后由人类答复则恢复标准人类回执）。
+- **诚实标注回答方**：普通 `AskHuman` 文本输出头部附一行 `[answered_by: supervisor <kind>:<short_id>]`（JSON 输出附顶层 `answered_by` 字段；解绑后由人类答复则恢复标准人类回执）；原生提问工具（Claude `AskUserQuestion`、DSH `ask_user_question`、Codex Desktop `requestUserInput`）仅将纯净选项标签与自由输入映射回宿主原生协议，不向选项文本注入标注。
+- **空正文升级格式与卡死计数隔离**：原生提问等空正文请求升级给人类时直接以升级说明作为正文（不留尾随空行）；`AskUserQuestion`、`ask_user_question`、`request_user_input`、`requestUserInput` 均不计入非 AskHuman 工具进展，确保连续 5 次重复提问仍触发自动升级人类熔断。
 
 #### 6）收件箱生命周期与自动清理不变式（与 AskHuman 弹窗 100% 对齐）
 被监督子请求直接复用 Daemon 既有 `ServerState.requests` + `daemon/runtime/inbox.rs`（`prune_inbox`）的单一真源状态机，确保收件箱与桌面弹窗具备完全一致的实时清理语义：
