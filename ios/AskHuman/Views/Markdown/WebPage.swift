@@ -240,6 +240,8 @@ struct WebPage: UIViewRepresentable {
     var htmlAnnotationCounts: [String: Int] = [:]
     /// How the todos the text links to stand, by id (`TodoRefs.words`): the page draws each link as a chip of that look.
     var todoRefs: [String: String] = [:]
+    /// Resolved Agent session references (`AgentRefs.webEntries(for:)`): drawn as chips with brand logo, status dot, and live title.
+    var agentRefs: [String: AgentRefEntry] = [:]
 
     /// What the page may tell the app (see `render.js` and `notes.js`); `log` only ever lands in the system log.
     fileprivate static let messages = [
@@ -289,7 +291,7 @@ struct WebPage: UIViewRepresentable {
         private var ready = false
         private var failed = false
         private var sentImageViewport: CGRect?
-        private var drawn: (text: String, dark: Bool, typeSize: DynamicTypeSize, files: [InlineAssetRef]?, projectFileLinks: Bool, todoRefs: [String: String], tableSurface: String)?
+        private var drawn: (text: String, dark: Bool, typeSize: DynamicTypeSize, files: [InlineAssetRef]?, projectFileLinks: Bool, todoRefs: [String: String], agentRefs: [String: AgentRefEntry], tableSurface: String)?
         /// How often the page was loaded again after its web content process ended.
         private var reloads = 0
         private var watchdog: Task<Void, Never>?
@@ -393,7 +395,7 @@ struct WebPage: UIViewRepresentable {
             let projectFileLinks = page.inlineFiles?.projectFileLinks == true
             let dark = page.colorScheme == .dark
             if let drawn, drawn.dark == dark, drawn.projectFileLinks == projectFileLinks, drawn.text == page.text, drawn.typeSize == page.typeSize, drawn.files == page.inlineFiles?.refs,
-               drawn.todoRefs == page.todoRefs, drawn.tableSurface == page.tableSurface {
+               drawn.todoRefs == page.todoRefs, drawn.agentRefs == page.agentRefs, drawn.tableSurface == page.tableSurface {
                 if projectFileLinks && page.imageViewport != sentImageViewport {
                     sentImageViewport = page.imageViewport
                     webView.evaluateJavaScript("AH.imageViewport(\(page.imageViewport.minY), \(page.imageViewport.maxY))")
@@ -401,7 +403,7 @@ struct WebPage: UIViewRepresentable {
                 return
             }
             sentImageViewport = page.imageViewport
-            drawn = (page.text, dark, page.typeSize, page.inlineFiles?.refs, projectFileLinks, page.todoRefs, page.tableSurface)
+            drawn = (page.text, dark, page.typeSize, page.inlineFiles?.refs, projectFileLinks, page.todoRefs, page.agentRefs, page.tableSurface)
             renderRevision &+= 1
             let rev = renderRevision
             let expectedLease = leaseID
@@ -416,8 +418,9 @@ struct WebPage: UIViewRepresentable {
             let pendingJSON = page.pending.map { WebStrings.jsonLiteral($0, fallback: "null") } ?? "null"
             let htmlCountsJSON = WebStrings.jsonLiteral(page.htmlAnnotationCounts, fallback: "{}")
             let todoRefsJSON = WebStrings.jsonLiteral(page.todoRefs, fallback: "{}")
+            let agentRefsJSON = WebStrings.jsonLiteral(page.agentRefs, fallback: "{}")
             logger.notice("drawing \(page.text.count) characters")
-            let script = "AH.render(\(WebStrings.literal(page.text)), {strings: \(WebStrings.words), dark: \(dark), viewport: [\(page.imageViewport.minY), \(page.imageViewport.maxY)], inlineMap: \(filesJSON), projectFileLinks: \(projectFileLinks), attachmentLinks: \(page.inlineFiles?.resolve != nil ? "true" : "false"), blockLimit: \(Self.copyLimit), lease: \(expectedLease), rev: \(rev), notes: \(notesJSON), pending: \(pendingJSON), allowsHtmlAnnotations: \(page.allowsHtmlAnnotations ? "true" : "false"), htmlAnnotationCounts: \(htmlCountsJSON), todoRefs: \(todoRefsJSON), tableSurface: \(WebStrings.literal(page.tableSurface))})"
+            let script = "AH.render(\(WebStrings.literal(page.text)), {strings: \(WebStrings.words), dark: \(dark), viewport: [\(page.imageViewport.minY), \(page.imageViewport.maxY)], inlineMap: \(filesJSON), projectFileLinks: \(projectFileLinks), attachmentLinks: \(page.inlineFiles?.resolve != nil ? "true" : "false"), blockLimit: \(Self.copyLimit), lease: \(expectedLease), rev: \(rev), notes: \(notesJSON), pending: \(pendingJSON), allowsHtmlAnnotations: \(page.allowsHtmlAnnotations ? "true" : "false"), htmlAnnotationCounts: \(htmlCountsJSON), todoRefs: \(todoRefsJSON), agentRefs: \(agentRefsJSON), tableSurface: \(WebStrings.literal(page.tableSurface))})"
             webView.evaluateJavaScript(script) { [weak self] _, error in
                 guard let self, self.leaseID == expectedLease, self.renderRevision == rev else { return }
                 if let error { self.fail("the page could not be told the text: \(error.localizedDescription)") }
@@ -950,6 +953,12 @@ enum WebStrings {
             "todoWaiting": String(localized: "Waiting for your reply"),
             "todoDone": String(localized: "Done"),
             "todoGone": String(localized: "Not on that device"),
+            "agentWorking": String(localized: "Working"),
+            "agentWaiting": String(localized: "Waiting for your reply"),
+            "agentIdle": String(localized: "Idle"),
+            "agentEnded": String(localized: "Ended"),
+            "agentGone": String(localized: "Session not found"),
+            "agentAmbiguous": String(localized: "Ambiguous session reference"),
         ]
         guard let data = try? JSONEncoder().encode(words), let text = String(data: data, encoding: .utf8) else { return "{}" }
         cachedLocalization = localization

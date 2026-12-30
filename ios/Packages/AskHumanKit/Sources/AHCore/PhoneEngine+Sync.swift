@@ -71,7 +71,7 @@ extension PhoneEngine {
             foreground: isDirectMac(macId) && !foreground ? false : nil,
             lifecycleResults: true, trafficUsage: !isDirectMac(macId),
             leanWatch: true, leanAgents: true, compression: true, binary: true, inlineSnapshot: true, inlineAssets: true,
-            messageRefs: true, sessionMarks: true
+            messageRefs: true, agentRefs: true, sessionMarks: true
         )
         if var plain = try? Plain(hello, nowMs: clock.nowMs()) {
             // The Mac references the envelope ID when it rejects hello for clock skew.

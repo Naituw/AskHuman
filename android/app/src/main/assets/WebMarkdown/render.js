@@ -165,16 +165,53 @@
 
   // A link and its label are one item even when the label contains code. Look through
   // emphasis, but never through a break. Mark only one side of adjacent items.
+  // For inline agent session links, substitute the live latest session title (or short ID when
+  // the authored label is empty) before layout spacing runs so copy/search/annotations see only
+  // the visible text and boundary spacing stays consistent.
   const renderInline = md.renderer.renderInline;
   md.renderer.renderInline = function (tokens, options, env) {
+    let list = tokens;
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].type !== 'link_open') continue;
+      const target = agentRefTarget(list[i].attrGet('href') || '');
+      if (!target) continue;
+      let close = i + 1;
+      while (close < list.length && list[close].type !== 'link_close') close++;
+      if (close >= list.length) break;
+      const entry = Object.prototype.hasOwnProperty.call(agentRefs, target.key) ? agentRefs[target.key] : null;
+      const ambiguous = !!(entry && entry.ambiguous);
+      const liveTitle = !ambiguous && entry && typeof entry.title === 'string' ? entry.title.trim() : '';
+      let replacement = liveTitle;
+      if (!replacement) {
+        let hasVisible = false;
+        for (let k = i + 1; k < close; k++) {
+          const child = list[k];
+          if (child.type === 'image') { hasVisible = true; break; }
+          if ((child.type === 'text' || child.type === 'code_inline') && child.content && child.content.trim()) {
+            hasVisible = true;
+            break;
+          }
+        }
+        if (!hasVisible) replacement = shortAgentFallbackId(target.id);
+      }
+      if (replacement) {
+        if (list === tokens) list = tokens.slice();
+        const textToken = new list[i].constructor('text', '', 0);
+        textToken.content = replacement;
+        list.splice(i + 1, close - i - 1, textToken);
+        i += 2;
+      } else {
+        i = close;
+      }
+    }
     let previous = null;
-    for (let i = 0; i < tokens.length; i++) {
-      const token = tokens[i];
+    for (let i = 0; i < list.length; i++) {
+      const token = list[i];
       if (token.type === 'link_open' || token.type === 'code_inline') {
         if (token.type === 'link_open') {
           let image = false;
-          while (tokens[++i].type !== 'link_close') {
-            if (tokens[i].type === 'image') image = true;
+          while (list[++i].type !== 'link_close') {
+            if (list[i].type === 'image') image = true;
           }
           if (image) { previous = null; continue; }
         }
@@ -192,7 +229,7 @@
         previous = null;
       }
     }
-    return renderInline.call(this, tokens, options, env);
+    return renderInline.call(this, list, options, env);
   };
 
   // Synchronous pure-JS SHA-256 + RFC 4648 base32 for `refKey` matching (WKWebView has no crypto.subtle on file://).
@@ -328,16 +365,47 @@
   var TODO_REF_PREFIX = 'askhuman://todo/';
   var TODO_STATES = { pending: 1, claimed: 1, waiting: 1, done: 1, gone: 1 };
   var todoRefs = {};
+  function asciiLower(s) {
+    return s.replace(/[A-Z]/g, function (c) {
+      return String.fromCharCode(c.charCodeAt(0) + 32);
+    });
+  }
   function todoRefId(href) {
     var value = String(href || '').trim();
     if (value.length <= TODO_REF_PREFIX.length) return null;
     // Only the ASCII letters fold: the scheme and host match without regard to case, and nothing else does.
-    var head = value.slice(0, TODO_REF_PREFIX.length).replace(/[A-Z]/g, function (c) {
-      return String.fromCharCode(c.charCodeAt(0) + 32);
-    });
+    var head = asciiLower(value.slice(0, TODO_REF_PREFIX.length));
     if (head !== TODO_REF_PREFIX) return null;
     var id = value.slice(TODO_REF_PREFIX.length);
     return /^[A-Za-z0-9_-]{1,64}$/.test(id) ? id : null;
+  }
+
+  // Links to an Agent session, `[label](askhuman://agent/<kind>:<id_or_prefix>)` (docs/specs/agent-refs.md §2, §7):
+  // drawn as an inline chip with the Agent's brand badge, tiny live status dot, and live latest session title.
+  // Checked against ios/Fixtures/wire-v1/agent_refs.json on every side.
+  var AGENT_REF_PREFIX = 'askhuman://agent/';
+  var AGENT_KINDS = { claude: 1, codex: 1, cursor: 1, grok: 1, pi: 1, antigravity: 1, dsh: 1 };
+  var AGENT_STATES = { working: 1, waiting: 1, idle: 1, ended: 1, gone: 1 };
+  var agentRefs = {};
+  function agentRefTarget(href) {
+    var value = String(href || '').trim();
+    if (value.length <= AGENT_REF_PREFIX.length) return null;
+    if (asciiLower(value.slice(0, AGENT_REF_PREFIX.length)) !== AGENT_REF_PREFIX) return null;
+    var rest = value.slice(AGENT_REF_PREFIX.length);
+    var colon = rest.indexOf(':');
+    if (colon <= 0) return null;
+    var kind = asciiLower(rest.slice(0, colon));
+    if (!Object.prototype.hasOwnProperty.call(AGENT_KINDS, kind)) return null;
+    var id = rest.slice(colon + 1);
+    if (!/^[A-Za-z0-9_.-]{4,128}$/.test(id) || id.indexOf('..') !== -1) return null;
+    return { kind: kind, id: id, key: kind + ':' + id };
+  }
+  function isUuidV7(id) {
+    return /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$/.test(id);
+  }
+  function shortAgentFallbackId(id) {
+    if (isUuidV7(id)) return id.slice(0, 18);
+    return id.length > 18 ? id.slice(0, 8) : id;
   }
 
   var INLINE_ICONS = {
@@ -371,7 +439,9 @@
     htmlTooLarge: 'HTML preview exceeds the 256 KB safety limit; showing source',
     htmlTooMany: 'Auto-preview limit reached; tap Preview to render',
     todoPending: 'To do', todoClaimed: 'In progress', todoWaiting: 'Waiting for your reply',
-    todoDone: 'Done', todoGone: 'Not on that device'
+    todoDone: 'Done', todoGone: 'Not on that device',
+    agentWorking: 'Working', agentWaiting: 'Waiting for your reply', agentIdle: 'Idle',
+    agentEnded: 'Ended', agentGone: 'Session not found', agentAmbiguous: 'Ambiguous session reference'
   };
   var strings = DEFAULT_STRINGS;
   function word(key) { return (strings && strings[key]) || DEFAULT_STRINGS[key]; }
@@ -596,6 +666,36 @@
         tokens[idx].attrJoin('class', 'is-' + todoState);
         tokens[idx].attrSet('title', word('todo' + todoState.charAt(0).toUpperCase() + todoState.slice(1)));
       }
+      inlineLinkStack.push(null);
+      return defaultLinkOpen(tokens, idx, options, env, self);
+    }
+    var agentTarget = agentRefTarget(href);
+    if (agentTarget) {
+      var agentEntry = Object.prototype.hasOwnProperty.call(agentRefs, agentTarget.key) ? agentRefs[agentTarget.key] : null;
+      var isAmbiguous = !!(agentEntry && agentEntry.ambiguous);
+      var rawState = agentEntry && typeof agentEntry.state === 'string' && Object.prototype.hasOwnProperty.call(AGENT_STATES, agentEntry.state)
+        ? agentEntry.state
+        : 'gone';
+      var agentState = isAmbiguous ? 'gone' : rawState;
+      var agentKind = agentEntry && typeof agentEntry.agentKind === 'string' && Object.prototype.hasOwnProperty.call(AGENT_KINDS, agentEntry.agentKind)
+        ? agentEntry.agentKind
+        : agentTarget.kind;
+      tokens[idx].attrJoin('class', 'md-agent-ref');
+      tokens[idx].attrJoin('class', 'is-' + agentState);
+      if (isAmbiguous) tokens[idx].attrJoin('class', 'is-ambiguous');
+      if (agentState === 'gone' || isAmbiguous) {
+        tokens[idx].attrJoin('class', 'is-unavailable');
+        tokens[idx].attrSet('aria-disabled', 'true');
+      }
+      tokens[idx].attrSet('data-agent-ref', agentTarget.key);
+      tokens[idx].attrSet('data-agent-kind', agentKind);
+      if (!isAmbiguous && agentEntry && typeof agentEntry.resolvedId === 'string' && agentEntry.resolvedId) {
+        tokens[idx].attrSet('data-agent-resolved', agentEntry.resolvedId);
+      }
+      tokens[idx].attrSet(
+        'title',
+        isAmbiguous ? word('agentAmbiguous') : word('agent' + agentState.charAt(0).toUpperCase() + agentState.slice(1))
+      );
       inlineLinkStack.push(null);
       return defaultLinkOpen(tokens, idx, options, env, self);
     }
@@ -1905,6 +2005,7 @@
         darkImages = !!options.dark;
         inlineAutoUpgrade = !!options.inlineAutoUpgrade;
         todoRefs = (options.todoRefs && typeof options.todoRefs === 'object') ? options.todoRefs : {};
+        agentRefs = (options.agentRefs && typeof options.agentRefs === 'object') ? options.agentRefs : {};
         lastOptions = {
           strings: options.strings,
           tableSurface: options.tableSurface,
@@ -1919,7 +2020,8 @@
           viewport: imageViewport,
           dark: darkImages,
           inlineAutoUpgrade: inlineAutoUpgrade,
-          todoRefs: todoRefs
+          todoRefs: todoRefs,
+          agentRefs: agentRefs
         };
         strings = options.strings || DEFAULT_STRINGS;
         content = document.getElementById('content');
@@ -2017,6 +2119,7 @@
     },
     _inlineRefKey: inlineRefKey,
     _todoRefId: todoRefId,
+    _agentRefTarget: agentRefTarget,
     mountHtml: function (token) {
       var frame = pendingHtmlFrames[token];
       if (!frame) return 0;
@@ -2057,6 +2160,7 @@
       projectFileLinks = false;
       inlineAutoUpgrade = false;
       todoRefs = {};
+      agentRefs = {};
       content = document.getElementById('content');
       if (content) content.innerHTML = '';
       if ((window.scrollX || window.scrollY) && typeof window.scrollTo === 'function') window.scrollTo(0, 0);

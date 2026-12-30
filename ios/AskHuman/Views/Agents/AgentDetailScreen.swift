@@ -50,6 +50,7 @@ private struct AgentDetailContent: View {
                     } onProblem: { problem = $0 }
                 }
                 WatchCard(item: item, watch: watch, live: live)
+                    .agentLinks(macId: item.macId, refs: [])
             }
             .readableWidth()
             .pageMargins()

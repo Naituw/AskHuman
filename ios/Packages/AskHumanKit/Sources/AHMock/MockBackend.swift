@@ -53,6 +53,9 @@ public actor MockBackend: RemoteBackend {
         /// and question link to a todo that waits for the person, one an Agent finished, one an Agent works on and one the Mac
         /// no longer has. The AskHuman project of the Home MacBook Pro holds todos Agents work on and talked about.
         case todoCollab
+        /// Inline Agent session references (`caps.agentRefs`): a request and history entry showcasing all 7 Agent kinds,
+        /// all 5 live/historical states, live title updates, and ambiguous prefix handling.
+        case agentRefs
         /// The demo, with both Macs on an AskHuman that has away mode (`caps.away`); nothing is away yet.
         case away
         /// `away` with the Home MacBook Pro already away: for 40 minutes, with a note, one session of its own muted and
@@ -348,7 +351,7 @@ public actor MockBackend: RemoteBackend {
         var initial: EngineState
         switch scenario {
         case .demo, .agentResults, .agentTree, .caughtUp, .quota, .single, .longs, .markdown, .strict, .optionWrap, .tall, .links, .gallery, .outdated, .bothSync,
-             .todoPick, .todoCollab, .away, .awayOn, .annotations, .htmlAnnotations, .inlineAssets, .notes, .notesPage, .notesPageMixedModes, .singleNotePage, .noteInterject, .noteOffInBackground, .noteWake, .noteOff, .notesOnly,
+             .todoPick, .todoCollab, .agentRefs, .away, .awayOn, .annotations, .htmlAnnotations, .inlineAssets, .notes, .notesPage, .notesPageMixedModes, .singleNotePage, .noteInterject, .noteOffInBackground, .noteWake, .noteOff, .notesOnly,
              .sessionPageMixed, .sessionPageNotesFirst, .sessionPageQuestionFirst, .sessionPageWebLimit, .sessionPageReading,
              .direct, .sessionHistory, .sessionNotes, .historyPictures, .previews, .find, .marks:
             let inbox: [InboxItem]
@@ -382,6 +385,7 @@ public actor MockBackend: RemoteBackend {
             case .find: inbox = MockData.findOnly(now: date)
             case .todoPick: inbox = MockData.todoPickInbox(now: date)
             case .todoCollab: inbox = MockData.todoCollabInbox(now: date)
+            case .agentRefs: inbox = MockData.agentRefsInbox(now: date)
             default: inbox = MockData.inbox(now: date)
             }
             let traffic = scenario == .quota
@@ -399,18 +403,21 @@ public actor MockBackend: RemoteBackend {
                     historyPictureMacs: scenario == .historyPictures ? [MockData.homeMacId] : [],
                     assetPreviewMacs: scenario == .previews || scenario == .historyPictures ? [MockData.homeMacId] : [],
                     notes: scenario.servesNotes, taskSkills: scenario != .outdated,
-                    inlineAssets: scenario == .inlineAssets || scenario == .demo, messageRefs: scenario == .todoCollab,
+                    inlineAssets: scenario == .inlineAssets || scenario == .demo,
+                    messageRefs: scenario == .todoCollab || scenario == .agentRefs,
+                    agentRefs: scenario == .agentRefs,
                     sessionMarks: scenario == .marks
                 ), inbox: scenario == .marks ? MockData.naming(sessionsOf: inbox) : inbox,
                 push: .registered(expiresAt: date.addingTimeInterval(86_400 * 80)), historyRevision: 1,
                 traffic: traffic,
                 brokerHost: "broker.example.com",
-                agents: scenario == .agentTree ? MockData.agentTreeAgents(now: date) : MockData.agents(now: date),
+                agents: scenario == .agentTree ? MockData.agentTreeAgents(now: date) : (scenario == .agentRefs ? MockData.agentRefsAgents(now: date) : MockData.agents(now: date)),
                 marks: scenario == .marks ? MockData.marks(now: date) : MarkBook()
             )
             entries = scenario == .marks ? MockData.naming(sessionsOf: MockData.history(now: date)) : MockData.history(now: date)
             if scenario == .historyPictures { entries.insert(MockData.picturesHistoryEntry(now: date), at: 0) }
             if scenario == .find { entries.insert(MockData.findHistoryEntry(now: date), at: 0) }
+            if scenario == .agentRefs { entries.insert(MockData.agentRefsHistoryEntry(now: date), at: 0) }
         case .empty:
             initial = EngineState(phase: .idle, foreground: true, push: .noToken)
             entries = []

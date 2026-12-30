@@ -9,6 +9,8 @@ struct MarkdownView: View {
 
     @Environment(LinkPresenter.self) private var links
     @Environment(\.todoRefs) private var todoRefs
+    @Environment(\.agentRefContext) private var agentRefContext
+    @Environment(AppStore.self) private var store: AppStore?
     /// The search of the screen, which the text takes part in (see `Find/`).
     @Environment(\.findSession) private var session
     @Environment(\.inlineFiles) private var inlineFiles
@@ -26,7 +28,10 @@ struct MarkdownView: View {
         .textSelection(.enabled)
         .environment(\.openURL, OpenURLAction { url in
             if inlineFiles?.open(url.absoluteString) == true { return .handled }
-            return links.request(url, todoRefs: todoRefs)
+            let resolvedAgents = agentRefContext.map { ctx in
+                AgentRefs(macId: ctx.macId, refs: ctx.refs, liveAgents: store?.agentItems(filter: .mac(ctx.macId)) ?? [])
+            }
+            return links.request(url, todoRefs: todoRefs, agentRefs: resolvedAgents)
         })
         .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear { syncFind() }

@@ -1,5 +1,6 @@
 import SwiftUI
 import AHCore
+import AHMarkdown
 
 /// The Markdown body of a request, drawn by a web page that runs the same engine as the Mac popup
 /// (markdown-it, and Mermaid for diagrams), so that the same text looks the same on both. One view is
@@ -25,6 +26,7 @@ struct WebMarkdownView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(LinkPresenter.self) private var links
     @Environment(\.todoRefs) private var todoRefs
+    @Environment(\.agentRefContext) private var agentRefContext
     @Environment(AppStore.self) private var store: AppStore?
     @State private var height: CGFloat
     @State private var phase = WebPhase.loading
@@ -59,17 +61,27 @@ struct WebMarkdownView: View {
         return counts
     }
 
+    private var resolvedAgentRefs: AgentRefs? {
+        guard let context = agentRefContext else { return nil }
+        guard context.hasAgentSidecars || AgentRefLink.mayContain(text) else { return nil }
+        let live = store?.agentItems(filter: .mac(context.macId)) ?? []
+        return AgentRefs(macId: context.macId, refs: context.refs, liveAgents: live)
+    }
+
     var body: some View {
+        let agentRefs = resolvedAgentRefs
+        let webAgentRefs = agentRefs?.webEntries(for: text) ?? [:]
         Group {
             if launch.webMarkdown, phase != .failed {
                 // (Read here, in the body, so that a note written or a passage chosen draws the view again.)
                 WebPage(
                     text: text, typeSize: typeSize, timeout: launch.webTimeout, height: $height, phase: $phase,
-                    onLink: { [todoRefs] in links.tapped($0, todoRefs: todoRefs) }, onSettled: settle,
+                    onLink: { [todoRefs, agentRefs] in links.tapped($0, todoRefs: todoRefs, agentRefs: agentRefs) }, onSettled: settle,
                     imageViewport: imageViewport, notes: notes, noteList: notes?.pageNotes ?? [], pending: notes?.host.pending,
                     allowsHtmlAnnotations: allowsInlineHtmlAnnotations,
                     htmlAnnotationCounts: inlineHtmlAnnotationCounts,
-                    todoRefs: todoRefs?.words ?? [:]
+                    todoRefs: todoRefs?.words ?? [:],
+                    agentRefs: webAgentRefs
                 )
                 // Scope the fade to opacity alone so phase changes never animate the outer frame height.
                 .opacity(phase == .loading ? 0 : 1)

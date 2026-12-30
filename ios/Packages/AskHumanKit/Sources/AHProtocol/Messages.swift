@@ -72,6 +72,10 @@ public struct Caps: Codable, Equatable, Sendable {
     /// `Hello.messageRefs`, resolves them into `refs` sidecars and answers `todo.get` (docs/specs/todo-collaboration.md
     /// 6.3). Left out of the wire when false; a Mac without it writes each such link as plain text.
     @OmitFalse public var messageRefs: Bool
+    /// The Mac keeps inline agent session links (`askhuman://agent/<kind>:<id>`) in messages of a phone that said
+    /// `Hello.agentRefs` and resolves them into `kind == "agent"` `refs` sidecars (docs/specs/agent-refs.md).
+    /// Left out of the wire when false; a Mac without it flattens each such link to plain text.
+    @OmitFalse public var agentRefs: Bool
     /// The Mac sends the marks on its sessions (`marks.state`) to a phone that said `Hello.sessionMarks`, and takes
     /// `session.edit` for the mark and the title of a session (docs/specs/session-marks.md). A Mac without it has no
     /// marks to show and takes no edit, so the phone offers none for it. Left out of the wire when false.
@@ -85,7 +89,8 @@ public struct Caps: Codable, Equatable, Sendable {
         historyPictures: Bool = false, trafficSync: Bool = false, trafficUsage: Bool = false,
         leanAgents: Bool = false, binary: Bool = false, assetPreview: Bool = false, htmlBlocks: Bool = false, attachmentLinks: Bool = false, attachmentImages: Bool = false, notes: Bool = false,
         batchNoteAck: Bool = false,
-        taskSkills: Bool = false, inlineAssets: Bool = false, messageRefs: Bool = false, sessionMarks: Bool = false,
+        taskSkills: Bool = false, inlineAssets: Bool = false, messageRefs: Bool = false, agentRefs: Bool = false,
+        sessionMarks: Bool = false,
         bgMqttPush: Bool = false, pushProbe: Bool = false, unifiedPush: Bool = false, localTransfer: Bool = false
     ) {
         self.bgMqttPush = bgMqttPush
@@ -98,6 +103,7 @@ public struct Caps: Codable, Equatable, Sendable {
         self.attachmentImages = attachmentImages
         self.inlineAssets = inlineAssets
         self.messageRefs = messageRefs
+        self.agentRefs = agentRefs
         self.localTransfer = localTransfer
         self.binary = binary
         self.leanAgents = leanAgents
@@ -150,6 +156,7 @@ public struct Caps: Codable, Equatable, Sendable {
         assetPreview = try c.decodeIfPresent(Bool.self, forKey: .assetPreview) ?? false
         inlineAssets = try c.decodeIfPresent(Bool.self, forKey: .inlineAssets) ?? false
         messageRefs = try c.decodeIfPresent(Bool.self, forKey: .messageRefs) ?? false
+        agentRefs = try c.decodeIfPresent(Bool.self, forKey: .agentRefs) ?? false
         sessionMarks = try c.decodeIfPresent(Bool.self, forKey: .sessionMarks) ?? false
         localTransfer = try c.decodeIfPresent(Bool.self, forKey: .localTransfer) ?? false
     }
@@ -285,6 +292,10 @@ public struct Hello: WireMessage {
     /// The phone opens the links to todos in a message (`askhuman://todo/<id>`) and renders `refs` sidecars. The Mac
     /// answers with `Caps.messageRefs`; without both the Mac writes each such link as plain text, as before.
     @OmitFalse public var messageRefs: Bool
+    /// The phone opens inline agent session links (`askhuman://agent/<kind>:<id>`) and renders `kind == "agent"`
+    /// `refs` sidecars (docs/specs/agent-refs.md). The Mac answers with `Caps.agentRefs`; without both the Mac
+    /// flattens each such link to plain text.
+    @OmitFalse public var agentRefs: Bool
     /// The phone draws marks on sessions and edits them: the Mac sends it `marks.state` after `hello` and on every change,
     /// and takes its `session.edit`. The Mac answers with `Caps.sessionMarks`; a Mac without it sends and takes nothing.
     @OmitFalse public var sessionMarks: Bool
@@ -293,7 +304,8 @@ public struct Hello: WireMessage {
         nonce: String, proto: Int = Wire.proto, appVer: String, deviceName: String, deviceIcon: String? = nil,
         foreground: Bool? = nil, lifecycleResults: Bool = false, trafficSync: Bool = false, trafficUsage: Bool = false,
         leanWatch: Bool = false, leanAgents: Bool = false, compression: Bool = false, binary: Bool = false,
-        inlineSnapshot: Bool = false, inlineAssets: Bool = false, messageRefs: Bool = false, sessionMarks: Bool = false,
+        inlineSnapshot: Bool = false, inlineAssets: Bool = false, messageRefs: Bool = false, agentRefs: Bool = false,
+        sessionMarks: Bool = false,
         platform: String? = nil, bgMqttPush: Bool = false, deferSync: Bool = false,
         displayedRequestIds: [String] = [], displayedOverflow: Bool = false
     ) {
@@ -307,6 +319,7 @@ public struct Hello: WireMessage {
         self.inlineSnapshot = inlineSnapshot
         self.inlineAssets = inlineAssets
         self.messageRefs = messageRefs
+        self.agentRefs = agentRefs
         self.nonce = nonce
         self.proto = proto
         self.appVer = appVer
@@ -793,23 +806,45 @@ public struct InlineAssetRef: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// A todo that a message links to (`askhuman://todo/<id>`), as it stands: what the chip standing for it shows
-/// (docs/specs/todo-collaboration.md D7, D8). A sidecar of the text, like `InlineAssetRef`, but keyed by the id the link
-/// carries.
+/// A todo (`askhuman://todo/<id>`) or Agent session (`askhuman://agent/<kind>:<id>`) that a message links to, as it
+/// stands: what the chip standing for it shows (docs/specs/todo-collaboration.md D7, D8; docs/specs/agent-refs.md §4.2).
+/// A sidecar of the text, like `InlineAssetRef`, keyed by the target the link carries.
 public struct RefView: Codable, Equatable, Hashable, Sendable {
-    /// What is referred to. `todo` is the only kind so far; a kind this app does not know is skipped.
+    /// What is referred to (`"todo"` or `"agent"`); a kind this app does not know is skipped.
     public var kind: String
     public var id: String
-    /// `pending`, `claimed`, `waiting`, `done` or `gone` (not on that Mac).
+    /// Todo: `pending`, `claimed`, `waiting`, `done` or `gone`.
+    /// Agent: `working`, `waiting`, `idle`, `ended` or `gone`.
     public var state: String
-    /// The project the todo sits under, as `todo.list.get` names it. Absent when `gone`.
+    /// Todo only: the project the todo sits under, as `todo.list.get` names it. Absent when `gone`.
     public var project: String?
+    /// Agent only: canonical `"<kind>:<full_session_id>"` pinned on ingest when uniquely resolved.
+    public var resolvedId: String?
+    /// Agent only: normalized lowercase Agent kind (`claude`, `codex`, `cursor`, `grok`, `pi`, `antigravity`, `dsh`).
+    public var agentKind: String?
+    /// Agent only: live latest session title clipped to `Wire.sessionTitleMaxChars`.
+    public var title: String?
+    /// Agent only: `true` when a prefix matched 2+ distinct sessions of that kind (fail-closed).
+    @OmitFalse public var ambiguous: Bool
 
-    public init(kind: String = "todo", id: String, state: String, project: String? = nil) {
+    public init(
+        kind: String = "todo",
+        id: String,
+        state: String,
+        project: String? = nil,
+        resolvedId: String? = nil,
+        agentKind: String? = nil,
+        title: String? = nil,
+        ambiguous: Bool = false
+    ) {
         self.kind = kind
         self.id = id
         self.state = state
         self.project = project
+        self.resolvedId = resolvedId
+        self.agentKind = agentKind
+        self.title = title
+        self.ambiguous = ambiguous
     }
 }
 
@@ -2900,10 +2935,13 @@ public struct SessionHistoryGet: WireMessage {
     /// The phone opens the links to todos: the exchanges keep them and carry `SessionExchange.refs`. Only asked when the
     /// Mac announced `Caps.messageRefs`.
     @OmitFalse public var refs: Bool
+    /// The phone opens inline agent session links: exchanges keep them and carry `kind == "agent"` entries in
+    /// `SessionExchange.refs`. Only asked when the Mac announced `Caps.agentRefs`.
+    @OmitFalse public var agentRefs: Bool
 
     public init(
         reqId: String, agentKey: String, beforeMs: Int64, beforeId: String? = nil, limit: Int,
-        pictures: Bool = false, inlineAssets: Bool = false, refs: Bool = false
+        pictures: Bool = false, inlineAssets: Bool = false, refs: Bool = false, agentRefs: Bool = false
     ) {
         self.reqId = reqId
         self.agentKey = agentKey
@@ -2913,6 +2951,7 @@ public struct SessionHistoryGet: WireMessage {
         self.pictures = pictures
         self.inlineAssets = inlineAssets
         self.refs = refs
+        self.agentRefs = agentRefs
     }
 }
 
@@ -3152,12 +3191,16 @@ public struct HistoryExchangeGet: WireMessage {
     @OmitFalse public var inlineAssets: Bool
     /// The phone opens the links to todos: the exchange keeps them and carries `SessionExchange.refs`.
     @OmitFalse public var refs: Bool
+    /// The phone opens inline agent session links: the exchange keeps them and carries `kind == "agent"` entries in
+    /// `SessionExchange.refs`.
+    @OmitFalse public var agentRefs: Bool
 
-    public init(reqId: String, id: String, inlineAssets: Bool = false, refs: Bool = false) {
+    public init(reqId: String, id: String, inlineAssets: Bool = false, refs: Bool = false, agentRefs: Bool = false) {
         self.reqId = reqId
         self.id = id
         self.inlineAssets = inlineAssets
         self.refs = refs
+        self.agentRefs = agentRefs
     }
 }
 

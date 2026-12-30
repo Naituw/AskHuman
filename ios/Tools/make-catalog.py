@@ -1032,6 +1032,8 @@ ZH = {
     "You": "你",
     "You answered": "你已回答",
     "Todo details": "待办详情",
+    # Inline Agent session references (docs/specs/agent-refs.md)
+    "Ambiguous session reference": "会话引用不明确",
     # Session details, search, and attachment controls.
     "%lld found": "找到 %lld 处",
     "%lld%% left": "剩余 %lld%%",

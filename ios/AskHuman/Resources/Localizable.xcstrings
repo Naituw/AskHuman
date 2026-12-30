@@ -2343,6 +2343,16 @@
         }
       }
     },
+    "Ambiguous session reference" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会话引用不明确"
+          }
+        }
+      }
+    },
     "An Agent is idle here" : {
       "localizations" : {
         "zh-Hans" : {
