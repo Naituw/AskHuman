@@ -352,6 +352,52 @@ fn status(state: &ServerState, r: &Value) -> Value {
         "activeElapsedSecs":r["activeElapsedSecs"],"lastTurnResult":r["lastTurnResult"],"lastActivity":r["lastActivity"]})
 }
 
+fn session_ref_from_peers(
+    peers: &[String],
+    kind: AgentKind,
+    session_id: &str,
+    title: Option<&str>,
+    spawn_label: Option<&str>,
+) -> (String, String) {
+    let short = crate::agent_refs::short_id(session_id, peers.iter().map(String::as_str));
+    let label = title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| spawn_label.map(str::trim).filter(|s| !s.is_empty()));
+    let reference = crate::agent_refs::link(kind, &short, label);
+    (short, reference)
+}
+
+fn peers_for_kind_from_rows(rows: &[Value], kind: AgentKind) -> Vec<String> {
+    let mut ids: Vec<String> = rows
+        .iter()
+        .filter(|r| r["kind"].as_str() == Some(kind.as_str()))
+        .filter_map(|r| r["sessionId"].as_str().map(str::to_owned))
+        .collect();
+    for stored in crate::agents::session_titles::entries_snapshot() {
+        if stored.kind == kind && !ids.contains(&stored.session_id) {
+            ids.push(stored.session_id);
+        }
+    }
+    ids
+}
+
+fn peers_for_kind_from_state(state: &ServerState, kind: AgentKind) -> Vec<String> {
+    let mut ids: Vec<String> = state
+        .agents
+        .records_snapshot()
+        .into_iter()
+        .filter(|r| r.kind == kind)
+        .map(|r| r.session_id)
+        .collect();
+    for stored in crate::agents::session_titles::entries_snapshot() {
+        if stored.kind == kind && !ids.contains(&stored.session_id) {
+            ids.push(stored.session_id);
+        }
+    }
+    ids
+}
+
 fn list(
     state: &ServerState,
     caller: &VerifiedCaller,
@@ -408,6 +454,7 @@ fn list(
         rows = tree_rows;
     }
     let counts = state.registry.pending_inbox_counts();
+    let mut peers_cache: HashMap<AgentKind, Vec<String>> = HashMap::new();
     let sessions: Vec<_> = rows
         .into_iter()
         .take(limit)
@@ -415,9 +462,20 @@ fn list(
             let r = &source[i];
             let mut item = status(state, r);
             item.as_object_mut().unwrap().remove("lastTurnResult");
-            item["shortId"] = json!(key(r).1.chars().take(8).collect::<String>());
+            let (kind, id) = key(r);
+            let peers = peers_cache
+                .entry(kind)
+                .or_insert_with(|| peers_for_kind_from_rows(source, kind));
+            let (short, reference) = session_ref_from_peers(
+                peers,
+                kind,
+                id,
+                r["title"].as_str(),
+                r["spawnLabel"].as_str(),
+            );
+            item["shortId"] = json!(short);
+            item["ref"] = json!(reference);
             item["isSelf"] = json!(caller.is_self(r));
-            let (kind,id) = key(r);
             item["pendingInboxCount"] = json!(counts.get(id).copied().unwrap_or_default());
             if let Some(entry) = state.registry.supervised_for_child(kind,id).first() {
                 item["pendingRequest"] = json!({"reqId":entry.request_id,"kind":request_kind(entry),
@@ -469,6 +527,7 @@ fn messages(
 
 async fn read(
     state: &ServerState,
+    rows: &[Value],
     r: &Value,
     limit: Option<usize>,
     max: Option<usize>,
@@ -489,7 +548,19 @@ async fn read(
         result["transcriptError"] = json!(error);
         (vec![], 0, false)
     });
-    result["status"] = status(state, r);
+    let peers = peers_for_kind_from_rows(rows, kind);
+    let (short, reference) = session_ref_from_peers(
+        &peers,
+        kind,
+        id,
+        r["title"].as_str(),
+        r["spawnLabel"].as_str(),
+    );
+    let mut status_obj = status(state, r);
+    status_obj["shortId"] = json!(short);
+    status_obj["ref"] = json!(reference);
+    result["ref"] = json!(reference);
+    result["status"] = status_obj;
     if let Some(entry) = state.registry.supervised_for_child(kind, id).first() {
         result["pendingRequest"] = request_view(state, entry, true, false);
     }
@@ -565,7 +636,7 @@ async fn wait(
                 {
                     let child = child_of(entry);
                     if let Some(row) = rows.iter().find(|r| key(r) == (child.0, child.1.as_str())) {
-                        let session = read(state, row, None, None, false).await?;
+                        let session = read(state, rows, row, None, None, false).await?;
                         return Ok(json!({"ok":true,"timedOut":false,"session":session}));
                     }
                 }
@@ -598,7 +669,7 @@ async fn wait(
             ready
         };
         if let Some(r) = ready {
-            let session = read(state, r, None, None, false).await?;
+            let session = read(state, rows, r, None, None, false).await?;
             return Ok(json!({"ok":true,"timedOut":timed_out,"session":session}));
         }
         if timed_out {
@@ -2858,6 +2929,15 @@ async fn spawn(
     let mut result = json!({"ok":true,"status":status,"agent":agent.as_str(),"route":started.route,
         "sessionId":started.session_id,"launchId":started.launch_id,"placementLabel":started.placement_label,
         "parentSessionId":parent_id,"supervisorSessionId":supervisor.map(|(_,id)|id),"spawnDepth":depth});
+    if let Some(sid) = started.session_id.as_deref() {
+        let peers = peers_for_kind_from_state(state, agent);
+        let live_title = state.agents.cached_session_title(agent, sid);
+        let title_hint = live_title.as_deref().or(entry.title.as_deref());
+        let (short, reference) =
+            session_ref_from_peers(&peers, agent, sid, title_hint, entry.spawn_label.as_deref());
+        result["shortId"] = json!(short);
+        result["ref"] = json!(reference);
+    }
     if let Some((trust_reason, notice)) = waiting_trust {
         result["waitingTrust"] = json!(true);
         result["trustReason"] = json!(trust_reason);
@@ -2922,9 +3002,23 @@ pub(super) async fn handle(
         }
         CollabAction::Reply { .. } => Ok(reply(state, &caller, action)),
         CollabAction::History { session, limit } => {
+            let resolved_session = session.as_deref().map(|raw| {
+                let unwrapped = crate::agent_refs::target_of_reference(raw);
+                let candidate = unwrapped.as_deref().unwrap_or_else(|| raw.trim());
+                let snapshot = state.agents.snapshot();
+                let rows = snapshot.as_array().map(Vec::as_slice).unwrap_or(&[]);
+                if let Ok(row) = resolve_target(rows, candidate) {
+                    row["sessionId"].as_str().unwrap_or(candidate).to_owned()
+                } else if let Some((_, sid)) = unwrapped.as_deref().and_then(|k| k.split_once(':'))
+                {
+                    sid.to_owned()
+                } else {
+                    candidate.to_owned()
+                }
+            });
             let rows = state
                 .collab_audit
-                .query(session.as_deref(), limit.unwrap_or(30))
+                .query(resolved_session.as_deref(), limit.unwrap_or(30))
                 .map_err(|e| e.to_string())?;
             Ok(json!({"ok":true,"entries":rows}))
         }
@@ -2958,7 +3052,7 @@ pub(super) async fn handle(
                     max_chars,
                     full,
                 } => match resolve_target(rows, target) {
-                    Ok(r) => read(state, r, *limit, *max_chars, *full).await,
+                    Ok(r) => read(state, rows, r, *limit, *max_chars, *full).await,
                     Err(e) => Ok(e),
                 },
                 CollabAction::Adopt { target } | CollabAction::Detach { target } => {
@@ -5445,9 +5539,24 @@ fn request_view(state: &ServerState, entry: &RequestEntry, full: bool, mcp: bool
             json!({"index":i+1,"question":clip(&q.message),"options":options})
         })
         .collect();
+    let child_title = state.agents.cached_session_title(child.0, &child.1);
+    let child_spawn_label = state
+        .agents
+        .records_snapshot()
+        .into_iter()
+        .find(|r| r.kind == child.0 && r.session_id == child.1)
+        .and_then(|r| r.spawn_label);
+    let peers = peers_for_kind_from_state(state, child.0);
+    let (_, child_ref) = session_ref_from_peers(
+        &peers,
+        child.0,
+        &child.1,
+        child_title.as_deref(),
+        child_spawn_label.as_deref(),
+    );
     json!({
         "reqId":entry.request_id, "childKind":child.0, "childSessionId":child.1,
-        "childTitle":state.agents.cached_session_title(child.0,&child.1),
+        "childTitle":child_title, "ref":child_ref,
         "kind":request_kind(entry), "createdAt":entry.show.created_at_ms,
         "message":message, "clipped":clipped, "single":req.single, "selectOnly":req.select_only,
         "questions":questions, "files":req.message.files.iter().map(|f| &f.path).collect::<Vec<_>>(),
@@ -5498,7 +5607,29 @@ fn inbox(
         .filter(|e| id.is_none_or(|id| id == e.request_id))
         .map(|e| request_view(state, e, full, mcp))
         .collect();
-    let notices = state.collab_supervision.drain_notices(sup.0, &sup.1);
+    let notices: Vec<Value> = state
+        .collab_supervision
+        .drain_notices(sup.0, &sup.1)
+        .into_iter()
+        .map(|notice| {
+            let peers = peers_for_kind_from_state(state, notice.child_kind);
+            let live_title = state
+                .agents
+                .cached_session_title(notice.child_kind, &notice.child_session_id);
+            let (_, reference) = session_ref_from_peers(
+                &peers,
+                notice.child_kind,
+                &notice.child_session_id,
+                live_title.as_deref().or(notice.child_title.as_deref()),
+                None,
+            );
+            let mut val = json!(notice);
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("ref".into(), json!(reference));
+            }
+            val
+        })
+        .collect();
     // Reading consumes only the notifications. The questions still belong to the coordinator.
     if id.is_none() {
         remove_pointer(state, &mut routing, &sup);
@@ -7168,7 +7299,7 @@ mod tests {
         for (_, sid, _) in cases {
             let row = resolve_target(rows, sid).unwrap();
             assert_eq!(row["state"], "ended");
-            let read = read(&state, row, None, None, false).await.unwrap();
+            let read = read(&state, rows, row, None, None, false).await.unwrap();
             let wait = wait(&state, &caller, Some(sid.into()), false, 1)
                 .await
                 .unwrap();
@@ -7183,6 +7314,18 @@ mod tests {
                 item["canWake"],
                 wait["session"]["status"]["canWake"]
             ]));
+            assert!(
+                item["ref"]
+                    .as_str()
+                    .is_some_and(|r| r.contains("askhuman://agent/")),
+                "list item missing ref: {item}"
+            );
+            assert_eq!(read["ref"], item["ref"]);
+            assert_eq!(read["status"]["ref"], item["ref"]);
+            assert_eq!(
+                resolve_target(rows, item["ref"].as_str().unwrap()).unwrap()["sessionId"],
+                sid
+            );
         }
         bridge.sessions.lock().unwrap().remove(desktop);
         assert_eq!(

@@ -48,11 +48,18 @@ pub(super) fn usage(sub: &str, lang: Lang) -> String {
             " 已结束的会话仍可能唤醒。查看 canWake，再用 send --dry-run 检查投递通道和权限。",
         ));
     }
-    if syntax.contains("<target>") {
+    if syntax.contains("<target>") || sub == "history" {
         help.push_str(&t(
             lang,
-            " Target: kind:session_id or a unique prefix (optionally kind:prefix).",
-            " 目标：kind:session_id 或唯一前缀（可带 kind:）。",
+            " Target: kind:session_id, unique prefix (optionally kind:prefix), askhuman://agent/<kind>:<id>, or a full [label](askhuman://agent/<kind>:<id>) link.",
+            " 目标：kind:session_id、唯一前缀（可带 kind:）、askhuman://agent/<kind>:<id> 或完整链接 [标签](askhuman://agent/<kind>:<id>)。",
+        ));
+    }
+    if matches!(sub, "list" | "read" | "spawn" | "inbox") {
+        help.push_str(&t(
+            lang,
+            " Paste the returned `ref` link verbatim when mentioning a session to a human.",
+            " 向人类提及会话时，请原样粘贴返回的 `ref` 链接。",
         ));
     }
     help
@@ -419,6 +426,9 @@ fn session_line(row: &Value) -> String {
     if let Some(summary) = pending["summary"].as_str() {
         line.push_str(&format!("  [{}] {summary}", request_id(pending)));
     }
+    if let Some(reference) = row["ref"].as_str().filter(|s| !s.is_empty()) {
+        line.push_str(&format!("  Ref: {reference}"));
+    }
     line
 }
 
@@ -501,6 +511,9 @@ fn render_request(item: &Value, lang: Lang) -> String {
         }
     }
     let mut lines = vec![header];
+    if let Some(reference) = item["ref"].as_str().filter(|s| !s.is_empty()) {
+        lines.push(format!("Ref: {reference}"));
+    }
     if let Some(files) = item["files"].as_array() {
         for file in files {
             lines.push(format!(
@@ -631,12 +644,16 @@ fn render(result: &Value, lang: Lang) -> String {
             .collect();
         if let Some(notices) = result["notices"].as_array() {
             for notice in notices {
-                blocks.push(format!(
+                let mut line = format!(
                     "[{}] {}  {}",
                     field(notice, "kind"),
                     child_label(notice),
                     field(notice, "summary")
-                ));
+                );
+                if let Some(reference) = notice["ref"].as_str().filter(|s| !s.is_empty()) {
+                    line.push_str(&format!("  Ref: {reference}"));
+                }
+                blocks.push(line);
             }
         }
         return if blocks.is_empty() {
@@ -676,6 +693,9 @@ fn render(result: &Value, lang: Lang) -> String {
             field(result, "agent"),
             field(result, "placementLabel")
         );
+        if let Some(reference) = result["ref"].as_str().filter(|s| !s.is_empty()) {
+            rendered.push_str(&format!("\nRef: {reference}"));
+        }
         if let Some(notice) = result["notice"].as_str().filter(|s| !s.trim().is_empty()) {
             rendered.push('\n');
             rendered.push_str(notice);
@@ -756,6 +776,11 @@ fn render(result: &Value, lang: Lang) -> String {
     if snapshot["status"].is_object() {
         let status = &snapshot["status"];
         lines.push(session_line(status));
+        if status["ref"].as_str().is_none() {
+            if let Some(reference) = snapshot["ref"].as_str().filter(|s| !s.is_empty()) {
+                lines.push(format!("Ref: {reference}"));
+            }
+        }
         if snapshot["pendingRequest"].is_object() {
             lines.push(render_request(&snapshot["pendingRequest"], lang));
         }
@@ -1357,5 +1382,52 @@ mod tests {
             Lang::En
         )
         .is_err());
+    }
+
+    #[test]
+    fn cli_renders_agent_ref_links_and_accepts_them_as_targets() {
+        use serde_json::json;
+        let reference = "[Fix login](askhuman://agent/codex:0195a1b2-3c4d-7e8f)";
+        for sub in ["read", "wait", "send", "adopt", "detach", "close"] {
+            let args: Vec<&str> = if sub == "send" {
+                vec![reference, "hello"]
+            } else {
+                vec![reference]
+            };
+            assert!(valid_usage(
+                sub,
+                &args.iter().map(|s| s.to_string()).collect::<Vec<_>>()
+            ));
+        }
+        assert!(valid_usage(
+            "history",
+            &["--session".into(), reference.into()]
+        ));
+
+        let list = render(
+            &json!({"sessions":[{"kind":"codex","sessionId":"0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b","quiescence":"working","title":"Fix login","ref":reference}]}),
+            Lang::En,
+        );
+        assert!(list.contains(&format!("Ref: {reference}")), "{list}");
+
+        let spawned = render(
+            &json!({"ok":true,"status":"started","agent":"codex","sessionId":"0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b","placementLabel":"Rex","ref":reference}),
+            Lang::En,
+        );
+        assert!(
+            spawned.contains(&format!("\nRef: {reference}")),
+            "{spawned}"
+        );
+
+        let inbox = render(
+            &json!({"items":[{"reqId":"r1","kind":"ask","childKind":"codex","childSessionId":"0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b","ref":reference,"message":"Done?"}],"notices":[{"kind":"turnEnd","childKind":"codex","childSessionId":"0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b","summary":"ok","ref":reference}]}),
+            Lang::En,
+        );
+        assert_eq!(inbox.matches(&format!("Ref: {reference}")).count(), 2);
+
+        for lang in [Lang::En, Lang::Zh] {
+            assert!(usage("read", lang).contains("askhuman://agent/<kind>:<id>"));
+            assert!(usage("list", lang).contains("`ref`"));
+        }
     }
 }

@@ -143,7 +143,7 @@ const HELP: &[(&str, &str)] = &[
 ];
 
 fn help(topic: Option<&str>) -> Result<String, McpError> {
-    let mut text = String::from("Target is kind:session_id, kind:prefix or a unique prefix from list. For one action use {\"action\":\"help\",\"topic\":\"send\"}.");
+    let mut text = String::from("Target is kind:session_id, kind:prefix, a unique prefix from list, askhuman://agent/<kind>:<id>, or a full [label](askhuman://agent/<kind>:<id>) link. When mentioning a session to a human, paste the `ref` field from list/spawn/inbox/read verbatim. For one action use {\"action\":\"help\",\"topic\":\"send\"}.");
     for (name, detail) in HELP {
         if topic.is_none_or(|t| t == *name) {
             text.push_str(&format!("\n{name}: {detail}"));
@@ -398,7 +398,10 @@ mod tests {
 
     #[test]
     fn help_and_public_arguments_are_local_and_token_free() {
-        assert!(help(None).unwrap().contains("timeoutSecs"));
+        let overview = help(None).unwrap();
+        assert!(overview.contains("timeoutSecs"));
+        assert!(overview.contains("askhuman://agent/<kind>:<id>"));
+        assert!(overview.contains("paste the `ref` field"));
         assert!(help(Some("send")).unwrap().contains("dryRun"));
         assert!(help(Some("mode")).is_err());
         let params: AgentsParams = serde_json::from_value(json!({

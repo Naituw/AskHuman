@@ -363,6 +363,9 @@ pub fn agent_help_text(lang: Lang, notes: bool, collab: bool) -> String {
                 out.push(format!(
                     "  Agent collaboration: {prog} agents list|read|wait|send|spawn|inbox|reply|adopt|detach|close|history"
                 ));
+                out.push(format!(
+                    "  To mention an Agent session in a message to the user, paste the `ref` that {prog} agents list, spawn, inbox or read prints, a link like [label](askhuman://agent/<kind>:<id>): the user sees a chip that opens the session. A link like that from the user can be passed directly as <target> to {prog} agents read/send/wait/adopt/detach/close/history."
+                ));
             }
             out.push(String::new());
             out.push("End-of-task handoff (--whats-next):".to_string());
@@ -481,6 +484,9 @@ pub fn agent_help_text(lang: Lang, notes: bool, collab: bool) -> String {
             if collab {
                 out.push(format!(
                     "  Agent 协作：{prog} agents list|read|wait|send|spawn|inbox|reply|adopt|detach|close|history"
+                ));
+                out.push(format!(
+                    "  在给用户的消息里提到某个 Agent 会话时，把 {prog} agents list / spawn / inbox / read 打印的 `ref`（形如 [标题](askhuman://agent/<kind>:<id>)）原样贴进去，用户会看到可点开的会话标签；用户发给你的这种链接可直接作为 <target> 传给 {prog} agents read/send/wait/adopt/detach/close/history。"
                 ));
             }
             out.push(String::new());
@@ -1251,6 +1257,22 @@ mod tests {
         ] {
             let args: Vec<String> = words.iter().map(ToString::to_string).collect();
             assert_eq!(help_request(&args, never), None, "{words:?}");
+        }
+    }
+
+    #[test]
+    fn agent_help_mentions_agent_refs_only_when_collab_is_enabled() {
+        for lang in [Lang::En, Lang::Zh] {
+            let with_collab = agent_help_text(lang, true, true);
+            assert!(
+                with_collab.contains("askhuman://agent/<kind>:<id>"),
+                "{lang:?}: {with_collab}"
+            );
+            let without_collab = agent_help_text(lang, true, false);
+            assert!(
+                !without_collab.contains("askhuman://agent/<kind>:<id>"),
+                "{lang:?}: {without_collab}"
+            );
         }
     }
 }
