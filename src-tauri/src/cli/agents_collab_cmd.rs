@@ -839,10 +839,10 @@ fn render(result: &Value, lang: Lang) -> String {
         if snapshot["pendingRequest"].is_object() {
             lines.push(render_request(&snapshot["pendingRequest"], lang));
         }
-        let approval = if snapshot["pendingApproval"].is_object() {
-            Some(&snapshot["pendingApproval"])
-        } else if result["pendingApproval"].is_object() {
+        let approval = if result["pendingApproval"].is_object() {
             Some(&result["pendingApproval"])
+        } else if snapshot["pendingApproval"].is_object() {
+            Some(&snapshot["pendingApproval"])
         } else {
             None
         };
@@ -1603,5 +1603,48 @@ mod tests {
         );
         assert!(err_zh.contains("permissionApprovalHumanOnly"), "{err_zh}");
         assert!(err_zh.contains("人类"), "{err_zh}");
+
+        // Concurrent double confirmations on one child: `wait` places the newly triggering confirm
+        // (c2) at top-level `pendingApproval` while `session.pendingApproval` holds the earlier
+        // still-open confirm (c1). CLI must render c2 rather than stale c1.
+        let c1 = json!({
+            "reqId": "confirm-1",
+            "kind": "permission",
+            "tool": "Bash",
+            "title": "Allow old command?",
+            "summary": "Old summary",
+            "createdAt": 100
+        });
+        let c2 = json!({
+            "reqId": "confirm-2",
+            "kind": "permission",
+            "tool": "Write",
+            "title": "Allow new write?",
+            "summary": "New summary",
+            "createdAt": 200
+        });
+        let wait_out = render(
+            &json!({
+                "ok": true,
+                "timedOut": false,
+                "status": "waitingHuman",
+                "waitingReason": "humanApproval",
+                "pendingApproval": c2,
+                "session": {
+                    "ok": true,
+                    "status": {"kind": "claude", "sessionId": "child-1", "quiescence": "waitingHuman"},
+                    "pendingApproval": c1,
+                    "activity": [],
+                    "messages": [],
+                    "totalMessages": 0
+                }
+            }),
+            Lang::En,
+        );
+        assert!(
+            wait_out.contains("confirm-2  [permission/Write]  Allow new write? — New summary"),
+            "{wait_out}"
+        );
+        assert!(!wait_out.contains("confirm-1"), "{wait_out}");
     }
 }

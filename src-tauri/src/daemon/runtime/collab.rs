@@ -760,25 +760,21 @@ async fn wait(
                 if let Some(sup) = caller.session().filter(|_| caller.supervises(r)) {
                     let (k, id) = key(r);
                     let confirms = state.registry.visible_confirms_for_session(k, id);
-                    if !confirms.is_empty() {
-                        let live_ids = state.registry.live_confirm_ids();
-                        if let Some(unseen) = confirms.into_iter().find(|entry| {
-                            state.collab_supervision.mark_confirm_seen_if_new(
-                                &sup,
-                                &entry.request_id,
-                                &live_ids,
-                            )
-                        }) {
-                            let session = read(state, rows, r, None, None, false).await?;
-                            return Ok(json!({
-                                "ok": true,
-                                "timedOut": false,
-                                "status": "waitingHuman",
-                                "waitingReason": "humanApproval",
-                                "pendingApproval": pending_approval_view(&unseen),
-                                "session": session,
-                            }));
-                        }
+                    if let Some(unseen) = confirms.into_iter().find(|entry| {
+                        !entry.coordinator.is_terminal()
+                            && state
+                                .collab_supervision
+                                .mark_confirm_seen_if_new(&sup, &entry.request_id)
+                    }) {
+                        let session = read(state, rows, r, None, None, false).await?;
+                        return Ok(json!({
+                            "ok": true,
+                            "timedOut": false,
+                            "status": "waitingHuman",
+                            "waitingReason": "humanApproval",
+                            "pendingApproval": pending_approval_view(&unseen),
+                            "session": session,
+                        }));
                     }
                 }
             }
@@ -840,27 +836,21 @@ async fn wait(
                         }
                     }
                     unseen_candidates.sort_by_key(|(_, entry)| entry.seq);
-                    if !unseen_candidates.is_empty() {
-                        let live_ids = state.registry.live_confirm_ids();
-                        if let Some((row, unseen)) =
-                            unseen_candidates.into_iter().find(|(_, entry)| {
-                                state.collab_supervision.mark_confirm_seen_if_new(
-                                    &sup,
-                                    &entry.request_id,
-                                    &live_ids,
-                                )
-                            })
-                        {
-                            let session = read(state, rows, row, None, None, false).await?;
-                            return Ok(json!({
-                                "ok": true,
-                                "timedOut": false,
-                                "status": "waitingHuman",
-                                "waitingReason": "humanApproval",
-                                "pendingApproval": pending_approval_view(&unseen),
-                                "session": session,
-                            }));
-                        }
+                    if let Some((row, unseen)) = unseen_candidates.into_iter().find(|(_, entry)| {
+                        !entry.coordinator.is_terminal()
+                            && state
+                                .collab_supervision
+                                .mark_confirm_seen_if_new(&sup, &entry.request_id)
+                    }) {
+                        let session = read(state, rows, row, None, None, false).await?;
+                        return Ok(json!({
+                            "ok": true,
+                            "timedOut": false,
+                            "status": "waitingHuman",
+                            "waitingReason": "humanApproval",
+                            "pendingApproval": pending_approval_view(&unseen),
+                            "session": session,
+                        }));
                     }
                 }
             }
@@ -3319,8 +3309,21 @@ fn active_supervisor(state: &ServerState, child: &Session) -> Option<Session> {
     }
 }
 
+fn is_daemon_owned_native_id(native_request_id: Option<&str>) -> bool {
+    super::notes::is_note(native_request_id)
+        || crate::agents::failure::is_card_id(native_request_id)
+        || super::todo_questions::is_card(native_request_id)
+        || crate::onboarding::probe::parse_probe_id(native_request_id).is_some()
+        || native_request_id.is_some_and(|id| {
+            id.starts_with(crate::onboarding::probe::PREFIX)
+                || id.starts_with("cursor-max:")
+                || id.starts_with("dev-relay:")
+        })
+}
+
 pub(super) fn task_supervisor(state: &ServerState, task: &TaskRequest) -> Option<Session> {
     if task.stop_confirmation
+        || is_daemon_owned_native_id(task.native_request_id.as_deref())
         || (task.native_request_id.is_some() && !task.ask_user_question)
         || task.message.development.is_some()
         || !state.config.lock().unwrap().agent_collaboration.enabled
@@ -5929,6 +5932,7 @@ fn bare_option_label(text: &str) -> Option<&str> {
         .into_iter()
         .filter_map(|sep| text.find(sep).map(|idx| &text[..idx]))
         .min_by_key(|prefix| prefix.len())
+        .filter(|prefix| !prefix.trim().is_empty())
 }
 
 fn match_option<'a>(
@@ -13869,7 +13873,6 @@ mod supervision_tests {
         );
 
         state.registry.remove_confirm(&c1.request_id);
-        state.collab_supervision.forget_confirm(&c1.request_id);
         let (c2, _rx2) = state
             .registry
             .create_confirm(
@@ -13899,7 +13902,6 @@ mod supervision_tests {
         assert!(!third_task.is_finished());
 
         state.registry.remove_confirm(&c2.request_id);
-        state.collab_supervision.forget_confirm(&c2.request_id);
         state.collab_notify.notify_waiters();
         tokio::time::sleep(Duration::from_millis(30)).await;
         assert!(
@@ -14010,7 +14012,6 @@ mod supervision_tests {
         // Resolve c2 so "second" goes back to Working, then settle "second" to Idle while "first"
         // stays blocked on already-seen c1.
         state.registry.remove_confirm(&c2.request_id);
-        state.collab_supervision.forget_confirm(&c2.request_id);
         state.collab_notify.notify_waiters();
         tokio::time::sleep(Duration::from_millis(40)).await;
         assert!(
@@ -14113,6 +14114,132 @@ mod supervision_tests {
     }
 
     #[tokio::test]
+    async fn wait_skips_terminal_confirms_and_supervisors_never_evict_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        // Add a second independent supervisor (sup_b) with its own child.
+        state
+            .agents
+            .upsert_working(AgentKind::Codex, "sup-b", None, None);
+        state
+            .agents
+            .upsert_working(AgentKind::Claude, "child-b", None, None);
+        state
+            .agents
+            .set_supervisor(AgentKind::Claude, "child-b", AgentKind::Codex, "sup-b")
+            .unwrap();
+        let caller_b = VerifiedCaller::Agent {
+            kind: AgentKind::Codex,
+            session_id: "sup-b".into(),
+            title: None,
+        };
+
+        let (cb, _rx_b) = state
+            .registry
+            .create_confirm(
+                permission_confirm_task("claude", "child-b", "Bash", "Run B", "default"),
+                Some("child-b".into()),
+            )
+            .unwrap();
+        let w_b = wait(&state, &caller_b, Some("claude:child-b".into()), false, 5)
+            .await
+            .unwrap();
+        assert_eq!(w_b["pendingApproval"]["reqId"], cb.request_id);
+
+        // Concurrent activity on supervisor A (creating/observing/removing confirms) must never
+        // evict supervisor B's seen confirmation.
+        let (ca1, _rx_a1) = state
+            .registry
+            .create_collab_confirm(
+                permission_confirm_task("pi", "first", "Spawn", "Spawn 1", "default"),
+                None,
+                Some("first".into()),
+                Duration::from_secs(60),
+            )
+            .unwrap();
+        let w_a1 = wait(&state, &caller(), Some("pi:first".into()), false, 5)
+            .await
+            .unwrap();
+        assert_eq!(w_a1["pendingApproval"]["reqId"], ca1.request_id);
+
+        // A second concurrent confirm ca2 while ca1 is STILL open wakes wait with top-level
+        // pendingApproval pointing to the newly triggering ca2.
+        let (ca2, _rx_a2) = state
+            .registry
+            .create_collab_confirm(
+                permission_confirm_task("pi", "first", "Spawn", "Spawn 2", "default"),
+                None,
+                Some("first".into()),
+                Duration::from_secs(60),
+            )
+            .unwrap();
+        let w_a2 = wait(&state, &caller(), Some("pi:first".into()), false, 5)
+            .await
+            .unwrap();
+        assert_eq!(w_a2["timedOut"], false);
+        assert_eq!(w_a2["pendingApproval"]["reqId"], ca2.request_id);
+        assert_eq!(w_a2["session"]["pendingApproval"]["reqId"], ca1.request_id);
+
+        // Supervisor B waiting again on child-b must NOT false-wake after supervisor A's waits.
+        let state_b = state.clone();
+        let caller_b2 = VerifiedCaller::Agent {
+            kind: AgentKind::Codex,
+            session_id: "sup-b".into(),
+            title: None,
+        };
+        let wait_b_again = tokio::spawn(async move {
+            wait(
+                &state_b,
+                &caller_b2,
+                Some("claude:child-b".into()),
+                false,
+                5,
+            )
+            .await
+            .unwrap()
+        });
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert!(
+            !wait_b_again.is_finished(),
+            "supervisor A must not evict supervisor B's seen confirms"
+        );
+        wait_b_again.abort();
+
+        // A confirm that becomes terminal before being removed from confirm_by_id must NOT wake
+        // wait as an unseen humanApproval.
+        let (ct, _rx_t) = state
+            .registry
+            .create_collab_confirm(
+                permission_confirm_task("pi", "second", "Spawn", "Already cancelled", "default"),
+                None,
+                Some("second".into()),
+                Duration::from_secs(60),
+            )
+            .unwrap();
+        ct.coordinator.cancel();
+        assert!(ct.coordinator.is_terminal());
+        let state_t = state.clone();
+        let wait_terminal = tokio::spawn(async move {
+            wait(&state_t, &caller(), Some("pi:second".into()), false, 5)
+                .await
+                .unwrap()
+        });
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert!(
+            !wait_terminal.is_finished(),
+            "terminal confirm must not spuriously wake wait"
+        );
+        assert!(state.agents.force_idle("second"));
+        state.collab_notify.notify_waiters();
+        let settled = tokio::time::timeout(Duration::from_secs(2), wait_terminal)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(settled["session"]["status"]["quiescence"], "idle");
+        assert!(settled.get("pendingApproval").is_none());
+    }
+
+    #[tokio::test]
     async fn all_seven_daemon_owned_native_request_ids_bypass_supervision() {
         let dir = tempfile::tempdir().unwrap();
         let state = fixture(dir.path());
@@ -14120,19 +14247,21 @@ mod supervision_tests {
             "note/test-note-1",
             "cursor-away-report/report-1",
             "failure:pi:first:r1",
-            "failure-feedback:r1",
-            "todo-q:todo-1:item-1",
+            "failure-control:r1",
+            "todo-question/todo-1/item-1",
             "cursor-max:check-1",
-            "probe:popup:nonce-1",
+            "setup-probe:popup:nonce-1",
             "dev-relay:dev-1",
         ] {
-            let mut t = task("first", false);
-            t.native_request_id = Some(native_id.into());
-            t.ask_user_question = false;
-            assert!(
-                task_supervisor(&state, &t).is_none(),
-                "daemon-owned native_request_id {native_id} must bypass supervision"
-            );
+            for ask_user_question in [false, true] {
+                let mut t = task("first", false);
+                t.native_request_id = Some(native_id.into());
+                t.ask_user_question = ask_user_question;
+                assert!(
+                    task_supervisor(&state, &t).is_none(),
+                    "daemon-owned native_request_id {native_id} (ask_user_question={ask_user_question}) must bypass supervision"
+                );
+            }
         }
     }
 
@@ -14354,6 +14483,11 @@ mod supervision_tests {
             .set_supervisor(AgentKind::Claude, "claude-ambig", PARENT, SID)
             .unwrap();
 
+        // Empty/whitespace prefixes before " · " or " — " must not match empty tokens.
+        assert_eq!(bare_option_label(" · desc"), None);
+        assert_eq!(bare_option_label("   — desc"), None);
+        assert_eq!(bare_option_label("Alpha · desc"), Some("Alpha"));
+
         let mut q = task("claude-ambig", false);
         q.agent_kind = Some("claude".into());
         q.message.text.clear();
@@ -14364,6 +14498,8 @@ mod supervision_tests {
             vec![
                 OptionItem::new("Same · First variant", false),
                 OptionItem::new("Same · Second variant", false),
+                OptionItem::new(" · Leading dot", false),
+                OptionItem::new("   — Leading dash", false),
                 OptionItem::new("Unique · Only one", false),
             ],
         )];
@@ -14375,6 +14511,14 @@ mod supervision_tests {
         assert_eq!(ambig["ok"], false);
         assert_eq!(ambig["code"], "invalidOption");
         assert!(!entry.coordinator.is_finalizing());
+
+        // Blank option tokens must never match leading-delimiter options.
+        for blank in ["", "   "] {
+            let empty_opt = answer(&state, &entry.request_id, json!({"options": [blank]}));
+            assert_eq!(empty_opt["ok"], false);
+            assert_eq!(empty_opt["code"], "invalidOption");
+            assert!(!entry.coordinator.is_finalizing());
+        }
 
         // Single-question native prompt still permits free-text reply.
         let ok = answer(

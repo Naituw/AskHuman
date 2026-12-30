@@ -90,6 +90,30 @@ struct Closed {
     reasons: HashMap<String, ClosedReason>,
 }
 
+const MAX_SEEN_CONFIRMS_PER_SUPERVISOR: usize = 256;
+
+#[derive(Default)]
+struct SeenConfirms {
+    order: VecDeque<String>,
+    ids: HashSet<String>,
+}
+
+impl SeenConfirms {
+    fn insert(&mut self, confirm_id: &str) -> bool {
+        if self.ids.contains(confirm_id) {
+            return false;
+        }
+        if self.order.len() == MAX_SEEN_CONFIRMS_PER_SUPERVISOR {
+            if let Some(oldest) = self.order.pop_front() {
+                self.ids.remove(&oldest);
+            }
+        }
+        self.order.push_back(confirm_id.to_owned());
+        self.ids.insert(confirm_id.to_owned());
+        true
+    }
+}
+
 pub(crate) struct WakeRetry {
     pub attempts: u32,
     pub next_at: Instant,
@@ -183,8 +207,8 @@ pub struct SupervisionStore {
     request_gens: Mutex<HashMap<String, (u64, u64)>>,
     notices: Mutex<HashMap<Session, Vec<ChildNotice>>>,
     closed: Mutex<Closed>,
-    /// Per-supervisor seen confirmation IDs for edge-triggered `agents wait` wakeups.
-    seen_confirms: Mutex<HashMap<Session, HashSet<String>>>,
+    /// Per-supervisor bounded FIFO of seen confirmation IDs for edge-triggered `agents wait`.
+    seen_confirms: Mutex<HashMap<Session, SeenConfirms>>,
 }
 
 impl SupervisionStore {
@@ -400,32 +424,16 @@ impl SupervisionStore {
         self.notices.lock().unwrap().clear();
     }
 
-    /// Records `confirm_id` as seen by `supervisor` if not yet seen, pruning any confirm IDs that
-    /// are no longer live in `RequestRegistry`. Returns `true` only on the first observation so
-    /// repeated `agents wait` calls do not busy-spin on the same pending human approval.
-    pub fn mark_confirm_seen_if_new(
-        &self,
-        supervisor: &Session,
-        confirm_id: &str,
-        live_confirm_ids: &HashSet<String>,
-    ) -> bool {
-        let mut seen = self.seen_confirms.lock().unwrap();
-        seen.retain(|_, ids| {
-            ids.retain(|id| live_confirm_ids.contains(id));
-            !ids.is_empty()
-        });
-        seen.entry(supervisor.clone())
+    /// Records `confirm_id` as seen by `supervisor` in its independent bounded FIFO (up to 256
+    /// UUIDv4 IDs). Returns `true` only on the first observation so repeated `agents wait` calls
+    /// do not busy-spin on the same pending human approval and supervisors never evict each other.
+    pub fn mark_confirm_seen_if_new(&self, supervisor: &Session, confirm_id: &str) -> bool {
+        self.seen_confirms
+            .lock()
+            .unwrap()
+            .entry(supervisor.clone())
             .or_default()
-            .insert(confirm_id.to_owned())
-    }
-
-    /// Drops a resolved or cancelled confirmation ID from every supervisor's seen set.
-    pub fn forget_confirm(&self, confirm_id: &str) {
-        let mut seen = self.seen_confirms.lock().unwrap();
-        seen.retain(|_, ids| {
-            ids.remove(confirm_id);
-            !ids.is_empty()
-        });
+            .insert(confirm_id)
     }
 
     /// Clears all seen confirmation IDs tracked for a supervisor that has ended.
@@ -878,31 +886,36 @@ mod tests {
     }
 
     #[test]
-    fn seen_confirms_are_edge_triggered_per_supervisor_and_pruned() {
+    fn seen_confirms_are_independent_bounded_fifos_per_supervisor() {
         let store = SupervisionStore::default();
         let sup_a = (AgentKind::Claude, "sup-a".into());
         let sup_b = (AgentKind::Codex, "sup-b".into());
-        let live: HashSet<String> = ["c1".into(), "c2".into()].into_iter().collect();
-        assert!(store.mark_confirm_seen_if_new(&sup_a, "c1", &live));
-        assert!(!store.mark_confirm_seen_if_new(&sup_a, "c1", &live));
-        assert!(store.mark_confirm_seen_if_new(&sup_b, "c1", &live));
-        assert!(store.mark_confirm_seen_if_new(&sup_a, "c2", &live));
+        assert!(store.mark_confirm_seen_if_new(&sup_a, "c1"));
+        assert!(!store.mark_confirm_seen_if_new(&sup_a, "c1"));
+        assert!(store.mark_confirm_seen_if_new(&sup_b, "c1"));
+        assert!(!store.mark_confirm_seen_if_new(&sup_b, "c1"));
 
-        let next_live: HashSet<String> = ["c2".into(), "c3".into()].into_iter().collect();
-        assert!(store.mark_confirm_seen_if_new(&sup_a, "c3", &next_live));
-        assert!(store.mark_confirm_seen_if_new(&sup_b, "c3", &next_live));
-
-        let both_live: HashSet<String> = ["c1".into(), "c2".into(), "c3".into()]
-            .into_iter()
-            .collect();
-        // c1 was pruned from every supervisor when it left live_confirm_ids.
-        assert!(store.mark_confirm_seen_if_new(&sup_a, "c1", &both_live));
-
-        store.forget_confirm("c2");
-        assert!(store.mark_confirm_seen_if_new(&sup_a, "c2", &both_live));
+        // Filling sup_a past MAX_SEEN_CONFIRMS_PER_SUPERVISOR evicts only sup_a's oldest entries
+        // in FIFO order and never evicts sup_b's seen confirmations.
+        for i in 0..MAX_SEEN_CONFIRMS_PER_SUPERVISOR {
+            assert!(store.mark_confirm_seen_if_new(&sup_a, &format!("a-{i}")));
+        }
+        assert!(
+            !store.mark_confirm_seen_if_new(&sup_b, "c1"),
+            "activity on sup_a must never evict sup_b's seen confirms"
+        );
+        // "c1" was evicted from sup_a after 256 newer IDs, while "a-0" is still retained.
+        assert!(!store.mark_confirm_seen_if_new(&sup_a, "a-0"));
+        assert!(store.mark_confirm_seen_if_new(&sup_a, "c1"));
+        // Inserting "c1" evicted "a-0" from sup_a, while "a-1" remains retained.
+        assert!(!store.mark_confirm_seen_if_new(&sup_a, "a-1"));
+        assert!(store.mark_confirm_seen_if_new(&sup_a, "a-0"));
 
         store.clear_supervisor_seen_confirms("sup-a");
-        assert!(store.mark_confirm_seen_if_new(&sup_a, "c1", &both_live));
-        assert!(!store.mark_confirm_seen_if_new(&sup_b, "c3", &both_live));
+        assert!(store.mark_confirm_seen_if_new(&sup_a, "c1"));
+        assert!(!store.mark_confirm_seen_if_new(&sup_b, "c1"));
+
+        store.clear_seen_confirms();
+        assert!(store.mark_confirm_seen_if_new(&sup_b, "c1"));
     }
 }

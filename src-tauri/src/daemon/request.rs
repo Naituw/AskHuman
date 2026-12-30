@@ -1442,18 +1442,6 @@ impl RequestRegistry {
         entries
     }
 
-    /// IDs of all non-terminal confirmations currently tracked in the registry.
-    pub fn live_confirm_ids(&self) -> std::collections::HashSet<String> {
-        self.inner
-            .lock()
-            .unwrap()
-            .confirm_by_id
-            .iter()
-            .filter(|(_, entry)| !entry.coordinator.is_terminal())
-            .map(|(id, _)| id.clone())
-            .collect()
-    }
-
     /// Cards the daemon holds for the user (see `RequestEntry::held`).
     pub fn held_count(&self) -> usize {
         let inner = self.inner.lock().unwrap();

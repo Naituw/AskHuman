@@ -77,7 +77,7 @@ pub struct AgentRecord {
 
 #### 运行时路由状态机
 1. **被监督会话调用 `AskHuman`（`ask`、`--whats-next`，或受支持的宿主原生提问工具：Claude `AskUserQuestion`、DeepSeek Harness `ask_user_question`、Codex Desktop `requestUserInput`）且 `supervisor = Some(S)`（且 S 仍存活未 `ended`）**：
-   - 正常进入 `Coordinator` 登记为待答请求，标记 `supervised_by = Some((S.kind, S.session_id))`；原生提问工具（`ask_user_question: true`）与普通 `ask` 一样先由活跃监督者托管，而其余 daemon 自持的人类卡片（`note/...`、`cursor-away-report/...`、`failure:...`、`failure-feedback:...`、`todo-q:...`、`cursor-max:...`、`probe:...`、`dev-relay:...`）严禁路由给监督者；
+   - 正常进入 `Coordinator` 登记为待答请求，标记 `supervised_by = Some((S.kind, S.session_id))`；原生提问工具（`ask_user_question: true`）与普通 `ask` 一样先由活跃监督者托管，而其余 daemon 自持的人类卡片（`note/...`、`cursor-away-report/...`、`failure:...`、`failure-control:...`、`todo-question/...`、`cursor-max:...`、`setup-probe:...`、`dev-relay:...`，无论 `ask_user_question` 取值）严禁路由给监督者；
    - 即使本机开启全局暂停（`mute_all`），被监督 Claude / DSH 子会话的原生提问仍优先路由至活跃监督者；仅对未被监督的静音会话透传返回，静默回退至宿主原生 TUI 选择器而不拒绝工具调用；
    - **不向人类弹窗 / 不推手机 / 不推 IM**（彻底消除子 Agent 审批噪音），但在 Agents 控制台对应节点清晰显示「等待 `<S>` 回复（点此可由你直接答复或解绑）」；
    - Daemon 立即通过 **`AgentMessenger`**（Tier 1–4 统一投递）向 Supervisor `S` 发送一条结构化待答信封：含 `reqId`、来源会话 `<kind>:<short_id>`、标题、问题/选项/附件路径（若是 `whats_next` 注明是完工交卷），并提示调用 `agents reply <reqId>`（答复/打回/批准结束/升级给人类）；
