@@ -3321,8 +3321,7 @@ fn active_supervisor(state: &ServerState, child: &Session) -> Option<Session> {
 
 pub(super) fn task_supervisor(state: &ServerState, task: &TaskRequest) -> Option<Session> {
     if task.stop_confirmation
-        || task.native_request_id.is_some()
-        || task.ask_user_question
+        || (task.native_request_id.is_some() && !task.ask_user_question)
         || task.message.development.is_some()
         || !state.config.lock().unwrap().agent_collaboration.enabled
     {
@@ -4054,6 +4053,11 @@ pub(super) fn finish_answer(
             && entry.coordinator.winner_channel_id().as_deref() != Some("supervisor")
         {
             state.collab_supervision.reset_child(&session);
+        }
+        // Native question adapters do not forward `status` on normal answers, so avoid
+        // attaching an unseen reminder or consuming the session's pending inbox pointer.
+        if entry.ask_user_question {
+            return outcome;
         }
         let n = pointer_items(state, &session).len();
         if n > 0 {
@@ -5920,14 +5924,52 @@ fn closed_or_denied(state: &ServerState, id: &str) -> Value {
     }
 }
 
+fn bare_option_label(text: &str) -> Option<&str> {
+    [" · ", " — "]
+        .into_iter()
+        .filter_map(|sep| text.find(sep).map(|idx| &text[..idx]))
+        .min_by_key(|prefix| prefix.len())
+}
+
+fn match_option<'a>(
+    choices: &'a [crate::models::OptionItem],
+    token: &str,
+) -> Option<&'a crate::models::OptionItem> {
+    if let Some(option) = token
+        .parse::<usize>()
+        .ok()
+        .and_then(|i| i.checked_sub(1))
+        .and_then(|i| choices.get(i))
+    {
+        return Some(option);
+    }
+    if let Some(option) = choices.iter().find(|o| o.text == token) {
+        return Some(option);
+    }
+    let mut matches = choices
+        .iter()
+        .filter(|o| bare_option_label(&o.text) == Some(token));
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
 fn validated_answers(
     request: &AskRequest,
+    ask_user_question: bool,
     options: Vec<String>,
     mut answers: Vec<ReplyQuestionAnswer>,
     message: Option<String>,
     files: Vec<String>,
 ) -> Result<Vec<QuestionAnswer>, Value> {
     let n = request.questions.len();
+    if ask_user_question && n > 1 && answers.is_empty() {
+        return Err(json!({
+            "ok": false,
+            "code": "invalidAnswerShape",
+            "questionCount": n,
+            "message": "Multi-question native prompts require structured answers covering every question.",
+        }));
+    }
     if n == 0
         || (!options.is_empty() && n != 1)
         || (!answers.is_empty() && (!options.is_empty() || message.is_some()))
@@ -5961,13 +6003,7 @@ fn validated_answers(
             return Err(invalid("singleChoiceRequired"));
         }
         for token in answer.options {
-            let option = token
-                .parse::<usize>()
-                .ok()
-                .and_then(|i| i.checked_sub(1))
-                .and_then(|i| choices.get(i))
-                .or_else(|| choices.iter().find(|o| o.text == token));
-            let Some(option) = option else {
+            let Some(option) = match_option(choices, &token) else {
                 let mut err = invalid("invalidOption");
                 err["option"] = token.into();
                 return Err(err);
@@ -6111,7 +6147,14 @@ fn reply(state: &Arc<ServerState>, caller: &VerifiedCaller, action: CollabAction
             if approve_end {
                 return error("notWhatsNext");
             }
-            match validated_answers(request, options, answers, message.clone(), files) {
+            match validated_answers(
+                request,
+                entry.ask_user_question,
+                options,
+                answers,
+                message.clone(),
+                files,
+            ) {
                 Ok(answers) => answers,
                 Err(error) => return error,
             }
@@ -14067,5 +14110,474 @@ mod supervision_tests {
                 .unwrap();
             assert!(state.registry.in_flight_confirm_entries().is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn all_seven_daemon_owned_native_request_ids_bypass_supervision() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        for native_id in [
+            "note/test-note-1",
+            "cursor-away-report/report-1",
+            "failure:pi:first:r1",
+            "failure-feedback:r1",
+            "todo-q:todo-1:item-1",
+            "cursor-max:check-1",
+            "probe:popup:nonce-1",
+            "dev-relay:dev-1",
+        ] {
+            let mut t = task("first", false);
+            t.native_request_id = Some(native_id.into());
+            t.ask_user_question = false;
+            assert!(
+                task_supervisor(&state, &t).is_none(),
+                "daemon-owned native_request_id {native_id} must bypass supervision"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn native_question_adapters_route_to_supervisor_with_pure_payloads_and_clean_escalation()
+    {
+        use crate::onboarding::testutil;
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "native_question_adapters_route_to_supervisor_with_pure_payloads_and_clean_escalation",
+            );
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        for (kind, sid) in [
+            (AgentKind::Claude, "claude-child"),
+            (AgentKind::Dsh, "dsh-child"),
+            (AgentKind::Codex, "codex-child"),
+        ] {
+            state.agents.upsert_working(kind, sid, None, None);
+            state.agents.set_supervisor(kind, sid, PARENT, SID).unwrap();
+        }
+
+        // 1. Claude AskUserQuestion (bare label match with " · ").
+        let mut claude_q = task("claude-child", false);
+        claude_q.agent_kind = Some("claude".into());
+        claude_q.record_history = true;
+        claude_q.message.text.clear();
+        claude_q.output_format = OutputFormat::Json;
+        claude_q.ask_user_question = true;
+        claude_q.native_request_id = None;
+        claude_q.questions = vec![Question::new(
+            "Framework · Which framework?".into(),
+            vec![
+                OptionItem::new("React · Widest ecosystem", false),
+                OptionItem::new("Vue · Progressive", false),
+            ],
+        )];
+        let (entry, mut rx, supervised) = submit(&state, claude_q);
+        assert!(supervised);
+        assert_eq!(
+            answer(&state, &entry.request_id, json!({"options": ["React"]}))["ok"],
+            true
+        );
+        let out = rx.recv().await.unwrap();
+        let parsed: Value = serde_json::from_str(&out.stdout).unwrap();
+        assert_eq!(
+            parsed["answers"][0]["selected_options"],
+            json!(["React · Widest ecosystem"])
+        );
+        assert_eq!(parsed["answered_by"], "supervisor claude:supervis");
+
+        // 2. DSH ask_user_question (bare label match).
+        let mut dsh_q = task("dsh-child", false);
+        dsh_q.agent_kind = Some("dsh".into());
+        dsh_q.record_history = true;
+        dsh_q.message.text.clear();
+        dsh_q.output_format = OutputFormat::Json;
+        dsh_q.ask_user_question = true;
+        dsh_q.native_request_id = None;
+        dsh_q.questions = vec![Question::new(
+            "Mode?".into(),
+            vec![
+                OptionItem::new("Fast · Quick checks", false),
+                OptionItem::new("Full · Exhaustive", false),
+            ],
+        )];
+        let (dsh_entry, mut dsh_rx, dsh_sup) = submit(&state, dsh_q);
+        assert!(dsh_sup);
+        assert_eq!(
+            answer(&state, &dsh_entry.request_id, json!({"options": ["Full"]}))["ok"],
+            true
+        );
+        let dsh_out: Value = serde_json::from_str(&dsh_rx.recv().await.unwrap().stdout).unwrap();
+        assert_eq!(
+            dsh_out["answers"][0]["selected_options"],
+            json!(["Full · Exhaustive"])
+        );
+
+        // 3. Codex Desktop requestUserInput (carries native_request_id + ask_user_question=true,
+        //    multi-question with " — " delimiter, verified against bare label matching & escalation).
+        let mut codex_q = task("codex-child", false);
+        codex_q.agent_kind = Some("codex".into());
+        codex_q.record_history = true;
+        codex_q.message.text.clear();
+        codex_q.output_format = OutputFormat::Json;
+        codex_q.single = true;
+        codex_q.ask_user_question = true;
+        codex_q.native_request_id = Some("Desktop:42".into());
+        codex_q.questions = vec![
+            Question::new(
+                "Target?".into(),
+                vec![
+                    OptionItem::new("Local — Run on this Mac", false),
+                    OptionItem::new("Remote — Run on CI · linux", false),
+                ],
+            ),
+            Question::new(
+                "Mode?".into(),
+                vec![
+                    OptionItem::new("DryRun — Preview only", false),
+                    OptionItem::new("Apply — Execute changes", false),
+                ],
+            ),
+        ];
+        let (codex_entry, mut codex_rx, codex_sup) = submit(&state, codex_q.clone());
+        assert!(codex_sup);
+
+        // Unstructured plain text on multi-question native prompt must fail closed.
+        let rejected = answer(
+            &state,
+            &codex_entry.request_id,
+            json!({"message": "Run Remote and Apply"}),
+        );
+        assert_eq!(rejected["ok"], false);
+        assert_eq!(rejected["code"], "invalidAnswerShape");
+        assert!(!codex_entry.coordinator.is_finalizing());
+
+        // Partial structured reply covering only Q1 must fail closed.
+        let partial = answer(
+            &state,
+            &codex_entry.request_id,
+            json!({"answers": [{"question": 1, "options": ["Remote"]}]}),
+        );
+        assert_eq!(partial["ok"], false);
+        assert_eq!(partial["code"], "emptyAnswer");
+        assert_eq!(partial["question"], 2);
+        assert!(!codex_entry.coordinator.is_finalizing());
+
+        // Complete structured reply using bare labels (including a description with " · ") succeeds.
+        let ok = answer(
+            &state,
+            &codex_entry.request_id,
+            json!({
+                "answers": [
+                    {"question": 1, "options": ["Remote"]},
+                    {"question": 2, "options": ["Apply"]}
+                ]
+            }),
+        );
+        assert_eq!(ok["ok"], true, "{ok}");
+        let codex_out: Value =
+            serde_json::from_str(&codex_rx.recv().await.unwrap().stdout).unwrap();
+        assert_eq!(
+            codex_out["answers"][0]["selected_options"],
+            json!(["Remote — Run on CI · linux"])
+        );
+        assert_eq!(
+            codex_out["answers"][1]["selected_options"],
+            json!(["Apply — Execute changes"])
+        );
+
+        // Escalation on an empty-body native question must have no trailing blank lines.
+        let (esc_entry, _esc_rx, esc_sup) = submit(&state, codex_q.clone());
+        assert!(esc_sup);
+        let esc = answer(
+            &state,
+            &esc_entry.request_id,
+            json!({"escalate": "Need human sign-off"}),
+        );
+        assert_eq!(esc["ok"], true);
+        assert_eq!(esc["action"], "escalated");
+        assert!(
+            !esc_entry.request().message.text.ends_with("\n\n"),
+            "empty-body escalation must not leave trailing blank lines: {:?}",
+            esc_entry.request().message.text
+        );
+        assert!(esc_entry
+            .request()
+            .message
+            .text
+            .ends_with("Need human sign-off"));
+
+        // Simulating a direct human answer in Codex Desktop (caller EOF) cancels and cleans inbox.
+        let (client_write, server_read) = tokio::io::duplex(256);
+        let (server_write, mut client_read) = tokio::io::duplex(4096);
+        let state_bg = state.clone();
+        let codex_eof_task = codex_q.clone();
+        let handler = tokio::spawn(async move {
+            super::super::handle_submit(
+                codex_eof_task,
+                Box::new(tokio::io::BufReader::new(server_read)),
+                Box::new(server_write),
+                &state_bg,
+            )
+            .await;
+        });
+        let mut client_buf = tokio::io::BufReader::new(&mut client_read);
+        let accepted: crate::ipc::ServerMsg =
+            ipc::read_msg(&mut client_buf).await.unwrap().unwrap();
+        let req_id = match accepted {
+            crate::ipc::ServerMsg::Accepted { request_id } => request_id,
+            other => panic!("expected Accepted, got {other:?}"),
+        };
+        assert_eq!(state.registry.supervised_requests_for(PARENT, SID).len(), 1);
+        drop(client_write);
+        tokio::time::timeout(Duration::from_secs(2), handler)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(state
+            .registry
+            .supervised_requests_for(PARENT, SID)
+            .is_empty());
+        assert_closed(&state, &req_id, "callerDisconnected");
+    }
+
+    #[tokio::test]
+    async fn ambiguous_bare_option_label_fails_closed_while_single_question_allows_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        state
+            .agents
+            .upsert_working(AgentKind::Claude, "claude-ambig", None, None);
+        state
+            .agents
+            .set_supervisor(AgentKind::Claude, "claude-ambig", PARENT, SID)
+            .unwrap();
+
+        let mut q = task("claude-ambig", false);
+        q.agent_kind = Some("claude".into());
+        q.message.text.clear();
+        q.output_format = OutputFormat::Json;
+        q.ask_user_question = true;
+        q.questions = vec![Question::new(
+            "Choose?".into(),
+            vec![
+                OptionItem::new("Same · First variant", false),
+                OptionItem::new("Same · Second variant", false),
+                OptionItem::new("Unique · Only one", false),
+            ],
+        )];
+        let (entry, mut rx, supervised) = submit(&state, q);
+        assert!(supervised);
+
+        // Two options share the bare label "Same" -> must fail closed with invalidOption.
+        let ambig = answer(&state, &entry.request_id, json!({"options": ["Same"]}));
+        assert_eq!(ambig["ok"], false);
+        assert_eq!(ambig["code"], "invalidOption");
+        assert!(!entry.coordinator.is_finalizing());
+
+        // Single-question native prompt still permits free-text reply.
+        let ok = answer(
+            &state,
+            &entry.request_id,
+            json!({"message": "Custom choice"}),
+        );
+        assert_eq!(ok["ok"], true);
+        let out: Value = serde_json::from_str(&rx.recv().await.unwrap().stdout).unwrap();
+        assert_eq!(out["answers"][0]["user_input"], "Custom choice");
+
+        // Non-native multi-question AskHuman ask still allows plain text as before.
+        let mut normal_multi = task("first", false);
+        normal_multi.ask_user_question = false;
+        normal_multi.questions = vec![
+            Question::new("Q1?".into(), vec![]),
+            Question::new("Q2?".into(), vec![]),
+        ];
+        let (normal_entry, _normal_rx, normal_sup) = submit(&state, normal_multi);
+        assert!(normal_sup);
+        assert_eq!(
+            answer(
+                &state,
+                &normal_entry.request_id,
+                json!({"message": "Do both"})
+            )["ok"],
+            true
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn global_pause_mute_all_routes_supervised_native_question_and_passes_through_unsupervised(
+    ) {
+        use crate::onboarding::testutil;
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "global_pause_mute_all_routes_supervised_native_question_and_passes_through_unsupervised",
+            );
+        }
+        use crate::daemon::away::{AwayOp, GlobalMode};
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        state
+            .agents
+            .upsert_working(AgentKind::Claude, "sup-claude", None, None);
+        state
+            .agents
+            .set_supervisor(AgentKind::Claude, "sup-claude", PARENT, SID)
+            .unwrap();
+        state
+            .agents
+            .upsert_working(AgentKind::Claude, "free-claude", None, None);
+
+        // Enable computer-wide Pause (mute_all).
+        state.away.apply(
+            &AwayOp::SetGlobal {
+                mode: GlobalMode::Mute,
+                note: None,
+            },
+            now_ms(),
+        );
+        assert!(state
+            .away
+            .snapshot()
+            .global
+            .as_ref()
+            .is_some_and(|g| g.mute_all));
+
+        let make_native = |sid: &str| {
+            let mut t = task(sid, false);
+            t.agent_kind = Some("claude".into());
+            t.record_history = true;
+            t.message.text.clear();
+            t.output_format = OutputFormat::Json;
+            t.ask_user_question = true;
+            t.native_request_id = None;
+            t.questions = vec![Question::new(
+                "Pick?".into(),
+                vec![OptionItem::new("Yes · Proceed", false)],
+            )];
+            t
+        };
+
+        // 1. Unsupervised session under mute_all returns clean passthrough without denying or
+        //    incrementing away reply counters.
+        let (_cw, sr) = tokio::io::duplex(256);
+        let (sw, mut cr) = tokio::io::duplex(4096);
+        super::super::handle_submit(
+            make_native("free-claude"),
+            Box::new(tokio::io::BufReader::new(sr)),
+            Box::new(sw),
+            &state,
+        )
+        .await;
+        let mut buf = tokio::io::BufReader::new(&mut cr);
+        let msg1: crate::ipc::ServerMsg = ipc::read_msg(&mut buf).await.unwrap().unwrap();
+        assert!(matches!(msg1, crate::ipc::ServerMsg::Accepted { .. }));
+        let msg2: crate::ipc::ServerMsg = ipc::read_msg(&mut buf).await.unwrap().unwrap();
+        let crate::ipc::ServerMsg::Final { stdout, exit_code } = msg2 else {
+            panic!("expected Final, got {msg2:?}");
+        };
+        assert_eq!(exit_code, 0);
+        let parsed: Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(parsed["action"], "passthrough");
+        assert_eq!(parsed["channel"], "mute");
+        assert_eq!(state.away.snapshot().global.as_ref().unwrap().replies, 0);
+
+        // 2. Supervised child under mute_all STILL routes directly to its active supervisor!
+        let (cw2, sr2) = tokio::io::duplex(256);
+        let (sw2, mut cr2) = tokio::io::duplex(4096);
+        let state_bg = state.clone();
+        let handle_sup = tokio::spawn(async move {
+            super::super::handle_submit(
+                make_native("sup-claude"),
+                Box::new(tokio::io::BufReader::new(sr2)),
+                Box::new(sw2),
+                &state_bg,
+            )
+            .await;
+        });
+        let mut buf2 = tokio::io::BufReader::new(&mut cr2);
+        let accepted: crate::ipc::ServerMsg = ipc::read_msg(&mut buf2).await.unwrap().unwrap();
+        let req_id = match accepted {
+            crate::ipc::ServerMsg::Accepted { request_id } => request_id,
+            other => panic!("expected Accepted, got {other:?}"),
+        };
+        assert_eq!(state.registry.supervised_requests_for(PARENT, SID).len(), 1);
+        assert_eq!(
+            answer(&state, &req_id, json!({"options": ["Yes"]}))["ok"],
+            true
+        );
+        let final_msg: crate::ipc::ServerMsg = ipc::read_msg(&mut buf2).await.unwrap().unwrap();
+        let crate::ipc::ServerMsg::Final { stdout, exit_code } = final_msg else {
+            panic!("expected Final, got {final_msg:?}");
+        };
+        assert_eq!(exit_code, 0);
+        let sup_reply: Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(sup_reply["action"], "answer");
+        assert_eq!(
+            sup_reply["answers"][0]["selected_options"],
+            json!(["Yes · Proceed"])
+        );
+        drop(cw2);
+        handle_sup.await.unwrap();
+
+        // 3. Unsupervised session under Away Mode (not muted) still gets away auto_reply.
+        state.away.apply(
+            &AwayOp::SetGlobal {
+                mode: GlobalMode::Away,
+                note: Some("Back soon".into()),
+            },
+            now_ms(),
+        );
+        let (_cw3, sr3) = tokio::io::duplex(256);
+        let (sw3, mut cr3) = tokio::io::duplex(4096);
+        super::super::handle_submit(
+            make_native("free-claude"),
+            Box::new(tokio::io::BufReader::new(sr3)),
+            Box::new(sw3),
+            &state,
+        )
+        .await;
+        let mut buf3 = tokio::io::BufReader::new(&mut cr3);
+        let _ = ipc::read_msg::<_, crate::ipc::ServerMsg>(&mut buf3)
+            .await
+            .unwrap();
+        let away_msg: crate::ipc::ServerMsg = ipc::read_msg(&mut buf3).await.unwrap().unwrap();
+        let crate::ipc::ServerMsg::Final { stdout, exit_code } = away_msg else {
+            panic!("expected Final, got {away_msg:?}");
+        };
+        assert_eq!(exit_code, 0);
+        let away_reply: Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(away_reply["action"], "auto_reply");
+        assert_eq!(away_reply["channel"], "away");
+    }
+
+    #[tokio::test]
+    async fn nested_supervisor_native_question_answer_preserves_pending_inbox_pointer() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        // Child "first" has a pending supervised request for SID -> SID has an INBOX_TAG pointer.
+        let (_child_req, _child_rx, supervised) = submit(&state, task("first", false));
+        assert!(supervised);
+        assert!(state.interject.has_tagged_notice(SID, INBOX_TAG));
+
+        // SID itself answers a native AskUserQuestion: finish_answer must NOT swallow its pointer.
+        let mut sup_native = task(SID, false);
+        sup_native.agent_kind = Some(PARENT.as_str().into());
+        sup_native.output_format = OutputFormat::Json;
+        sup_native.ask_user_question = true;
+        let (entry, mut rx, _) = submit(&state, sup_native);
+        assert!(entry.coordinator.try_submit(human_answer()));
+        let outcome = finish_answer(&state, &entry, rx.recv().await.unwrap());
+        assert_eq!(outcome.exit_code, 0);
+        assert!(
+            !outcome.stdout.contains("[AskHuman Inbox:"),
+            "native question JSON must not carry inbox reminder text"
+        );
+        assert!(
+            state.interject.has_tagged_notice(SID, INBOX_TAG),
+            "answering a native question must not consume the session's pending inbox pointer"
+        );
     }
 }

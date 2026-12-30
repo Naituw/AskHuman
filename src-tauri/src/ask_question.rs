@@ -146,11 +146,16 @@ fn run_inner(agent: Option<&str>) -> Option<String> {
         );
         return None;
     }
-    // The user turned AskHuman off for this session: leave the agent's own picker alone, like
-    // every other case where the human cannot be asked (`docs/specs/special-replies.md` D6).
-    if session_id
-        .as_deref()
-        .is_some_and(crate::daemon::away::session_muted)
+    // When agent collaboration is off, no session can have a supervisor, so honour a local mute
+    // check without touching the daemon (`docs/specs/special-replies.md` D6). When collaboration
+    // is enabled, defer mute/pause handling to the daemon AFTER it checks active supervision so
+    // computer-wide Pause (`mute_all`) never sidelines a supervised child's native question.
+    if !crate::config::AppConfig::load_without_secrets()
+        .agent_collaboration
+        .enabled
+        && session_id
+            .as_deref()
+            .is_some_and(crate::daemon::away::session_muted)
     {
         return None;
     }
@@ -192,9 +197,21 @@ fn run_inner(agent: Option<&str>) -> Option<String> {
     let stdout = crate::client::run_ask_capture(task, ANSWER_TIMEOUT)?;
     let reply: Value = serde_json::from_str(stdout.trim()).ok()?;
     let outcome = outcome(&reply, &prepared, lang);
+    render_for_host(host, outcome, &prepared, tool_input)
+}
+
+fn render_for_host(
+    host: Host,
+    outcome: Outcome,
+    prepared: &[Prepared],
+    tool_input: &Value,
+) -> Option<String> {
+    if matches!(outcome, Outcome::Passthrough) {
+        return None;
+    }
     Some(match host {
-        Host::Claude => render_claude(outcome, &prepared, tool_input),
-        Host::Dsh => render_dsh(outcome, &prepared),
+        Host::Claude => render_claude(outcome, prepared, tool_input),
+        Host::Dsh => render_dsh(outcome, prepared),
     })
 }
 
@@ -279,6 +296,8 @@ fn build_questions(raw: &[Value], lang: Lang) -> Option<(Vec<Question>, Vec<Prep
 
 /// What the human's reply means for the agent, whatever the wire format of its host.
 enum Outcome {
+    /// Muted unsupervised session: write nothing so the host keeps its native picker.
+    Passthrough,
     /// Nothing usable came back (cancel, empty submit, notes only, a directive): the model is told
     /// why and never sees a picker.
     Refuse(String),
@@ -303,6 +322,10 @@ struct Answer {
 /// Turn the JSON reply into the decision (spec D6–D10). Pure so the mapping is unit-testable.
 fn outcome(reply: &Value, prepared: &[Prepared], lang: Lang) -> Outcome {
     let action = reply.get("action").and_then(Value::as_str);
+    let channel = reply.get("channel").and_then(Value::as_str);
+    if action == Some("passthrough") || (action == Some("auto_reply") && channel == Some("mute")) {
+        return Outcome::Passthrough;
+    }
     let status = reply
         .get("status")
         .and_then(Value::as_str)
@@ -409,6 +432,7 @@ fn claude_value(answer: &Answer) -> String {
 /// reason Claude reads.
 fn render_claude(outcome: Outcome, prepared: &[Prepared], tool_input: &Value) -> String {
     let answers = match outcome {
+        Outcome::Passthrough => unreachable!("passthrough returns None before host rendering"),
         Outcome::Refuse(reason) => return deny(&reason),
         Outcome::Answered(answers) => answers,
     };
@@ -440,6 +464,7 @@ fn render_claude(outcome: Outcome, prepared: &[Prepared], tool_input: &Value) ->
 /// or a refusal the model reads as the tool's error.
 fn render_dsh(outcome: Outcome, prepared: &[Prepared]) -> String {
     let answers = match outcome {
+        Outcome::Passthrough => unreachable!("passthrough returns None before host rendering"),
         Outcome::Refuse(reason) => return json!({ "declined": reason }).to_string(),
         Outcome::Answered(answers) => answers,
     };
@@ -944,5 +969,81 @@ mod tests {
         let reason = value["declined"].as_str().unwrap();
         assert!(reason.contains("- Which one?: A"), "{reason}");
         assert!(reason.ends_with("Stop asking."), "{reason}");
+    }
+
+    #[test]
+    fn muted_passthrough_returns_none_without_denying_for_claude_and_dsh() {
+        let claude_prep = prepared();
+        let dsh_prep = dsh_prepared();
+        for reply in [
+            json!({ "action": "passthrough", "channel": "mute" }),
+            json!({ "action": "auto_reply", "channel": "mute", "status": "AskHuman is paused." }),
+        ] {
+            assert!(render_for_host(
+                Host::Claude,
+                outcome(&reply, &claude_prep, Lang::En),
+                &claude_prep,
+                &tool_input(),
+            )
+            .is_none());
+            assert!(render_for_host(
+                Host::Dsh,
+                outcome(&reply, &dsh_prep, Lang::En),
+                &dsh_prep,
+                &dsh_questions(),
+            )
+            .is_none());
+        }
+        // Away mode (not muted) still declines so the model receives away-mode guidance.
+        let away = json!({ "action": "auto_reply", "channel": "away", "status": "Away mode." });
+        let claude_away: Value = serde_json::from_str(
+            &render_for_host(
+                Host::Claude,
+                outcome(&away, &claude_prep, Lang::En),
+                &claude_prep,
+                &tool_input(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            claude_away["hookSpecificOutput"]["permissionDecision"],
+            "deny"
+        );
+        assert_eq!(
+            claude_away["hookSpecificOutput"]["permissionDecisionReason"],
+            "Away mode."
+        );
+    }
+
+    #[test]
+    fn supervisor_attributed_reply_keeps_native_answers_pure() {
+        let reply = json!({
+            "action": "answer",
+            "answered_by": "supervisor claude:parent12",
+            "answers": [
+                answer(0, &["React · Widest ecosystem"], None, &[]),
+                answer(1, &["Router"], Some("with lazy routes"), &[]),
+            ]
+        });
+        let claude = decided(reply.clone());
+        let answers = &claude["hookSpecificOutput"]["updatedInput"]["answers"];
+        assert_eq!(answers["Which framework?"], "React");
+        assert_eq!(answers["Which extras?"], "Router, with lazy routes");
+        assert!(!claude.to_string().contains("answered_by"));
+
+        let dsh_reply = json!({
+            "action": "answer",
+            "answered_by": "supervisor claude:parent12",
+            "answers": [
+                answer(0, &["B · second"], None, &[]),
+                answer(1, &["X"], Some("extra"), &[]),
+            ]
+        });
+        let dsh = dsh_rendered(dsh_reply);
+        assert_eq!(dsh["answers"][0]["selected"], json!(["B"]));
+        assert_eq!(dsh["answers"][1]["selected"], json!(["X"]));
+        assert_eq!(dsh["answers"][1]["custom"], "extra");
+        assert!(!dsh.to_string().contains("answered_by"));
     }
 }

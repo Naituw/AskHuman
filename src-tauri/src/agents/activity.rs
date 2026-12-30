@@ -696,7 +696,15 @@ pub(crate) fn is_progress_tool_name(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     !name.is_empty()
         && !name.contains("askhuman")
-        && !matches!(name.as_str(), "ask" | "whats_next" | "ask_user_question")
+        && !matches!(
+            name.as_str(),
+            "ask"
+                | "whats_next"
+                | "ask_user_question"
+                | "askuserquestion"
+                | "request_user_input"
+                | "requestuserinput"
+        )
 }
 
 pub(crate) struct AntigravityTranscriptProgress {

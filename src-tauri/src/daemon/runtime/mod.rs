@@ -5277,6 +5277,37 @@ async fn handle_submit_recoverable(
         return;
     }
     let supervised_task = collab::task_supervisor(state, &task).is_some();
+    if original.is_none()
+        && !supervised_task
+        && task.ask_user_question
+        && state.away.is_task_muted(&task)
+    {
+        // Unsupervised native question under pause/mute: let the host fall back to its own TUI
+        // picker cleanly without recording a mute reply or denying the tool.
+        let request_id = recovery
+            .as_ref()
+            .map(|ctx| ctx.id.clone())
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let stdout = serde_json::json!({
+            "action": "passthrough",
+            "channel": "mute",
+        })
+        .to_string();
+        if ipc::write_msg(&mut w, &ServerMsg::Accepted { request_id })
+            .await
+            .is_ok()
+        {
+            let _ = ipc::write_msg(
+                &mut w,
+                &ServerMsg::Final {
+                    stdout,
+                    exit_code: 0,
+                },
+            )
+            .await;
+        }
+        return;
+    }
     let escalated = match original.as_ref() {
         Some(show) => show.interaction.ask().and_then(|request| request.escalated),
         None if supervised_task => None,

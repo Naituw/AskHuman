@@ -927,6 +927,19 @@ impl AwayEngine {
         )
     }
 
+    /// Whether this task's session is currently muted (computer-wide pause `mute_all` or a
+    /// per-session mute override) without mutating counters or history.
+    pub fn is_task_muted(&self, task: &TaskRequest) -> bool {
+        if !is_agent_ask(task) {
+            return false;
+        }
+        let key = session_key_of(task);
+        matches!(
+            self.inner.lock().unwrap().state.effective(key.as_deref()),
+            Effective::Mute { .. }
+        )
+    }
+
     /// Applies one operation and returns the resulting snapshot.
     pub fn apply(&self, op: &AwayOp, now_ms: u64) -> ApplyOutcome {
         let (changed, snapshot) = {

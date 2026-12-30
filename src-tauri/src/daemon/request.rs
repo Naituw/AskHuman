@@ -86,6 +86,9 @@ pub struct RequestEntry {
     is_note: bool,
     /// Feedback for an already handled click is visible in the inbox without another push.
     pub quiet_feedback: bool,
+    /// True for host-native structured question tools (Claude `AskUserQuestion`, DeepSeek Harness
+    /// `ask_user_question`, Codex Desktop `requestUserInput`).
+    pub ask_user_question: bool,
     /// Setup wizard self-test scope, if this request is a setup probe.
     pub probe: Option<crate::onboarding::probe::ProbeTarget>,
     /// CLI 断开 / 请求结束时通知 GUI 连接处理器收尾。
@@ -107,7 +110,11 @@ impl RequestEntry {
 
     pub fn present_escalation(&self, note: String) {
         let mut request = self.request().clone();
-        request.message.text = format!("{note}\n\n{}", request.message.text);
+        request.message.text = if request.message.text.trim().is_empty() {
+            note.clone()
+        } else {
+            format!("{note}\n\n{}", request.message.text)
+        };
         *self.escalation_note.lock().unwrap() = Some(note);
         let _ = self.human_request.set(request);
     }
@@ -948,6 +955,7 @@ impl RequestRegistry {
             )));
         }
 
+        let ask_user_question = task.ask_user_question;
         let show_agent_session_id = task.agent_session_id.clone();
         let show_mcp_instance_id = task.mcp_instance_id.clone();
         let mut show = ShowPayload {
@@ -1012,6 +1020,7 @@ impl RequestRegistry {
             held,
             is_note,
             quiet_feedback,
+            ask_user_question,
             probe,
             cancel: Arc::new(Notify::new()),
         });
@@ -2899,6 +2908,28 @@ mod tests {
         assert!(
             confirm_preview.contains("[Claude Code] a ] b"),
             "{confirm_preview}"
+        );
+    }
+
+    #[test]
+    fn present_escalation_omits_trailing_blank_lines_when_message_body_is_empty() {
+        let registry = RequestRegistry::new();
+        let mut empty = ask_task(Some("child-1"), "Which option?");
+        empty.message.text = "   ".into();
+        let (entry, _rx) = registry.create(empty, None);
+        entry.present_escalation("[AskHuman · supervisor claude:sup] Needs human check".into());
+        assert_eq!(
+            entry.request().message.text,
+            "[AskHuman · supervisor claude:sup] Needs human check"
+        );
+
+        let mut with_body = ask_task(Some("child-2"), "Continue?");
+        with_body.message.text = "Detailed context".into();
+        let (entry2, _rx2) = registry.create(with_body, None);
+        entry2.present_escalation("[AskHuman · supervisor claude:sup] Escalated".into());
+        assert_eq!(
+            entry2.request().message.text,
+            "[AskHuman · supervisor claude:sup] Escalated\n\nDetailed context"
         );
     }
 

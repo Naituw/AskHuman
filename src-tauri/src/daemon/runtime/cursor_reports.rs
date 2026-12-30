@@ -216,6 +216,7 @@ fn legacy_report_task(original: &TaskRequest, key: &str) -> TaskRequest {
 /// call that produced it.
 fn held(mut task: TaskRequest, key: &str) -> TaskRequest {
     task.native_request_id = Some(key.into());
+    task.ask_user_question = false;
     task.select_only = true;
     task.single = true;
     task.whats_next = false;

@@ -829,6 +829,55 @@ mod tests {
     }
 
     #[test]
+    fn native_question_tools_do_not_reset_stall_progress_guard() {
+        let store = SupervisionStore::default();
+        let timeline = ActivityTimelineStore::new(Default::default());
+        let child = (AgentKind::Claude, "child-native".into());
+        let ask = || store.guard(&child, false, &timeline, AskProgress::Timeline);
+        let tool = |name: &str| {
+            for phase in [ToolPhase::Pre, ToolPhase::Post] {
+                timeline.record(
+                    child.0,
+                    &child.1,
+                    LifecycleEvent::Activity,
+                    Some(&ToolReport {
+                        phase,
+                        name: name.into(),
+                        object: None,
+                    }),
+                    false,
+                    1,
+                );
+            }
+        };
+        for name in [
+            "AskUserQuestion",
+            "askuserquestion",
+            "ask_user_question",
+            "request_user_input",
+            "requestUserInput",
+            "requestuserinput",
+        ] {
+            assert!(
+                !crate::agents::activity::is_progress_tool_name(name),
+                "{name} must not count as progress"
+            );
+        }
+        for name in [
+            "AskUserQuestion",
+            "ask_user_question",
+            "request_user_input",
+            "requestUserInput",
+            "AskUserQuestion",
+        ] {
+            tool(name);
+            assert_eq!(ask(), None);
+        }
+        tool("request_user_input");
+        assert_eq!(ask().as_deref(), Some(STALL_LIMIT));
+    }
+
+    #[test]
     fn seen_confirms_are_edge_triggered_per_supervisor_and_pruned() {
         let store = SupervisionStore::default();
         let sup_a = (AgentKind::Claude, "sup-a".into());

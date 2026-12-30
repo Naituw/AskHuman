@@ -161,7 +161,7 @@ fn prepare(sid: &str, s: &Session, r: &Value) -> Option<ClientMsg> {
                 whats_next: false,
                 r#async: false,
                 note_id: None,
-                ask_user_question: false,
+                ask_user_question: true,
                 escalate: false,
                 escalation_reason: None,
             }))
@@ -590,5 +590,69 @@ mod tests {
             json!({})
         );
         assert!(response(&r, &json!({"decision":"acceptForSession"})).is_none());
+    }
+
+    #[test]
+    fn request_user_input_sets_ask_user_question_and_keeps_supervisor_answers_pure() {
+        let s = Session {
+            connected: true,
+            owner: Some("Desktop".into()),
+            meta: Some(super::super::SessionMeta {
+                id: "thread-1".into(),
+                title: "Thread".into(),
+                manual_title: None,
+                cwd: "/tmp/proj".into(),
+            }),
+            ..Default::default()
+        };
+        for method in [
+            "item/tool/requestUserInput",
+            "tool/requestUserInput",
+            "askhuman/requestUserInputAsync",
+        ] {
+            let req = json!({
+                "id": 7,
+                "method": method,
+                "params": {
+                    "questions": [
+                        {"id": "q1", "question": "Pick one?", "options": [{"label": "Alpha", "description": "first"}]},
+                        {"id": "q2", "question": "Pick two?", "options": [{"label": "Beta", "description": "second"}]}
+                    ]
+                }
+            });
+            let Some(ClientMsg::Submit(task)) = prepare("thread-1", &s, &req) else {
+                panic!("expected Submit for {method}");
+            };
+            assert!(
+                task.ask_user_question,
+                "{method} must set ask_user_question"
+            );
+            assert!(task.native_request_id.is_some());
+
+            let answer = json!({
+                "action": "answer",
+                "answered_by": "supervisor claude:parent12",
+                "answers": [
+                    {"question_index": 0, "selected_options": ["Alpha — first"]},
+                    {"question_index": 1, "selected_options": ["Beta — second"]}
+                ]
+            });
+            let (_, payload) = response(&req, &answer).unwrap();
+            assert_eq!(
+                payload["response"]["answers"],
+                json!({"q1": {"answers": ["Alpha"]}, "q2": {"answers": ["Beta"]}})
+            );
+            assert!(!payload.to_string().contains("answered_by"));
+        }
+
+        let approval = json!({
+            "id": 9,
+            "method": "item/commandExecution/requestApproval",
+            "params": {"reason": "Run shell"}
+        });
+        assert!(matches!(
+            prepare("thread-1", &s, &approval),
+            Some(ClientMsg::SubmitConfirm(_))
+        ));
     }
 }

@@ -91,6 +91,7 @@ pub(super) fn intercept(
     let mut card = task.clone();
     card.note_id = Some(note_id.clone());
     card.native_request_id = Some(key.clone());
+    card.ask_user_question = false;
     card.caller_pid = 0;
     card.agent_pid = None;
     card.perf_id.clear();
