@@ -166,12 +166,31 @@ impl RequestEntry {
     }
 }
 
+/// Classifies a human-only confirmation entry for read-only supervisor visibility.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfirmKind {
+    Permission,
+    Collab,
+    WorkspaceTrust,
+}
+
+impl ConfirmKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Permission => "permission",
+            Self::Collab => "collab",
+            Self::WorkspaceTrust => "workspaceTrust",
+        }
+    }
+}
+
 /// A structured confirmation entry. Popup/IM transport fields are added independently from Ask so
 /// the existing Ask output/history contract remains untouched while both live in one registry.
 pub struct ConfirmEntry {
     /// Set only by the registry for a Mac pairing approval.
     pub pairing: Option<crate::ios::gateway::MacPairingRequest>,
     pub development: Option<Box<crate::development::verification::VerificationInfo>>,
+    pub kind: ConfirmKind,
     pub request_id: String,
     pub seq: u64,
     pub token: String,
@@ -246,6 +265,10 @@ impl InteractionEntry {
 }
 
 impl ConfirmEntry {
+    /// True when this confirmation is a live, non-pairing, non-dev-relay card blocking an Agent.
+    pub fn is_visible_human_approval(&self) -> bool {
+        self.pairing.is_none() && self.development.is_none() && !self.coordinator.is_terminal()
+    }
     pub fn retry_delivery(&self, channel: &str) -> bool {
         let mut delivery = self.delivery.lock().unwrap();
         if matches!(
@@ -417,6 +440,7 @@ fn surface_confirm(
     let entry = Arc::new(ConfirmEntry {
         pairing,
         development: None,
+        kind: ConfirmKind::Permission,
         request_id,
         seq,
         token: String::new(),
@@ -1099,9 +1123,19 @@ impl RequestRegistry {
             created_at_ms,
             draft_key: None,
         };
+        let kind = if request.context.iter().any(|field| {
+            field.id == "permission_mode"
+                && field.value
+                    == crate::integrations::workspace_trust::WORKSPACE_TRUST_PERMISSION_MODE
+        }) {
+            ConfirmKind::WorkspaceTrust
+        } else {
+            ConfirmKind::Collab
+        };
         let entry = Arc::new(ConfirmEntry {
             pairing: None,
             development: None,
+            kind,
             request_id: request_id.clone(),
             seq,
             token: token.clone(),
@@ -1276,9 +1310,15 @@ impl RequestRegistry {
         } else {
             (show, self.reserve_sequence())
         };
+        let kind = if is_workspace_trust_confirm {
+            ConfirmKind::WorkspaceTrust
+        } else {
+            ConfirmKind::Permission
+        };
         let entry = Arc::new(ConfirmEntry {
             pairing: None,
             development: task.development,
+            kind,
             request_id: request_id.clone(),
             seq,
             token: token.clone(),
@@ -1357,6 +1397,52 @@ impl RequestRegistry {
     /// Looks up a live question or note by its request ID.
     pub fn ask(&self, request_id: &str) -> Option<Arc<RequestEntry>> {
         self.inner.lock().unwrap().by_id.get(request_id).cloned()
+    }
+
+    /// Looks up a live confirmation entry by its request ID.
+    pub fn confirm(&self, request_id: &str) -> Option<Arc<ConfirmEntry>> {
+        self.inner
+            .lock()
+            .unwrap()
+            .confirm_by_id
+            .get(request_id)
+            .cloned()
+    }
+
+    /// Live human-only confirmations (excluding Mac pairing and Dev relay) currently blocking one
+    /// Agent session, sorted in acceptance order.
+    pub fn visible_confirms_for_session(
+        &self,
+        kind: AgentKind,
+        id: &str,
+    ) -> Vec<Arc<ConfirmEntry>> {
+        let mut entries: Vec<Arc<ConfirmEntry>> = self
+            .inner
+            .lock()
+            .unwrap()
+            .confirm_by_id
+            .values()
+            .filter(|entry| {
+                entry.is_visible_human_approval()
+                    && AgentKind::parse(&entry.agent_kind) == Some(kind)
+                    && entry.agent_session_id == id
+            })
+            .cloned()
+            .collect();
+        entries.sort_by_key(|entry| entry.seq);
+        entries
+    }
+
+    /// IDs of all non-terminal confirmations currently tracked in the registry.
+    pub fn live_confirm_ids(&self) -> std::collections::HashSet<String> {
+        self.inner
+            .lock()
+            .unwrap()
+            .confirm_by_id
+            .iter()
+            .filter(|(_, entry)| !entry.coordinator.is_terminal())
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     /// Cards the daemon holds for the user (see `RequestEntry::held`).
@@ -2813,6 +2899,86 @@ mod tests {
         assert!(
             confirm_preview.contains("[Claude Code] a ] b"),
             "{confirm_preview}"
+        );
+    }
+
+    #[test]
+    fn visible_confirms_classify_kinds_and_exclude_pairing_and_dev_relay() {
+        let registry = RequestRegistry::new();
+        let mut perm = confirm_task();
+        perm.agent_kind = "claude".into();
+        perm.agent_session_id = "child-1".into();
+        let (perm_entry, _rx1) = registry.create_confirm(perm, None).unwrap();
+        assert_eq!(perm_entry.kind, ConfirmKind::Permission);
+
+        let mut collab = confirm_task();
+        collab.agent_kind = "claude".into();
+        collab.agent_session_id = "child-1".into();
+        let (collab_entry, _rx2) = registry
+            .create_collab_confirm(collab, None, None, std::time::Duration::from_secs(60))
+            .unwrap();
+        assert_eq!(collab_entry.kind, ConfirmKind::Collab);
+
+        let mut trust = confirm_task();
+        trust.agent_kind = "claude".into();
+        trust.agent_session_id = "child-1".into();
+        for field in &mut trust.spec.context {
+            if field.id == "permission_mode" {
+                field.value =
+                    crate::integrations::workspace_trust::WORKSPACE_TRUST_PERMISSION_MODE.into();
+            }
+        }
+        let (trust_entry, _rx3) = registry
+            .create_collab_confirm(trust, None, None, std::time::Duration::from_secs(60))
+            .unwrap();
+        assert_eq!(trust_entry.kind, ConfirmKind::WorkspaceTrust);
+
+        let mut dev = confirm_task();
+        dev.agent_kind = "claude".into();
+        dev.agent_session_id = "child-1".into();
+        dev.development = Some(Box::new(
+            crate::development::verification::VerificationInfo {
+                id: "dev-1".into(),
+                worktree: std::path::PathBuf::from("/tmp/wt"),
+                build: crate::development::build::BuildInfo {
+                    version: 1,
+                    worktree: std::path::PathBuf::from("/tmp/wt"),
+                    binary: std::path::PathBuf::from("/tmp/wt/AskHuman"),
+                    source_fingerprint: "src".into(),
+                    binary_fingerprint: "bin".into(),
+                    git_commit: None,
+                    created_at_ms: 0,
+                },
+                delivery: crate::development::verification::Delivery::Local,
+                relay: true,
+                local_popup: false,
+                test_profile: None,
+                diagnostics: None,
+            },
+        ));
+        let (dev_entry, _rx4) = registry.create_confirm(dev, None).unwrap();
+        assert!(!dev_entry.is_visible_human_approval());
+
+        let claim = crate::ios::gateway::MacPairingRequest {
+            ticket_id: "t-1".into(),
+            claim_id: "c-1".into(),
+            mac_id: "m-1".into(),
+            mac_name: "TestMac".into(),
+            sas: "123456".into(),
+            expires_at_ms: (crate::perf::now_ms() as i64) + 60_000,
+        };
+        let (pair_entry, _rx5) = registry.pairing_approval(&claim, "en").unwrap().unwrap();
+        assert!(!pair_entry.is_visible_human_approval());
+
+        let visible = registry.visible_confirms_for_session(AgentKind::Claude, "child-1");
+        let ids: Vec<&str> = visible.iter().map(|e| e.request_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                perm_entry.request_id.as_str(),
+                collab_entry.request_id.as_str(),
+                trust_entry.request_id.as_str(),
+            ]
         );
     }
 }

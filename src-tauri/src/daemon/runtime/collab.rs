@@ -88,6 +88,12 @@ impl VerifiedCaller {
         }
     }
 
+    fn supervises(&self, row: &Value) -> bool {
+        matches!(self, Self::Agent { kind, session_id, .. }
+            if row["supervisorKind"] == kind.as_str()
+                && row["supervisorSessionId"] == *session_id)
+    }
+
     fn owns_child(&self, row: &Value) -> bool {
         matches!(self,Self::Agent{kind,session_id,..} if
             (row["supervisorKind"]==kind.as_str() && row["supervisorSessionId"]==*session_id) ||
@@ -486,6 +492,27 @@ fn resolve_history_session(state: &ServerState, raw: &str) -> Result<String, Val
     }
 }
 
+fn pending_approval_view(entry: &crate::daemon::request::ConfirmEntry) -> Value {
+    let tool = entry
+        .request
+        .context
+        .iter()
+        .find(|field| field.id == "tool")
+        .map(|field| field.value.trim())
+        .filter(|value| !value.is_empty());
+    let mut obj = json!({
+        "reqId": entry.request_id,
+        "kind": entry.kind.as_str(),
+        "title": entry.request.title,
+        "summary": entry.request.detail.summary,
+        "createdAt": entry.request.created_at_ms,
+    });
+    if let Some(tool) = tool {
+        obj["tool"] = json!(tool);
+    }
+    obj
+}
+
 fn list(
     state: &ServerState,
     caller: &VerifiedCaller,
@@ -567,6 +594,11 @@ fn list(
             if let Some(entry) = state.registry.supervised_for_child(kind,id).first() {
                 item["pendingRequest"] = json!({"reqId":entry.request_id,"kind":request_kind(entry),
                     "summary":crate::daemon::request::preview_of(entry.request()),"createdAt":entry.show.created_at_ms});
+            }
+            if matches!(caller, VerifiedCaller::HumanScript) || caller.supervises(r) {
+                if let Some(confirm) = state.registry.visible_confirms_for_session(kind, id).first() {
+                    item["pendingApproval"] = pending_approval_view(confirm);
+                }
             }
             if let Some(depth) = depths.get(&i) {
                 item["depth"] = json!(depth);
@@ -655,6 +687,13 @@ async fn read(
         result["pendingRequest"] =
             request_view_with_cache(state, entry, true, false, &records, &peers_cache);
     }
+    if let Some(confirm) = state
+        .registry
+        .visible_confirms_for_session(kind, id)
+        .first()
+    {
+        result["pendingApproval"] = pending_approval_view(confirm);
+    }
     result["messages"] = json!(tail);
     result["clipped"] = json!(clipped);
     result["totalMessages"] = json!(total);
@@ -716,7 +755,34 @@ async fn wait(
             }) else {
                 return Ok(error("sessionNotFound"));
             };
-            (timed_out || quiescence(state, r).is_terminal_for_wait()).then_some(r)
+            let q = quiescence(state, r);
+            if q == Quiescence::WaitingHuman {
+                if let Some(sup) = caller.session().filter(|_| caller.supervises(r)) {
+                    let (k, id) = key(r);
+                    let confirms = state.registry.visible_confirms_for_session(k, id);
+                    if !confirms.is_empty() {
+                        let live_ids = state.registry.live_confirm_ids();
+                        if let Some(unseen) = confirms.into_iter().find(|entry| {
+                            state.collab_supervision.mark_confirm_seen_if_new(
+                                &sup,
+                                &entry.request_id,
+                                &live_ids,
+                            )
+                        }) {
+                            let session = read(state, rows, r, None, None, false).await?;
+                            return Ok(json!({
+                                "ok": true,
+                                "timedOut": false,
+                                "status": "waitingHuman",
+                                "waitingReason": "humanApproval",
+                                "pendingApproval": pending_approval_view(&unseen),
+                                "session": session,
+                            }));
+                        }
+                    }
+                }
+            }
+            (timed_out || q.is_terminal_for_wait()).then_some(r)
         } else {
             let mut ready = None;
             if let Some(sup) = caller.session() {
@@ -754,6 +820,50 @@ async fn wait(
                     break;
                 }
             }
+            if ready.is_none() {
+                if let Some(sup) = caller.session() {
+                    let mut unseen_candidates: Vec<(
+                        &Value,
+                        Arc<crate::daemon::request::ConfirmEntry>,
+                    )> = Vec::new();
+                    for r in rows.iter().filter(|r| !caller.is_self(r)) {
+                        let (k, id) = key(r);
+                        let session = (k, id.to_owned());
+                        if !tracked.contains(&session)
+                            || !caller.supervises(r)
+                            || quiescence(state, r) != Quiescence::WaitingHuman
+                        {
+                            continue;
+                        }
+                        for confirm in state.registry.visible_confirms_for_session(k, id) {
+                            unseen_candidates.push((r, confirm));
+                        }
+                    }
+                    unseen_candidates.sort_by_key(|(_, entry)| entry.seq);
+                    if !unseen_candidates.is_empty() {
+                        let live_ids = state.registry.live_confirm_ids();
+                        if let Some((row, unseen)) =
+                            unseen_candidates.into_iter().find(|(_, entry)| {
+                                state.collab_supervision.mark_confirm_seen_if_new(
+                                    &sup,
+                                    &entry.request_id,
+                                    &live_ids,
+                                )
+                            })
+                        {
+                            let session = read(state, rows, row, None, None, false).await?;
+                            return Ok(json!({
+                                "ok": true,
+                                "timedOut": false,
+                                "status": "waitingHuman",
+                                "waitingReason": "humanApproval",
+                                "pendingApproval": pending_approval_view(&unseen),
+                                "session": session,
+                            }));
+                        }
+                    }
+                }
+            }
             if tracked.is_empty() {
                 return Ok(error("noActiveSessions"));
             }
@@ -761,7 +871,15 @@ async fn wait(
         };
         if let Some(r) = ready {
             let session = read(state, rows, r, None, None, false).await?;
-            return Ok(json!({"ok":true,"timedOut":timed_out,"session":session}));
+            let mut out = json!({"ok":true,"timedOut":timed_out,"session":session});
+            if let Some(approval) = out["session"].get("pendingApproval").cloned() {
+                if out["session"]["status"]["quiescence"] == "waitingHuman" {
+                    out["status"] = json!("waitingHuman");
+                    out["waitingReason"] = json!("humanApproval");
+                    out["pendingApproval"] = approval;
+                }
+            }
+            return Ok(out);
         }
         if timed_out {
             return Ok(json!({"ok":true,"timedOut":true,"session":null}));
@@ -4246,6 +4364,7 @@ pub(super) fn promote_all_supervised_to_human(state: &Arc<ServerState>) {
     let store = &state.collab_supervision;
     let mut routing = store.routing.lock().unwrap();
     store.clear_notices();
+    store.clear_seen_confirms();
     for entry in state.registry.in_flight_entries() {
         promote_entry_to_human(
             state,
@@ -5279,6 +5398,7 @@ fn cleanup_children(state: &Arc<ServerState>, routing: &mut Routing, id: &str) -
         promote_detached(state, routing, &child);
     }
     state.collab_supervision.clear_supervisor_notices(id);
+    state.collab_supervision.clear_supervisor_seen_confirms(id);
     state.interject.remove_tagged_notice(id, INBOX_TAG);
     candidates
 }
@@ -5733,6 +5853,40 @@ fn inbox(
             val
         })
         .collect();
+    let mut approval_rows: Vec<(u64, Value)> = Vec::new();
+    for rec in records.iter().filter(|rec| {
+        rec.state != AgentState::Ended
+            && rec.supervisor_kind == Some(sup.0)
+            && rec.supervisor_session_id.as_deref() == Some(sup.1.as_str())
+    }) {
+        let child_title = state.agents.cached_session_title(rec.kind, &rec.session_id);
+        let (_, child_ref) = session_ref_from_peers(
+            peers_cache.peers(rec.kind),
+            rec.kind,
+            &rec.session_id,
+            child_title.as_deref(),
+            rec.spawn_label.as_deref(),
+        );
+        for confirm in state
+            .registry
+            .visible_confirms_for_session(rec.kind, &rec.session_id)
+        {
+            if id.is_some_and(|want| want != confirm.request_id) {
+                continue;
+            }
+            let mut view = pending_approval_view(&confirm);
+            view["childKind"] = json!(rec.kind);
+            view["childSessionId"] = json!(rec.session_id);
+            view["childTitle"] = json!(child_title);
+            if let Some(child_ref) = &child_ref {
+                view["childRef"] = json!(child_ref);
+            }
+            approval_rows.push((confirm.seq, view));
+        }
+    }
+    approval_rows.sort_by_key(|(seq, _)| *seq);
+    let pending_human_approvals: Vec<Value> =
+        approval_rows.into_iter().map(|(_, view)| view).collect();
     // Reading consumes only the notifications. The questions still belong to the coordinator.
     if id.is_none() {
         remove_pointer(state, &mut routing, &sup);
@@ -5741,7 +5895,12 @@ fn inbox(
     }
     drop(routing);
     super::broadcast_agents_state(state);
-    json!({"ok":true,"items":items,"notices":notices})
+    json!({
+        "ok": true,
+        "items": items,
+        "notices": notices,
+        "pendingHumanApprovals": pending_human_approvals,
+    })
 }
 
 fn closed_or_denied(state: &ServerState, id: &str) -> Value {
@@ -5861,6 +6020,16 @@ fn reply(state: &Arc<ServerState>, caller: &VerifiedCaller, action: CollabAction
     let Some(sup) = caller.session() else {
         return error("notSupervisor");
     };
+    if let Some(confirm) = state.registry.confirm(&request_id) {
+        if confirm.is_visible_human_approval() {
+            return json!({
+                "ok": false,
+                "code": "permissionApprovalHumanOnly",
+                "requestId": request_id,
+                "message": "Tool permission, collaboration, and workspace-trust confirmations are human-only and cannot be answered by a supervisor.",
+            });
+        }
+    }
     let Some(entry) = state.registry.ask(&request_id) else {
         return closed_or_denied(state, &request_id);
     };
@@ -13281,6 +13450,622 @@ mod supervision_tests {
                 .unwrap();
             assert_eq!(standalone.launch_id.as_deref(), Some(task_launch));
             assert!(!standalone.spawned_by_collab);
+        }
+    }
+
+    fn permission_confirm_task(
+        agent_kind: &str,
+        session_id: &str,
+        tool: &str,
+        summary: &str,
+        permission_mode: &str,
+    ) -> crate::ipc::ConfirmTask {
+        use crate::confirm::ActionRole;
+        use crate::models::{
+            ConfirmChoice, ConfirmDetail, ConfirmField, ConfirmFieldKind, ConfirmPresentation,
+            ConfirmSpec,
+        };
+        let field = |id: &str, value: &str| ConfirmField {
+            id: id.into(),
+            label: id.into(),
+            value: value.into(),
+            kind: ConfirmFieldKind::Text,
+        };
+        crate::ipc::ConfirmTask {
+            development: None,
+            caller_cwd: Some("/tmp/proj".into()),
+            spec: ConfirmSpec {
+                title: format!("Allow {tool}?"),
+                context: vec![
+                    field("agent", agent_kind),
+                    field("project", "SampleApp"),
+                    field("workspace", "/tmp/proj"),
+                    field("tool", tool),
+                    field("permission_mode", permission_mode),
+                    field("created_at", "12:00:00"),
+                ],
+                detail: ConfirmDetail {
+                    summary: summary.into(),
+                    body_md: String::new(),
+                },
+                choices: vec![
+                    ConfirmChoice {
+                        id: "allow".into(),
+                        label: "Allow".into(),
+                        description: String::new(),
+                        role: ActionRole::Primary,
+                        variant: None,
+                    },
+                    ConfirmChoice {
+                        id: "deny".into(),
+                        label: "Deny".into(),
+                        description: String::new(),
+                        role: ActionRole::Destructive,
+                        variant: None,
+                    },
+                ],
+                presentation: ConfirmPresentation::SingleSelectSubmit {
+                    input: None,
+                    submit_label: "Submit".into(),
+                    default_action_id: None,
+                },
+                dismiss_action_id: "deny".into(),
+            },
+            popup_edit: None,
+            source: "Permission".into(),
+            lang: "en".into(),
+            project: "/tmp/proj".into(),
+            agent_kind: agent_kind.into(),
+            agent_session_id: session_id.into(),
+            caller_pid: 0,
+            memory: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn pending_human_approvals_surface_live_without_waking_or_mixing_gui() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        // Register a Claude child supervised by SID and an unrelated Claude session.
+        state
+            .agents
+            .upsert_working(AgentKind::Claude, "child-a", None, None);
+        state
+            .agents
+            .set_supervisor(AgentKind::Claude, "child-a", PARENT, SID)
+            .unwrap();
+        state
+            .agents
+            .upsert_working(AgentKind::Claude, "unrelated", None, None);
+
+        let (perm, _rx1) = state
+            .registry
+            .create_confirm(
+                permission_confirm_task("claude", "child-a", "Bash", "Run cargo test", "default"),
+                Some("child-a".into()),
+            )
+            .unwrap();
+        let (collab_confirm, _rx2) = state
+            .registry
+            .create_collab_confirm(
+                permission_confirm_task("pi", "first", "Spawn child", "Spawn codex", "default"),
+                None,
+                Some("first".into()),
+                Duration::from_secs(60),
+            )
+            .unwrap();
+        let (trust_confirm, _rx3) = state
+            .registry
+            .create_collab_confirm(
+                permission_confirm_task(
+                    "pi",
+                    "second",
+                    "Workspace trust",
+                    "Trust /tmp/proj",
+                    crate::integrations::workspace_trust::WORKSPACE_TRUST_PERMISSION_MODE,
+                ),
+                None,
+                Some("second".into()),
+                Duration::from_secs(60),
+            )
+            .unwrap();
+        let (_other_perm, _rx4) = state
+            .registry
+            .create_confirm(
+                permission_confirm_task("claude", "unrelated", "Bash", "Private cmd", "default"),
+                Some("unrelated".into()),
+            )
+            .unwrap();
+
+        // Confirm entries must never wake an idle supervisor or enqueue inbox notices/pointers.
+        assert!(state
+            .collab_supervision
+            .notices(&(PARENT, SID.into()))
+            .is_empty());
+        assert!(!state.interject.has_tagged_notice(SID, INBOX_TAG));
+        assert!(
+            gui_read_supervisor_inbox(&state, PARENT, SID)["items"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            "ConfirmEntry must never be mixed into Desktop gui_read_supervisor_inbox"
+        );
+
+        let snapshot = state.agents.snapshot();
+        let rows = snapshot.as_array().unwrap();
+        let listed = list(&state, &caller(), rows, false, false, None, 50);
+        let sessions = listed["sessions"].as_array().unwrap();
+        let child_a_row = sessions
+            .iter()
+            .find(|s| s["sessionId"] == "child-a")
+            .unwrap();
+        assert_eq!(child_a_row["quiescence"], "waitingHuman");
+        assert_eq!(child_a_row["pendingApproval"]["reqId"], perm.request_id);
+        assert_eq!(child_a_row["pendingApproval"]["kind"], "permission");
+        assert_eq!(child_a_row["pendingApproval"]["tool"], "Bash");
+        assert_eq!(child_a_row["pendingApproval"]["summary"], "Run cargo test");
+        let first_row = sessions.iter().find(|s| s["sessionId"] == "first").unwrap();
+        assert_eq!(first_row["pendingApproval"]["kind"], "collab");
+        let second_row = sessions
+            .iter()
+            .find(|s| s["sessionId"] == "second")
+            .unwrap();
+        assert_eq!(second_row["pendingApproval"]["kind"], "workspaceTrust");
+        let unrelated_row = sessions
+            .iter()
+            .find(|s| s["sessionId"] == "unrelated")
+            .unwrap();
+        assert!(
+            unrelated_row.get("pendingApproval").is_none(),
+            "Agent list should not expose pendingApproval for unsupervised sessions"
+        );
+
+        // HumanScript sees pendingApproval for all visible confirms in list.
+        let human_listed = list(
+            &state,
+            &VerifiedCaller::HumanScript,
+            rows,
+            false,
+            false,
+            None,
+            50,
+        );
+        let human_unrelated = human_listed["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["sessionId"] == "unrelated")
+            .unwrap();
+        assert!(human_unrelated["pendingApproval"].is_object());
+
+        // `agents read` surfaces pendingApproval live.
+        let raw_child_a = rows.iter().find(|r| r["sessionId"] == "child-a").unwrap();
+        let read_view = read(&state, rows, raw_child_a, None, None, false)
+            .await
+            .unwrap();
+        assert_eq!(read_view["status"]["quiescence"], "waitingHuman");
+        assert_eq!(read_view["pendingApproval"]["reqId"], perm.request_id);
+        assert_eq!(read_view["pendingApproval"]["kind"], "permission");
+        assert_eq!(read_view["pendingApproval"]["tool"], "Bash");
+
+        // `agents inbox` surfaces read-only pendingHumanApprovals separately from items & notices.
+        let view = inbox(&state, &caller(), None, false, false);
+        assert_eq!(view["items"], json!([]));
+        assert_eq!(view["notices"], json!([]));
+        let approvals = view["pendingHumanApprovals"].as_array().unwrap();
+        assert_eq!(approvals.len(), 3);
+        assert_eq!(approvals[0]["reqId"], perm.request_id);
+        assert_eq!(approvals[0]["kind"], "permission");
+        assert_eq!(approvals[0]["tool"], "Bash");
+        assert_eq!(approvals[0]["childKind"], "claude");
+        assert_eq!(approvals[0]["childSessionId"], "child-a");
+        assert!(approvals[0]["childRef"].is_string());
+        assert_eq!(approvals[1]["reqId"], collab_confirm.request_id);
+        assert_eq!(approvals[1]["kind"], "collab");
+        assert_eq!(approvals[2]["reqId"], trust_confirm.request_id);
+        assert_eq!(approvals[2]["kind"], "workspaceTrust");
+
+        // Calling `agents reply` on any live visible ConfirmEntry fails explicitly.
+        for confirm_id in [
+            &perm.request_id,
+            &collab_confirm.request_id,
+            &trust_confirm.request_id,
+        ] {
+            let refused = answer(&state, confirm_id, json!({"message": "approve"}));
+            assert_eq!(refused["ok"], false);
+            assert_eq!(refused["code"], "permissionApprovalHumanOnly");
+            assert_eq!(refused["requestId"], *confirm_id);
+        }
+        assert!(!perm.coordinator.is_terminal());
+
+        // Removing the confirms clears visibility immediately with zero stale notices.
+        state.registry.remove_confirm(&perm.request_id);
+        state.registry.remove_confirm(&collab_confirm.request_id);
+        state.registry.remove_confirm(&trust_confirm.request_id);
+        let after_inbox = inbox(&state, &caller(), None, false, false);
+        assert_eq!(after_inbox["pendingHumanApprovals"], json!([]));
+        assert_eq!(after_inbox["notices"], json!([]));
+        let after_read = read(&state, rows, raw_child_a, None, None, false)
+            .await
+            .unwrap();
+        assert!(after_read.get("pendingApproval").is_none());
+        assert_eq!(after_read["status"]["quiescence"], "working");
+    }
+
+    #[tokio::test]
+    async fn pairing_and_dev_relay_confirms_are_excluded_from_supervisor_visibility() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        state
+            .agents
+            .upsert_working(AgentKind::Claude, "child-dev", None, None);
+        state
+            .agents
+            .set_supervisor(AgentKind::Claude, "child-dev", PARENT, SID)
+            .unwrap();
+
+        let mut dev_task =
+            permission_confirm_task("claude", "child-dev", "Bash", "Dev relay", "default");
+        dev_task.development = Some(Box::new(
+            crate::development::verification::VerificationInfo {
+                id: "dev-1".into(),
+                worktree: std::path::PathBuf::from("/tmp/wt"),
+                build: crate::development::build::BuildInfo {
+                    version: 1,
+                    worktree: std::path::PathBuf::from("/tmp/wt"),
+                    binary: std::path::PathBuf::from("/tmp/wt/AskHuman"),
+                    source_fingerprint: "src".into(),
+                    binary_fingerprint: "bin".into(),
+                    git_commit: None,
+                    created_at_ms: 0,
+                },
+                delivery: crate::development::verification::Delivery::Local,
+                relay: true,
+                local_popup: false,
+                test_profile: None,
+                diagnostics: None,
+            },
+        ));
+        let (dev_entry, _rx1) = state.registry.create_confirm(dev_task, None).unwrap();
+
+        let claim = crate::ios::gateway::MacPairingRequest {
+            ticket_id: "pair-1".into(),
+            claim_id: "claim-1".into(),
+            mac_id: "mac-1".into(),
+            mac_name: "PeerMac".into(),
+            sas: "654321".into(),
+            expires_at_ms: (crate::perf::now_ms() as i64) + 60_000,
+        };
+        let (pair_entry, _rx2) = state
+            .registry
+            .pairing_approval(&claim, "en")
+            .unwrap()
+            .unwrap();
+
+        let snapshot = state.agents.snapshot();
+        let rows = snapshot.as_array().unwrap();
+        let listed = list(&state, &caller(), rows, false, false, None, 50);
+        let row = listed["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["sessionId"] == "child-dev")
+            .unwrap();
+        assert!(row.get("pendingApproval").is_none());
+        let read_view = read(
+            &state,
+            rows,
+            rows.iter().find(|r| r["sessionId"] == "child-dev").unwrap(),
+            None,
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(read_view.get("pendingApproval").is_none());
+        let inbox_view = inbox(&state, &caller(), None, false, false);
+        assert_eq!(inbox_view["pendingHumanApprovals"], json!([]));
+
+        // Pairing and dev relay confirms must not leak via permissionApprovalHumanOnly.
+        assert_eq!(
+            answer(&state, &dev_entry.request_id, json!({"message": "ok"}))["code"],
+            "notSupervisor"
+        );
+        assert_eq!(
+            answer(&state, &pair_entry.request_id, json!({"message": "ok"}))["code"],
+            "notSupervisor"
+        );
+    }
+
+    #[tokio::test]
+    async fn wait_target_edge_triggers_on_unseen_confirm_and_blocks_without_busy_spin() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        state
+            .agents
+            .upsert_working(AgentKind::Claude, "child-w", None, None);
+        state
+            .agents
+            .set_supervisor(AgentKind::Claude, "child-w", PARENT, SID)
+            .unwrap();
+
+        let (c1, _rx1) = state
+            .registry
+            .create_confirm(
+                permission_confirm_task("claude", "child-w", "Bash", "Run step 1", "default"),
+                Some("child-w".into()),
+            )
+            .unwrap();
+
+        // 1. First wait on unseen confirm wakes immediately with structured waitingHuman payload.
+        let first_wait = wait(&state, &caller(), Some("claude:child-w".into()), false, 5)
+            .await
+            .unwrap();
+        assert_eq!(first_wait["ok"], true);
+        assert_eq!(first_wait["timedOut"], false);
+        assert_eq!(first_wait["status"], "waitingHuman");
+        assert_eq!(first_wait["waitingReason"], "humanApproval");
+        assert_eq!(first_wait["pendingApproval"]["reqId"], c1.request_id);
+        assert_eq!(
+            first_wait["session"]["pendingApproval"]["reqId"],
+            c1.request_id
+        );
+
+        // 2. Second wait on the same already-seen confirm must NOT return immediately; it wakes
+        //    only when a new confirm arrives.
+        let state2 = state.clone();
+        let second_task = tokio::spawn(async move {
+            wait(&state2, &caller(), Some("claude:child-w".into()), false, 5)
+                .await
+                .unwrap()
+        });
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert!(
+            !second_task.is_finished(),
+            "second wait must not busy-spin on an already-seen confirm"
+        );
+
+        state.registry.remove_confirm(&c1.request_id);
+        state.collab_supervision.forget_confirm(&c1.request_id);
+        let (c2, _rx2) = state
+            .registry
+            .create_confirm(
+                permission_confirm_task("claude", "child-w", "Write", "Write file", "default"),
+                Some("child-w".into()),
+            )
+            .unwrap();
+        state.collab_notify.notify_waiters();
+
+        let second_wait = tokio::time::timeout(Duration::from_secs(2), second_task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(second_wait["timedOut"], false);
+        assert_eq!(second_wait["status"], "waitingHuman");
+        assert_eq!(second_wait["waitingReason"], "humanApproval");
+        assert_eq!(second_wait["pendingApproval"]["reqId"], c2.request_id);
+
+        // 3. Third wait on already-seen c2 blocks until c2 resolves and child settles to Idle.
+        let state3 = state.clone();
+        let third_task = tokio::spawn(async move {
+            wait(&state3, &caller(), Some("claude:child-w".into()), false, 5)
+                .await
+                .unwrap()
+        });
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert!(!third_task.is_finished());
+
+        state.registry.remove_confirm(&c2.request_id);
+        state.collab_supervision.forget_confirm(&c2.request_id);
+        state.collab_notify.notify_waiters();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(
+            !third_task.is_finished(),
+            "resolving confirm while child is still Working must keep waiting"
+        );
+
+        assert!(state.agents.force_idle("child-w"));
+        state.collab_notify.notify_waiters();
+        let third_wait = tokio::time::timeout(Duration::from_secs(2), third_task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(third_wait["timedOut"], false);
+        assert_eq!(third_wait["session"]["status"]["quiescence"], "idle");
+        assert!(third_wait.get("pendingApproval").is_none());
+
+        // 4. Timeout while blocked on an already-seen confirm returns current snapshot + approval.
+        state
+            .agents
+            .upsert_working(AgentKind::Claude, "child-w", None, None);
+        let (c3, _rx3) = state
+            .registry
+            .create_confirm(
+                permission_confirm_task("claude", "child-w", "Bash", "Slow approval", "default"),
+                Some("child-w".into()),
+            )
+            .unwrap();
+        let initial_c3 = wait(&state, &caller(), Some("claude:child-w".into()), false, 5)
+            .await
+            .unwrap();
+        assert_eq!(initial_c3["timedOut"], false);
+        let timed = wait(&state, &caller(), Some("claude:child-w".into()), false, 1)
+            .await
+            .unwrap();
+        assert_eq!(timed["timedOut"], true);
+        assert_eq!(timed["status"], "waitingHuman");
+        assert_eq!(timed["waitingReason"], "humanApproval");
+        assert_eq!(timed["pendingApproval"]["reqId"], c3.request_id);
+        assert_eq!(timed["session"]["pendingApproval"]["reqId"], c3.request_id);
+    }
+
+    #[tokio::test]
+    async fn wait_any_tracks_waiting_human_prioritizes_supervised_requests_and_avoids_busy_spin() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        // Both children ("first" and "second") are blocked on confirms; "first" also gets an
+        // actionable supervised request so we verify priority ordering.
+        let (c1, _rx1) = state
+            .registry
+            .create_collab_confirm(
+                permission_confirm_task("pi", "first", "Spawn", "Spawn sub", "default"),
+                None,
+                Some("first".into()),
+                Duration::from_secs(60),
+            )
+            .unwrap();
+        let (c2, _rx2) = state
+            .registry
+            .create_collab_confirm(
+                permission_confirm_task("pi", "second", "Spawn", "Spawn sub 2", "default"),
+                None,
+                Some("second".into()),
+                Duration::from_secs(60),
+            )
+            .unwrap();
+        let (sup_req, _ask_rx, supervised) = submit(&state, task("first", false));
+        assert!(supervised);
+
+        // 1. Actionable supervised request wins over unseen confirms without marking confirms seen.
+        let w1 = wait(&state, &caller(), None, true, 5).await.unwrap();
+        assert_eq!(w1["session"]["status"]["quiescence"], "waitingSupervisor");
+        assert_eq!(w1["session"]["pendingRequest"]["reqId"], sup_req.request_id);
+
+        assert_eq!(
+            answer(&state, &sup_req.request_id, json!({"options": ["1"]}))["ok"],
+            true
+        );
+        state.registry.remove(&sup_req.request_id);
+
+        // 2. Next two wait --any calls surface unseen confirms c1 then c2 in seq order.
+        let w2 = wait(&state, &caller(), None, true, 5).await.unwrap();
+        assert_eq!(w2["timedOut"], false);
+        assert_eq!(w2["status"], "waitingHuman");
+        assert_eq!(w2["waitingReason"], "humanApproval");
+        assert_eq!(w2["pendingApproval"]["reqId"], c1.request_id);
+
+        let w3 = wait(&state, &caller(), None, true, 5).await.unwrap();
+        assert_eq!(w3["timedOut"], false);
+        assert_eq!(w3["status"], "waitingHuman");
+        assert_eq!(w3["waitingReason"], "humanApproval");
+        assert_eq!(w3["pendingApproval"]["reqId"], c2.request_id);
+
+        // 3. When ALL children are WaitingHuman on already-seen confirms, wait --any must NOT
+        //    falsely return noActiveSessions and must NOT busy-spin.
+        let state_all_waiting = state.clone();
+        let waiting_all = tokio::spawn(async move {
+            wait(&state_all_waiting, &caller(), None, true, 5)
+                .await
+                .unwrap()
+        });
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert!(
+            !waiting_all.is_finished(),
+            "wait --any must block instead of returning noActiveSessions or busy-spinning"
+        );
+
+        // Resolve c2 so "second" goes back to Working, then settle "second" to Idle while "first"
+        // stays blocked on already-seen c1.
+        state.registry.remove_confirm(&c2.request_id);
+        state.collab_supervision.forget_confirm(&c2.request_id);
+        state.collab_notify.notify_waiters();
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert!(
+            !waiting_all.is_finished(),
+            "wait --any must keep waiting while second is Working and first is on already-seen c1"
+        );
+
+        assert!(state.agents.force_idle("second"));
+        state.collab_notify.notify_waiters();
+        let settled = tokio::time::timeout(Duration::from_secs(2), waiting_all)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(settled["ok"], true);
+        assert_eq!(settled["timedOut"], false);
+        assert_eq!(settled["session"]["status"]["sessionId"], "second");
+        assert_eq!(settled["session"]["status"]["quiescence"], "idle");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn confirm_caller_eof_and_early_write_failure_notify_collab_waiters() {
+        use crate::onboarding::testutil;
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "confirm_caller_eof_and_early_write_failure_notify_collab_waiters",
+            );
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+
+        // 1. Early write failure (client closes read half before ConfirmAccepted can be written).
+        {
+            let (_client_write, server_read) = tokio::io::duplex(256);
+            let (server_write, client_read) = tokio::io::duplex(256);
+            drop(client_read);
+            let notified = state.collab_notify.notified();
+            tokio::pin!(notified);
+            let confirm =
+                permission_confirm_task("claude", "child-eof", "Bash", "Write fail", "default");
+            super::super::handle_submit_confirm(
+                confirm,
+                Box::new(tokio::io::BufReader::new(server_read)),
+                Box::new(server_write),
+                &state,
+            )
+            .await;
+            tokio::time::timeout(Duration::from_secs(1), notified)
+                .await
+                .expect("early ConfirmAccepted write failure must notify collab_notify");
+            assert!(state.registry.in_flight_confirm_entries().is_empty());
+        }
+
+        // 2. Caller EOF after ConfirmAccepted was written and confirm is live.
+        if super::super::has_display() {
+            state.config.lock().unwrap().channels.popup.enabled = true;
+            let lease = state.popup_inbox.lock().unwrap().start().unwrap();
+            let (tx, _popup_rx) = tokio::sync::mpsc::unbounded_channel();
+            state
+                .popup_inbox
+                .lock()
+                .unwrap()
+                .connect(&lease.token, tx)
+                .unwrap();
+
+            let (client_write, server_read) = tokio::io::duplex(256);
+            let (server_write, mut client_read) = tokio::io::duplex(4096);
+            let state_bg = state.clone();
+            let confirm =
+                permission_confirm_task("claude", "child-eof", "Bash", "EOF confirm", "default");
+            let handler = tokio::spawn(async move {
+                super::super::handle_submit_confirm(
+                    confirm,
+                    Box::new(tokio::io::BufReader::new(server_read)),
+                    Box::new(server_write),
+                    &state_bg,
+                )
+                .await;
+            });
+            // Wait until ConfirmAccepted arrives on the client reader so the confirm is live.
+            let mut client_buf = tokio::io::BufReader::new(&mut client_read);
+            let msg: crate::ipc::ServerMsg = ipc::read_msg(&mut client_buf).await.unwrap().unwrap();
+            assert!(matches!(msg, crate::ipc::ServerMsg::ConfirmAccepted { .. }));
+            assert_eq!(state.registry.in_flight_confirm_entries().len(), 1);
+
+            let notified = state.collab_notify.notified();
+            tokio::pin!(notified);
+            // Dropping the client write half triggers caller EOF on the daemon handler.
+            drop(client_write);
+            tokio::time::timeout(Duration::from_secs(1), notified)
+                .await
+                .expect("caller EOF on ConfirmEntry must notify collab_notify");
+            tokio::time::timeout(Duration::from_secs(1), handler)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(state.registry.in_flight_confirm_entries().is_empty());
         }
     }
 }

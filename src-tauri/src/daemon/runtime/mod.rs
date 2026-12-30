@@ -4113,6 +4113,9 @@ async fn handle_submit_confirm_recoverable(
         entry.coordinator.cancel();
         entry.cancel.notify_waiters();
         state.registry.remove_confirm(&request_id);
+        state.collab_supervision.forget_confirm(&request_id);
+        state.collab_notify.notify_waiters();
+        broadcast_agents_state(state);
         return;
     }
     broadcast_agents_state(state);
@@ -4227,6 +4230,8 @@ async fn handle_submit_confirm_recoverable(
             update_popup_focus(state, |focus| focus.terminal(&request_id));
             entry.cancel.notify_waiters();
             state.registry.remove_confirm(&request_id);
+            state.collab_supervision.forget_confirm(&request_id);
+            state.collab_notify.notify_waiters();
             broadcast_agents_state(state);
             return;
         }
@@ -4303,6 +4308,7 @@ async fn handle_submit_confirm_recoverable(
     update_popup_focus(state, |focus| focus.terminal(&request_id));
     entry.cancel.notify_waiters();
     state.registry.remove_confirm(&request_id);
+    state.collab_supervision.forget_confirm(&request_id);
     state.collab_notify.notify_waiters();
     broadcast_agents_state(state);
     for channel in ["feishu", "telegram", "slack", "dingding"] {
@@ -4352,6 +4358,9 @@ impl Drop for CollabConfirmGuard {
         update_popup_focus(&self.state, |focus| focus.terminal(&self.entry.request_id));
         self.entry.cancel.notify_waiters();
         self.state.registry.remove_confirm(&self.entry.request_id);
+        self.state
+            .collab_supervision
+            .forget_confirm(&self.entry.request_id);
         self.state.collab_notify.notify_waiters();
         broadcast_agents_state(&self.state);
     }
@@ -4523,6 +4532,7 @@ async fn run_internal_collab_confirm(
     update_popup_focus(state, |focus| focus.terminal(&request_id));
     entry.cancel.notify_waiters();
     state.registry.remove_confirm(&request_id);
+    state.collab_supervision.forget_confirm(&request_id);
     state.collab_notify.notify_waiters();
     broadcast_agents_state(state);
     for channel in ["feishu", "telegram", "slack", "dingding"] {

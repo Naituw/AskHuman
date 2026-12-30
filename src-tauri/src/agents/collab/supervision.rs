@@ -183,6 +183,8 @@ pub struct SupervisionStore {
     request_gens: Mutex<HashMap<String, (u64, u64)>>,
     notices: Mutex<HashMap<Session, Vec<ChildNotice>>>,
     closed: Mutex<Closed>,
+    /// Per-supervisor seen confirmation IDs for edge-triggered `agents wait` wakeups.
+    seen_confirms: Mutex<HashMap<Session, HashSet<String>>>,
 }
 
 impl SupervisionStore {
@@ -396,6 +398,47 @@ impl SupervisionStore {
 
     pub fn clear_notices(&self) {
         self.notices.lock().unwrap().clear();
+    }
+
+    /// Records `confirm_id` as seen by `supervisor` if not yet seen, pruning any confirm IDs that
+    /// are no longer live in `RequestRegistry`. Returns `true` only on the first observation so
+    /// repeated `agents wait` calls do not busy-spin on the same pending human approval.
+    pub fn mark_confirm_seen_if_new(
+        &self,
+        supervisor: &Session,
+        confirm_id: &str,
+        live_confirm_ids: &HashSet<String>,
+    ) -> bool {
+        let mut seen = self.seen_confirms.lock().unwrap();
+        seen.retain(|_, ids| {
+            ids.retain(|id| live_confirm_ids.contains(id));
+            !ids.is_empty()
+        });
+        seen.entry(supervisor.clone())
+            .or_default()
+            .insert(confirm_id.to_owned())
+    }
+
+    /// Drops a resolved or cancelled confirmation ID from every supervisor's seen set.
+    pub fn forget_confirm(&self, confirm_id: &str) {
+        let mut seen = self.seen_confirms.lock().unwrap();
+        seen.retain(|_, ids| {
+            ids.remove(confirm_id);
+            !ids.is_empty()
+        });
+    }
+
+    /// Clears all seen confirmation IDs tracked for a supervisor that has ended.
+    pub fn clear_supervisor_seen_confirms(&self, sid: &str) {
+        self.seen_confirms
+            .lock()
+            .unwrap()
+            .retain(|(_, id), _| id != sid);
+    }
+
+    /// Clears all seen confirmation IDs (for example when collaboration is disabled).
+    pub fn clear_seen_confirms(&self) {
+        self.seen_confirms.lock().unwrap().clear();
     }
 
     pub fn close(&self, id: &str, reason: ClosedReason) {
@@ -783,5 +826,34 @@ mod tests {
         assert!(text.contains("req_4") && !text.contains("req_5"));
         assert!(text.contains("... and 2 more"));
         assert!(text.len() < 2000);
+    }
+
+    #[test]
+    fn seen_confirms_are_edge_triggered_per_supervisor_and_pruned() {
+        let store = SupervisionStore::default();
+        let sup_a = (AgentKind::Claude, "sup-a".into());
+        let sup_b = (AgentKind::Codex, "sup-b".into());
+        let live: HashSet<String> = ["c1".into(), "c2".into()].into_iter().collect();
+        assert!(store.mark_confirm_seen_if_new(&sup_a, "c1", &live));
+        assert!(!store.mark_confirm_seen_if_new(&sup_a, "c1", &live));
+        assert!(store.mark_confirm_seen_if_new(&sup_b, "c1", &live));
+        assert!(store.mark_confirm_seen_if_new(&sup_a, "c2", &live));
+
+        let next_live: HashSet<String> = ["c2".into(), "c3".into()].into_iter().collect();
+        assert!(store.mark_confirm_seen_if_new(&sup_a, "c3", &next_live));
+        assert!(store.mark_confirm_seen_if_new(&sup_b, "c3", &next_live));
+
+        let both_live: HashSet<String> = ["c1".into(), "c2".into(), "c3".into()]
+            .into_iter()
+            .collect();
+        // c1 was pruned from every supervisor when it left live_confirm_ids.
+        assert!(store.mark_confirm_seen_if_new(&sup_a, "c1", &both_live));
+
+        store.forget_confirm("c2");
+        assert!(store.mark_confirm_seen_if_new(&sup_a, "c2", &both_live));
+
+        store.clear_supervisor_seen_confirms("sup-a");
+        assert!(store.mark_confirm_seen_if_new(&sup_a, "c1", &both_live));
+        assert!(!store.mark_confirm_seen_if_new(&sup_b, "c3", &both_live));
     }
 }
