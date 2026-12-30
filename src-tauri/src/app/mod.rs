@@ -1,5 +1,6 @@
 //! Tauri runtime for daemon-backed popups and shared desktop windows.
 
+mod agent_refs_watch;
 pub mod app_menu;
 pub mod attachment_owner;
 pub mod away_capsule;
@@ -1338,6 +1339,7 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                     if matches!(view, View::PopupInbox) {
                         popup_inbox::setup(app, popup_ipc.expect("popup inbox requires IPC"), persistent, raise_on_ask, pin_preference, inbox_pinned)?;
                     } else {
+                        agent_refs_watch::start(app.handle().clone());
                         match popup_ipc {
                             // —— GUI Helper 模式：作答经 IPC 回 Daemon，无本地协调器 / 消息渠道 ——
                             Some(ipc) => {
@@ -1584,6 +1586,7 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                     let config = AppConfig::load_without_secrets();
                     #[cfg(target_os = "linux")]
                     linux_dpi::initialize_page_scale(app)?;
+                    agent_refs_watch::start(app.handle().clone());
                     // 进程内默认项目（AppState.project = CLI 探测的当前项目）→ 传 None 沿用。
                     let _ = create_history_window(
                         app,

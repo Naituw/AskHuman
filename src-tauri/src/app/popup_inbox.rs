@@ -1666,6 +1666,7 @@ pub(super) fn setup(
     super::macos_notify::warmup(&app, persistent && notifications);
     super::gui_host::watch_setup_changes(app.clone());
     super::session_marks_watch::start(app.clone());
+    super::agent_refs_watch::start(app.clone());
     crate::preferences_sync::watch_settings(app.clone());
     tauri::async_runtime::spawn(async move {
         let mut reader = ipc.reader;

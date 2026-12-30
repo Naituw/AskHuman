@@ -511,6 +511,37 @@ export interface TodoRefStateEntry {
   project: string;
 }
 
+/** Live or historical state of an inline Agent session reference (`agent-ref`, docs/specs/agent-refs.md). */
+export type AgentRefState = "working" | "waiting" | "idle" | "ended" | "gone";
+
+export interface AgentRefStateEntry {
+  /** Normalized query key `<kind>:<id_or_prefix>` (or original input if malformed). */
+  id: string;
+  /** Canonical `<kind>:<full_session_id>` when uniquely resolved; null when gone or ambiguous. */
+  resolvedId: string | null;
+  agentKind: AgentKind | null;
+  /** Live latest session title; null when untitled, gone, or ambiguous. */
+  title: string | null;
+  state: AgentRefState;
+  /** True when prefix matched 2+ distinct sessions of that kind (fail-closed). */
+  ambiguous: boolean;
+}
+
+/** Candidate session offered by Popup `@` mention (`agent_mention_list`). */
+export interface AgentMentionItem {
+  kind: AgentKind;
+  sessionId: string;
+  shortId: string;
+  ref: string;
+  title: string | null;
+  state: AgentRefState;
+  parentSessionId: string | null;
+  supervisorSessionId: string | null;
+  spawnLabel: string | null;
+  cwd: string | null;
+  lastActivity: number;
+}
+
 /** The todo a reference opens: still pending (the thread panel works on it) or finished (read only). */
 export interface TodoRefDetail {
   project: string;

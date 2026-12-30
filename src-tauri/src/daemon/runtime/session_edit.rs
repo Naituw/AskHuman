@@ -71,7 +71,85 @@ pub(super) async fn handle(state: &Arc<ServerState>, op: Op) -> Result<Value, St
         // Only the IPC loop can authenticate a destructive or local-peer-only edit.
         Op::CloseSession { .. } | Op::PrepareRexFocus { .. } => Ok(collab::unauthenticated_close()),
         Op::Collab { request } => super::collab::handle(state, request).await,
+        Op::ResolveAgentRefs { ids, host_id } => resolve_agent_refs(state, ids, host_id).await,
+        Op::AgentMentionList { host_id } => agent_mention_list(state, host_id).await,
     }
+}
+
+const MAX_AGENT_REF_STATES: usize = 200;
+
+fn normalized_remote_host(host_id: Option<&str>) -> Option<&str> {
+    host_id
+        .map(str::trim)
+        .filter(|h| !h.is_empty() && !h.eq_ignore_ascii_case("local"))
+}
+
+async fn resolve_agent_refs(
+    state: &Arc<ServerState>,
+    ids: Vec<String>,
+    host_id: Option<String>,
+) -> Result<Value, String> {
+    let mut seen = std::collections::HashSet::new();
+    let deduped: Vec<String> = ids
+        .into_iter()
+        .filter(|id| seen.insert(id.clone()))
+        .take(MAX_AGENT_REF_STATES)
+        .collect();
+    if deduped.is_empty() {
+        return Ok(json!([]));
+    }
+    if let Some(remote) = normalized_remote_host(host_id.as_deref()) {
+        let views = state.remote.agents_for(remote).unwrap_or_default();
+        let index = crate::agent_refs::ResolutionIndex::from_remote_agents(&views);
+        let resolved: Vec<_> = deduped.iter().map(|id| index.resolve_raw(id)).collect();
+        return Ok(json!(resolved));
+    }
+    let records = state.agents.records_snapshot();
+    let waiting: std::collections::HashSet<String> = state
+        .registry
+        .in_flight_human_agent_requests()
+        .into_iter()
+        .map(|(sid, _, _)| sid)
+        .collect();
+    let resolved = tokio::task::spawn_blocking(move || {
+        let explicit = crate::agents::session_titles::entries_snapshot();
+        let history = crate::history::load(None, true);
+        let index =
+            crate::agent_refs::ResolutionIndex::from_local(&records, &waiting, &explicit, &history);
+        deduped
+            .iter()
+            .map(|id| index.resolve_raw(id))
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(json!(resolved))
+}
+
+async fn agent_mention_list(
+    state: &Arc<ServerState>,
+    host_id: Option<String>,
+) -> Result<Value, String> {
+    if let Some(remote) = normalized_remote_host(host_id.as_deref()) {
+        let views = state.remote.agents_for(remote).unwrap_or_default();
+        let items = crate::agent_refs::ResolutionIndex::from_remote_agents(&views).mention_items();
+        return Ok(json!(items));
+    }
+    let records = state.agents.records_snapshot();
+    let waiting: std::collections::HashSet<String> = state
+        .registry
+        .in_flight_human_agent_requests()
+        .into_iter()
+        .map(|(sid, _, _)| sid)
+        .collect();
+    let items = tokio::task::spawn_blocking(move || {
+        let explicit = crate::agents::session_titles::entries_snapshot();
+        crate::agent_refs::ResolutionIndex::from_local(&records, &waiting, &explicit, &[])
+            .mention_items()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(json!(items))
 }
 
 /// The marks chosen for tasks that are still starting, by launch id. They live in memory only: a
@@ -960,5 +1038,127 @@ mod tests {
         let layer = rt.block_on(terminal_layer(&state, kind, sid, "Another", true));
         assert_eq!(layer.state, LayerState::Skipped);
         assert!(!log.exists());
+    }
+
+    #[test]
+    fn resolve_agent_refs_and_mention_list_cover_local_and_remote_hosts() {
+        use crate::agent_refs::{AgentMentionItem, AgentRefState, AgentRefStateView};
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime();
+        let state = super::super::test_state(dir.path());
+        let codex_v7 = "0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b";
+        state.agents.apply_event(
+            AgentKind::Codex,
+            LifecycleEvent::TurnStart,
+            codex_v7,
+            None,
+            None,
+            100,
+        );
+        state
+            .agents
+            .set_explicit_title(AgentKind::Codex, codex_v7, Some("Fix login test"), None);
+        // Two colliding Claude sessions to verify fail-closed ambiguity.
+        state.agents.apply_event(
+            AgentKind::Claude,
+            LifecycleEvent::TurnStart,
+            "aaaa1111-first",
+            None,
+            None,
+            100,
+        );
+        state.agents.apply_event(
+            AgentKind::Claude,
+            LifecycleEvent::TurnStart,
+            "aaaa2222-second",
+            None,
+            None,
+            100,
+        );
+        // Seed a paired remote Mac's live AgentView snapshot.
+        let mut remote_agent =
+            crate::ios::gateway::testkit::sample_agent("antigravity:remote9999-full", "waiting");
+        remote_agent.title = "Remote iOS Tree Fix".into();
+        state.remote.agents("mac-b", &[remote_agent]);
+
+        // Local resolution via daemon Op.
+        let local_val = rt
+            .block_on(handle(
+                &state,
+                Op::ResolveAgentRefs {
+                    ids: vec![
+                        "codex:0195a1b2-3c4d-7e8f".into(),
+                        "claude:aaaa".into(),
+                        "pi:9999dead".into(),
+                    ],
+                    host_id: None,
+                },
+            ))
+            .unwrap();
+        let local: Vec<AgentRefStateView> = serde_json::from_value(local_val).unwrap();
+        assert_eq!(local.len(), 3);
+        assert_eq!(
+            local[0].resolved_id.as_deref(),
+            Some(&*format!("codex:{codex_v7}"))
+        );
+        assert_eq!(local[0].title.as_deref(), Some("Fix login test"));
+        assert_eq!(local[0].state, AgentRefState::Working);
+        assert!(!local[0].ambiguous);
+
+        assert!(local[1].ambiguous);
+        assert_eq!(local[1].resolved_id, None);
+        assert_eq!(local[1].state, AgentRefState::Gone);
+
+        assert!(!local[2].ambiguous);
+        assert_eq!(local[2].state, AgentRefState::Gone);
+
+        // Remote paired Mac resolution via daemon Op.
+        let remote_val = rt
+            .block_on(handle(
+                &state,
+                Op::ResolveAgentRefs {
+                    ids: vec!["antigravity:remote99".into()],
+                    host_id: Some("mac-b".into()),
+                },
+            ))
+            .unwrap();
+        let remote: Vec<AgentRefStateView> = serde_json::from_value(remote_val).unwrap();
+        assert_eq!(remote.len(), 1);
+        assert_eq!(
+            remote[0].resolved_id.as_deref(),
+            Some("antigravity:remote9999-full")
+        );
+        assert_eq!(remote[0].title.as_deref(), Some("Remote iOS Tree Fix"));
+        assert_eq!(remote[0].state, AgentRefState::Waiting);
+
+        // Local & remote `@` mention list.
+        let local_mentions: Vec<AgentMentionItem> = serde_json::from_value(
+            rt.block_on(handle(&state, Op::AgentMentionList { host_id: None }))
+                .unwrap(),
+        )
+        .unwrap();
+        let codex_item = local_mentions
+            .iter()
+            .find(|m| m.session_id == codex_v7)
+            .expect("codex mention item");
+        assert_eq!(codex_item.short_id, "0195a1b2-3c4d-7e8f");
+        assert_eq!(
+            codex_item.reference,
+            "[Fix login test](askhuman://agent/codex:0195a1b2-3c4d-7e8f)"
+        );
+
+        let remote_mentions: Vec<AgentMentionItem> = serde_json::from_value(
+            rt.block_on(handle(
+                &state,
+                Op::AgentMentionList {
+                    host_id: Some("mac-b".into()),
+                },
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(remote_mentions.len(), 1);
+        assert_eq!(remote_mentions[0].session_id, "remote9999-full");
+        assert_eq!(remote_mentions[0].state, AgentRefState::Waiting);
     }
 }

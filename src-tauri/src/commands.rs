@@ -1169,6 +1169,92 @@ pub async fn todos_ref_states(ids: Vec<String>) -> Vec<TodoRefStateView> {
     .unwrap_or_default()
 }
 
+/// Resolve inline `agent-ref` keys (`<kind>:<id_or_prefix>`) for local or paired remote Mac sessions
+/// (`docs/specs/agent-refs.md`). Queries the running daemon first (so live `waiting` state and remote
+/// Mac snapshots are included) and falls back to local disk stores when the daemon is not running.
+#[tauri::command]
+pub async fn agent_ref_states(
+    ids: Vec<String>,
+    host_id: Option<String>,
+) -> Vec<crate::agent_refs::AgentRefStateView> {
+    let mut seen = std::collections::HashSet::new();
+    let deduped: Vec<String> = ids
+        .into_iter()
+        .filter(|id| seen.insert(id.clone()))
+        .take(MAX_REF_STATES)
+        .collect();
+    if deduped.is_empty() {
+        return Vec::new();
+    }
+    let normalized_host = host_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|h| !h.is_empty() && !h.eq_ignore_ascii_case("local"))
+        .map(str::to_owned);
+    if let Some(value) =
+        crate::client::session_edit_if_running(crate::agents::session_edit::Op::ResolveAgentRefs {
+            ids: deduped.clone(),
+            host_id: normalized_host.clone(),
+        })
+        .await
+    {
+        if let Ok(resolved) =
+            serde_json::from_value::<Vec<crate::agent_refs::AgentRefStateView>>(value)
+        {
+            return resolved;
+        }
+    }
+    if normalized_host.is_some() {
+        let empty = crate::agent_refs::ResolutionIndex::default();
+        return deduped.iter().map(|id| empty.resolve_raw(id)).collect();
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let index = crate::agent_refs::ResolutionIndex::load_local_from_disk();
+        deduped.iter().map(|id| index.resolve_raw(id)).collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// One-shot list of sessions on `"local"` or a paired remote Mac for Popup `@` mention.
+#[tauri::command]
+pub async fn agent_mention_list(
+    host_id: Option<String>,
+) -> Vec<crate::agent_refs::AgentMentionItem> {
+    let normalized_host = host_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|h| !h.is_empty() && !h.eq_ignore_ascii_case("local"))
+        .map(str::to_owned);
+    if let Some(value) =
+        crate::client::session_edit_if_running(crate::agents::session_edit::Op::AgentMentionList {
+            host_id: normalized_host.clone(),
+        })
+        .await
+    {
+        if let Ok(items) = serde_json::from_value::<Vec<crate::agent_refs::AgentMentionItem>>(value)
+        {
+            return items;
+        }
+    }
+    if normalized_host.is_some() {
+        return Vec::new();
+    }
+    tauri::async_runtime::spawn_blocking(|| {
+        let records = crate::agents::registry::AgentRegistry::read_persisted_records();
+        let explicit = crate::agents::session_titles::entries_snapshot();
+        crate::agent_refs::ResolutionIndex::from_local(
+            &records,
+            &std::collections::HashSet::new(),
+            &explicit,
+            &[],
+        )
+        .mention_items()
+    })
+    .await
+    .unwrap_or_default()
+}
+
 /// The todo a reference opens: pending (the thread panel works on it) or finished (read only).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

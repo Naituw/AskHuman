@@ -208,6 +208,41 @@
       ]
     },
     {
+      "name": "agent-ref",
+      "family": "reference",
+      "syntax": "[label](askhuman://agent/<kind>:<id_or_prefix>). Tools hand out the whole link as a session's ref (with UUIDv7-aware shortest unique prefix); an Agent pastes it as it is. In a reply box the person types @ and picks a session, which writes the same pointer link.",
+      "desktop": {
+        "status": "planned",
+        "behavior": "An inline chip showing Agent logo, tiny live status dot (working, waiting, idle, ended, gone), and live latest session title. Clicking an active or ended session opens and focuses it in the Agents Console; gone and ambiguous references render as non-clickable chips (ambiguous shows a tooltip and falls back to the author's label)."
+      },
+      "phone": {
+        "status": "planned",
+        "behavior": "An inline chip in WebMarkdown (and plain link in native fallback) showing Agent logo, status dot, and live latest session title; tapping navigates to native AgentDetailScreen for (macId, resolvedId). Ended sessions remain tappable with muted styling; gone and ambiguous references are non-clickable. Peers without Hello.agentRefs receive plain text."
+      },
+      "im": {
+        "status": "shipped",
+        "behavior": "Written out as plain text (`[<AgentLabel>] <latest title>`, falling back to `[<AgentLabel>] <author label>` or `[<AgentLabel>]`) with no raw URL or opaque ID suffix before sending. An askhuman://agent/ link never reaches an IM channel."
+      },
+      "text": "The visible title or fallback label is the text for search, copy and annotation; logo and status dot decoration are non-text and excluded.",
+      "sidecar": "Peers advertising Hello.agentRefs receive kind='agent' RefView entries on each request and history exchange (kind, id, state, resolvedId, agentKind, title, ambiguous), capped together with todo refs at MAX_MESSAGE_REFS (32). Prefix resolution pins canonical resolvedId on ingest.",
+      "capability": "The phone or paired Mac advertises Hello.agentRefs (and agentRefs on history gets) while the origin advertises Caps.agentRefs. Otherwise the origin flattens agent-ref links to plain text while preserving todo-ref links for peers with messageRefs.",
+      "legacy": "Plain text `[<AgentLabel>] <latest title>` (or author label fallback) with no broken link.",
+      "security": "Opens inside the app only and is never handed to the OS or IM channels. Strict 7-kind allowlist and 4..=128 ASCII [A-Za-z0-9_.-] ID validation (rejecting .., slashes, query, fragment, whitespace, control chars). Prefix resolution fails closed (ambiguous: true) when multiple sessions match. Sidecars carry no local filesystem paths.",
+      "specs": ["docs/specs/agent-refs.md"],
+      "fixtures": ["ios/Fixtures/wire-v1/agent_refs.json"],
+      "implementations": [
+        "src-tauri/src/agent_refs.rs",
+        "src-tauri/src/channels/conversation.rs",
+        "src-tauri/src/confirm/choice_cards.rs",
+        "src-tauri/src/ios/message_refs.rs",
+        "src-tauri/src/ios/views.rs",
+        "src-tauri/src/ios/history_view.rs",
+        "src-tauri/src/ios/wire.rs",
+        "src-tauri/src/commands.rs",
+        "src-tauri/src/app/agent_refs_watch.rs"
+      ]
+    },
+    {
       "name": "attachment",
       "family": "attachment",
       "syntax": "A file given with -f (or files in the tool call); it travels beside the message text.",

@@ -285,7 +285,9 @@ pub(super) async fn edit_on_mac(
         | Op::AdoptSession { .. }
         | Op::PromoteSupervisedRequest { .. }
         | Op::ReadSupervisorInbox { .. }
-        | Op::PrepareRexFocus { .. } => {
+        | Op::PrepareRexFocus { .. }
+        | Op::ResolveAgentRefs { .. }
+        | Op::AgentMentionList { .. } => {
             return Err(crate::i18n::tr(lang, "sessionEdit.unsupported").into())
         }
     };

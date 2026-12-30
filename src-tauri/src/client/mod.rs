@@ -2441,6 +2441,30 @@ pub async fn session_edit(
     .await
 }
 
+/// Send a read-only `SessionEdit` op only when the daemon is already running (never spawns one).
+/// Bounded by a short timeout so standalone windows fall back to local disk immediately.
+pub async fn session_edit_if_running(
+    op: crate::agents::session_edit::Op,
+) -> Option<serde_json::Value> {
+    tokio::time::timeout(Duration::from_millis(1_200), async move {
+        let (mut reader, mut writer) = connect_split().await.ok()?;
+        desktop_exchange(
+            &mut reader,
+            &mut writer,
+            &ClientMsg::SessionEdit { op },
+            |msg| match msg {
+                ServerMsg::SessionEdit { result } => Some(result),
+                _ => None,
+            },
+        )
+        .await
+        .ok()
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 /// A wait or a decision about waking another session can outlive a normal metadata call.
 pub async fn collab_request(
     request: crate::agents::collab::CollabRequest,

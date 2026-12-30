@@ -89,6 +89,8 @@ import type {
   TodoGroup,
   TodoRefDetail,
   TodoRefStateEntry,
+  AgentRefStateEntry,
+  AgentMentionItem,
   TodoSyncProject,
   TodoSyncProjectDetails,
   TodoSyncRepair,
@@ -1100,6 +1102,14 @@ export const todosProjectsEnriched = () =>
 /** The state of each todo a message refers to, found by id alone (`gone` for one that is not on this Mac). */
 export const todosRefStates = (ids: string[]) =>
   invoke<TodoRefStateEntry[]>("todos_ref_states", { ids });
+
+/** Live state and title of inline Agent session references on local or a paired remote Mac. */
+export const agentRefStates = (ids: string[], hostId?: string | null) =>
+  invoke<AgentRefStateEntry[]>("agent_ref_states", { ids, hostId: hostId ?? null });
+
+/** One-shot list of sessions on local or a paired remote Mac for Popup `@` mention. */
+export const agentMentionList = (hostId?: string | null) =>
+  invoke<AgentMentionItem[]>("agent_mention_list", { hostId: hostId ?? null });
 
 /**
  * The todo a reference names, found by id alone; null when it is not on this Mac. `project` is the project of

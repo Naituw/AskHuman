@@ -88,6 +88,20 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         launch_id: Option<String>,
     },
+    /// Read-only resolution of inline `agent-ref` keys (`<kind>:<id_or_prefix>`) for local or
+    /// paired remote Mac sessions (`docs/specs/agent-refs.md`).
+    #[serde(rename_all = "camelCase")]
+    ResolveAgentRefs {
+        ids: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host_id: Option<String>,
+    },
+    /// Read-only list of sessions on local or paired remote Mac for Desktop `@` mention menus.
+    #[serde(rename_all = "camelCase")]
+    AgentMentionList {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host_id: Option<String>,
+    },
 }
 
 /// Where a title went.
@@ -279,5 +293,28 @@ mod tests {
                 ],
             })
         );
+    }
+
+    #[test]
+    fn agent_ref_read_ops_round_trip_camel_case() {
+        let resolve = Op::ResolveAgentRefs {
+            ids: vec!["codex:0195a1b2-3c4d-7e8f".into()],
+            host_id: Some("mac-b".into()),
+        };
+        let encoded = serde_json::to_value(&resolve).unwrap();
+        assert_eq!(
+            encoded,
+            serde_json::json!({
+                "op": "resolveAgentRefs",
+                "ids": ["codex:0195a1b2-3c4d-7e8f"],
+                "hostId": "mac-b"
+            })
+        );
+        assert_eq!(serde_json::from_value::<Op>(encoded).unwrap(), resolve);
+
+        let mention = Op::AgentMentionList { host_id: None };
+        let encoded = serde_json::to_value(&mention).unwrap();
+        assert_eq!(encoded, serde_json::json!({"op": "agentMentionList"}));
+        assert_eq!(serde_json::from_value::<Op>(encoded).unwrap(), mention);
     }
 }

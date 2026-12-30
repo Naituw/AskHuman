@@ -326,6 +326,8 @@ fn integration(invoke: Invoke<Wry>) -> bool {
         crate::commands::agent_lifecycle_uninstall,
         crate::commands::focus_agent_terminal,
         crate::commands::agent_force_idle,
+        crate::commands::agent_ref_states,
+        crate::commands::agent_mention_list,
     ];
     handler(invoke)
 }
