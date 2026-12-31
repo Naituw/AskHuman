@@ -57,7 +57,6 @@ import { applyTheme, fileToDataUrl } from "../../lib/theme";
 import { mark as perfMarkFe, enable as perfEnableFe } from "../../lib/perf";
 import type {
   AskRequest,
-  ConfirmChoice,
   ConfirmRequest,
   DraftSave,
   DropLogTarget,
@@ -93,6 +92,7 @@ import {
 } from "./dropFeedback";
 import { useSpeech } from "./useSpeech";
 import { useAttachments } from "./useAttachments";
+import { usePopupConfirmChoices } from "./usePopupConfirmChoices";
 import { usePopupSessionHistory } from "./usePopupSessionHistory";
 import { useUpdateState } from "./useUpdateState";
 import { createFindParticipant, usePopupFind } from "./usePopupFind";
@@ -2463,22 +2463,17 @@ export function usePopupCore(scope?: PopupScope) {
     }
   }
 
-  const selectedConfirmChoice = computed(() =>
-    confirmChoiceIndex.value === null
-      ? null
-      : confirmRequest.value?.choices[confirmChoiceIndex.value] ?? null
-  );
-  const confirmInput = computed(() => confirmRequest.value?.presentation.input ?? null);
-  const showConfirmInput = computed(() => {
-    const input = confirmInput.value;
-    const selectedId = selectedConfirmChoice.value?.id;
-    if (!input || !selectedId) return false;
-    return (
-      Boolean(input.alwaysVisible) ||
-      selectedId === input.visibleWhenActionId ||
-      Boolean(input.visibleWhenActionIds?.includes(selectedId))
-    );
-  });
+  const {
+    confirmInput,
+    showConfirmInput,
+    confirmRows,
+    confirmVariantLevel,
+    confirmVariantLevels,
+    confirmVariantRecommendedLevel,
+    selectConfirmVariantLevel,
+    selectConfirmChoice,
+    confirmChoiceTexts,
+  } = usePopupConfirmChoices({ confirmRequest, confirmChoiceIndex, submitting });
   const confirmCanSubmit = computed(
     () => confirmChoiceIndex.value !== null && !submitting.value && remoteBodyReady.value
   );
@@ -2493,111 +2488,7 @@ export function usePopupCore(scope?: PopupScope) {
       "Tool"
   );
 
-  // ===== 前缀档位选择器（D51）=====
-  // 同 group 的 choices 是同一动作的不同泛化档位：折叠成一行展示，所有 group 共享
-  // 一个档位选择器；提交仍然走被选中 choice 的 wire index，协议零改动。
-  const confirmVariantLevel = ref(0);
-
-  const confirmVariantGroups = computed(() => {
-    const groups = new Map<
-      string,
-      {
-        level: number;
-        index: number;
-        levelLabel: string;
-        segmentLabel: string;
-        recommended: boolean;
-      }[]
-    >();
-    (confirmRequest.value?.choices ?? []).forEach((choice, index) => {
-      const variant = choice.variant;
-      if (!variant) return;
-      const list = groups.get(variant.group) ?? [];
-      list.push({
-        level: variant.level,
-        index,
-        levelLabel: variant.levelLabel,
-        segmentLabel: variant.segmentLabel || variant.levelLabel,
-        recommended: variant.recommended,
-      });
-      groups.set(variant.group, list);
-    });
-    for (const list of groups.values()) list.sort((a, b) => a.level - b.level);
-    return groups;
-  });
-
-  // 选择器档位（标签取第一个 group；各 group 的阶梯由 Hook 端保证一致）。
-  const confirmVariantLevels = computed(() => {
-    const first:
-      | {
-          level: number;
-          levelLabel: string;
-          segmentLabel: string;
-          recommended: boolean;
-        }[]
-      | undefined =
-      confirmVariantGroups.value.values().next().value;
-    return first && first.length > 1
-      ? first.map((entry) => ({
-          level: entry.level,
-          label: entry.segmentLabel,
-          prefixLabel: entry.levelLabel,
-          recommended: entry.recommended,
-        }))
-      : [];
-  });
-
-  const confirmVariantRecommendedLevel = computed(
-    () =>
-      confirmVariantLevels.value.find((entry) => entry.recommended)?.level ??
-      confirmVariantLevels.value[0]?.level ??
-      0,
-  );
-
-  // 展示行：普通 choice 原样一行；每个 group 在其首个 choice 的位置折叠为一行，
-  // 行内容（label/description/wire index）跟随当前档位。
-  const confirmRows = computed(() => {
-    const choices = confirmRequest.value?.choices ?? [];
-    const rows: { index: number; choice: ConfirmChoice; group?: string }[] = [];
-    const seen = new Set<string>();
-    choices.forEach((choice, index) => {
-      const variant = choice.variant;
-      if (!variant) {
-        rows.push({ index, choice });
-        return;
-      }
-      if (seen.has(variant.group)) return;
-      seen.add(variant.group);
-      const entries = confirmVariantGroups.value.get(variant.group) ?? [];
-      const active =
-        entries.find((entry) => entry.level === confirmVariantLevel.value) ??
-        entries[0];
-      if (active) {
-        rows.push({ index: active.index, choice: choices[active.index], group: variant.group });
-      }
-    });
-    return rows;
-  });
-
-  function selectConfirmVariantLevel(level: number) {
-    if (submitting.value || level === confirmVariantLevel.value) return;
-    const previousGroup = selectedConfirmChoice.value?.variant?.group;
-    confirmVariantLevel.value = level;
-    // 已选中某个档位行时，选中项跟随切到同组的新档位。
-    if (previousGroup) {
-      const entries = confirmVariantGroups.value.get(previousGroup) ?? [];
-      const target = entries.find((entry) => entry.level === level);
-      if (target) confirmChoiceIndex.value = target.index;
-    }
-  }
-
   // ===== In-page find (⌘/Ctrl+F) — see docs/specs/popup-find.md =====
-  const confirmChoiceTexts = computed(() =>
-    confirmRows.value.map((row) => {
-      const d = row.choice.description?.trim();
-      return d ? `${row.choice.label}\n${d}` : row.choice.label;
-    }),
-  );
   const confirmTitle = computed(() => confirmRequest.value?.title ?? "");
   const confirmSummary = computed(
     () => confirmRequest.value?.detail.summary ?? "",
@@ -3019,10 +2910,6 @@ export function usePopupCore(scope?: PopupScope) {
       .finally(() => {
         if (confirmRequest.value?.id === id) permissionDiffLoading.value = false;
       });
-  }
-
-  function selectConfirmChoice(index: number) {
-    if (!submitting.value) confirmChoiceIndex.value = index;
   }
 
   async function submitConfirm() {
