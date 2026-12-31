@@ -60,7 +60,6 @@ import type {
   ConfirmRequest,
   DraftSave,
   DropLogTarget,
-  FileAttachment,
   ImageAttachment,
   RemoteOrigin,
   NoteReplyMode,
@@ -92,6 +91,7 @@ import {
 } from "./dropFeedback";
 import { useSpeech } from "./useSpeech";
 import { useAttachments } from "./useAttachments";
+import { usePopupHeader } from "./usePopupHeader";
 import { usePopupConfirmChoices } from "./usePopupConfirmChoices";
 import { usePopupSessionHistory } from "./usePopupSessionHistory";
 import { useUpdateState } from "./useUpdateState";
@@ -964,13 +964,6 @@ export function usePopupCore(scope?: PopupScope) {
   const agentSessionTitle = ref("");
   let earlySessionTitle: { requestId: string; title: string } | undefined;
   const agentTerminal = ref<string | null>(null);
-  // agent badge 文案：本地化已知家族名；未知家族回退原始标识。
-  const agentLabel = computed(() => {
-    const k = agentKind.value;
-    if (!k) return "";
-    const label = t(`agents.kind.${k}`);
-    return label === `agents.kind.${k}` ? k : label;
-  });
   // macOS uses a pid/TTY; Windows uses a daemon-registered launch UUID.
   const agentFocusable = computed(
     () =>
@@ -1294,101 +1287,38 @@ export function usePopupCore(scope?: PopupScope) {
   );
   // 旧版单题面板的头部 ref（切题时滚到顶）。
   const qHeaderRef = ref<HTMLElement | null>(null);
-  // 共享 Message（描述 + 附件）。无 -q 时 text 为空（第一个参数已提升为问题）。
-  const messageText = computed(() => request.value?.message.text ?? "");
-  const showDescription = computed(
-    () => messageText.value.trim() !== "" || attachments.value.length > 0
-  );
-  // A lone question with no Message text is the body of the request, so with files attached the popup shows it as the
-  // Message: its text first, the files right after it, no "Question" subheading, and only the options and the answer
-  // box below (docs/specs/message-annotations.md D20, 2026-11-16). Without files nothing moves: the question already is
-  // the first thing on the page. Several questions, What's next and confirm cards keep the layout they have.
-  const questionAsMessage = computed(
-    () =>
-      !isConfirm.value &&
-      !whatsNext.value &&
-      questions.value.length === 1 &&
-      messageText.value.trim() === "" &&
-      attachments.value.length > 0 &&
-      !!questions.value[0].message?.trim()
-  );
-  // 存在 Message（描述/附件）或多题时，窗口标题用「Message from」。
-  const hasMessageArea = computed(() => showDescription.value || isMulti.value);
-  // 存在 Message（描述/附件）或多题时，显示问题头部以区隔 Message 与 Question；题干自己就是 Message 时没有可区隔的。
-  const showQuestionHeader = computed(
-    () => (showDescription.value && !questionAsMessage.value) || isMulti.value
-  );
-  // 顶栏来源头部：默认来源 "the Loop"（human-in-the-loop 固定短语）强制英文；
-  // 自定义来源跟随界面语言（与后端 i18n::source_header 规则一致）。
-  const DEFAULT_SOURCE_NAME = "the Loop";
-  const headerTitle = computed(() => {
-    const key = hasMessageArea.value ? "popup.messageFrom" : "popup.questionFrom";
-    const named = { source: sourceName.value };
-    return sourceName.value === DEFAULT_SOURCE_NAME
-      ? t(key, named, { locale: "en" })
-      : t(key, named);
-  });
-  // 标题内联 agent 胶囊：探测到 agent 且未定制来源名时，把「the Loop」文字替换为 agent 胶囊本身
-  // （后端未定制时已把来源名解析为 agent 名，故 sourceName 可能等于 agentLabel；MCP 下后端回退
-  // "the Loop" 但前端经 AgentResolved 拿到 agentKind，故再判默认值）。
-  const agentInline = computed(
-    () =>
-      (!!agentLabel.value &&
-        (sourceName.value === DEFAULT_SOURCE_NAME ||
-          sourceName.value === agentLabel.value)) ||
-      (!agentLabel.value && !!sourceName.value)
-  );
-  // 内联模式把「Message from {source}」按 {source} 占位切成前后两段，胶囊嵌入中间。
-  // 文案强制英文（与默认 "the Loop" 一致）：英文 source 在句尾，故前缀「Message from」、后缀为空，
-  // 渲染为「Message from [Cursor] [Project]」，规避中文「来自 [胶囊] 的消息」夹在句中的观感。
-  const SOURCE_SLOT = "\u0000";
-  const headerParts = computed(() => {
-    const key = hasMessageArea.value ? "popup.messageFrom" : "popup.questionFrom";
-    const full = t(key, { source: SOURCE_SLOT }, { locale: "en" });
-    const idx = full.indexOf(SOURCE_SLOT);
-    if (idx < 0) return { prefix: full, suffix: "" };
-    // 去掉占位两侧空白，由 .brand 的 flex gap 统一提供胶囊间距，避免空格叠加。
-    return {
-      prefix: full.slice(0, idx).trimEnd(),
-      suffix: full.slice(idx + SOURCE_SLOT.length).trimStart(),
-    };
-  });
-  // 统一渲染：非内联 → 前缀=完整标题、后缀空；内联 → 拆分后的前后缀（胶囊夹在中间）。
-  const headerPrefix = computed(() =>
-    agentInline.value ? headerParts.value.prefix : headerTitle.value
-  );
-  const headerSuffix = computed(() =>
-    agentInline.value ? headerParts.value.suffix : ""
-  );
   // 弹窗头部时间：提问创建时刻（epoch ms，daemon 上送；冷/单进程为弹窗构造时刻）。0/缺失=不显示。
   const createdAtMs = ref(0);
   // 每秒 tick，让相对时间随停留时长自动走字（与请求内容解耦）。
   const sharedClock = acquireSharedClock();
   const nowMs = sharedClock.nowMs;
-  // 相对时间：满一天改绝对时间（Q2 甲）。<5s 刚刚 / <60s N 秒前 / <60min N 分钟前 / <24h N 小时前。
-  const popupTimeRel = computed(() => {
-    const created = createdAtMs.value;
-    if (!created) return "";
-    const diff = Math.max(0, Math.floor((nowMs.value - created) / 1000));
-    if (diff < 5) return t("popup.time.justNow");
-    if (diff < 60) return t("popup.time.secondsAgo", { n: diff });
-    const min = Math.floor(diff / 60);
-    if (min < 60) return t("popup.time.minutesAgo", { n: min });
-    const hr = Math.floor(min / 60);
-    if (hr < 24) return t("popup.time.hoursAgo", { n: hr });
-    // 满一天：绝对时间（跟随系统语言/格式）。
-    return new Date(created).toLocaleString();
+  const {
+    agentLabel,
+    attachments,
+    messageText,
+    showDescription,
+    questionAsMessage,
+    showQuestionHeader,
+    agentInline,
+    headerPrefix,
+    headerSuffix,
+    popupTimeRel,
+    popupTimeAbs,
+    questionHeaderLabel,
+  } = usePopupHeader({
+    request,
+    questions,
+    isConfirm,
+    whatsNext,
+    isMulti,
+    current,
+    total,
+    sourceName,
+    agentKind,
+    createdAtMs,
+    nowMs,
+    t,
   });
-  // hover 精确绝对时间（title）。
-  const popupTimeAbs = computed(() =>
-    createdAtMs.value ? new Date(createdAtMs.value).toLocaleString() : ""
-  );
-  // 多题显示「Question i/n」；单题（仅在有 Message 时显示头部）只显示「Question」。
-  const questionHeaderLabel = computed(() =>
-    isMulti.value
-      ? t("popup.question.indexed", { i: current.value + 1, n: total.value })
-      : t("popup.question.single")
-  );
   // 「已看到」：卡片底部进视口（IntersectionObserver）或曾被设为当前题（setActive）。
   // 多问题发送按钮出现条件 = 最后一题已看到；单问题恒真。
   const lastSeen = computed(
@@ -1503,11 +1433,6 @@ export function usePopupCore(scope?: PopupScope) {
     if (isMulti.value && qIndex !== actionQuestionIndex.value) return null;
     return optionHotkey(optIndex);
   }
-
-  // 提问附带的文件附件（AI→人，仅展示）：Message 级，顶部常驻，不随题切换。
-  const attachments = computed<FileAttachment[]>(
-    () => request.value?.message.files ?? []
-  );
 
   // Mirror RequestView::remote_asset_at so inline references share explicit attachment slots.
   const remoteAttachments = computed(() => {
