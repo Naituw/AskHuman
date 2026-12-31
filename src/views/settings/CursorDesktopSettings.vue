@@ -15,7 +15,7 @@ import SSeg from "./shell/SSeg.vue";
 import SSwitch from "./shell/SSwitch.vue";
 
 const { t } = useI18n();
-const { config, persist, modes, modeBusy } = useSettingsContext();
+const { config, acceptExternalValue, persist, modes, modeBusy } = useSettingsContext();
 const status = ref<CursorDesktopStatus | null>(null);
 const saving = ref(false);
 const error = ref("");
@@ -85,10 +85,7 @@ async function refresh() {
     const result = await cursorDesktopStatus();
     if (disposed || current !== generation) return;
     status.value = result;
-    if (config.value) {
-      config.value.cursorDesktop ??= { suppressBackgroundCompletionFollowUp: false };
-      config.value.cursorDesktop.suppressBackgroundCompletionFollowUp = result.preferenceEnabled;
-    }
+    acceptExternalValue("cursorDesktop.suppressBackgroundCompletionFollowUp", result.preferenceEnabled);
     error.value = "";
   } catch (e) {
     if (!disposed && current === generation) {
@@ -142,7 +139,7 @@ async function refreshLaunch() {
     if (disposed || current !== launchGeneration) return;
     launchStatus.value = result;
     // Reconcile only this preference; other settings may contain unsaved edits.
-    if (config.value?.cursorDesktop) config.value.cursorDesktop.launchPreference = result.preference;
+    if (config.value?.cursorDesktop) acceptExternalValue("cursorDesktop.launchPreference", result.preference);
     launchError.value = "";
   } catch (e) {
     if (!disposed && current === launchGeneration) {

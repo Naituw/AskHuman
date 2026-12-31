@@ -12,7 +12,7 @@ import SRow from "./shell/SRow.vue";
 import SSeg from "./shell/SSeg.vue";
 
 const { t } = useI18n();
-const { config, persist, modes, modeBusy } = useSettingsContext();
+const { config, acceptExternalValue, persist, modes, modeBusy } = useSettingsContext();
 const status = ref<CodexLaunchStatus | null>(null);
 const saving = ref(false);
 const checking = ref(false);
@@ -45,7 +45,7 @@ async function refresh() {
     if (disposed || current !== generation) return;
     status.value = result;
     // Reconcile only this preference; other settings may contain unsaved edits.
-    if (config.value?.codexDesktop) config.value.codexDesktop.launchPreference = result.preference;
+    if (config.value?.codexDesktop) acceptExternalValue("codexDesktop.launchPreference", result.preference);
     error.value = "";
   } catch (e) {
     if (!disposed && current === generation) {

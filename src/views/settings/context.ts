@@ -2,12 +2,14 @@
 // `createSettingsContext()` and provides them; the pages and their parts take what they need with
 // `useSettingsContext()`. The type is inferred from what `createSettingsContext` returns, so there
 // is no giant interface to keep in step by hand.
-import { computed, inject, provide, ref, toRef, watch, type InjectionKey, type Ref } from "vue";
+import { computed, inject, provide, ref, watch, type InjectionKey, type Ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { saveSettings, settingsChannelHealth } from "../../lib/ipc";
-import { preferenceSnapshot, refreshPreferences } from "../../lib/preferenceSync";
+import { configValue, diffSettingsOps, secretPaths, setConfigValue, submittedValue } from "../../lib/configPatch";
+import { labels, valuesEqual } from "../../lib/preferenceSync";
 import type {
   AppConfig,
+  ConfigPatchOp,
   SecretAction,
   SecretActions,
   SecretsPresent,
@@ -33,12 +35,18 @@ import { isMac, isWindows, supportsAgentTasks } from "../../lib/platform";
 
 export { isMac, isWindows, supportsAgentTasks };
 
+interface SaveOptions {
+  scope?: string[];
+  forcePaths?: string[];
+}
+
 export interface SettingsCore {
   config: Ref<AppConfig | null>;
   everydayIntegrationsReadOnly: Ref<boolean>;
   secretsPresent: Ref<SecretsPresent>;
   secretsReady: Ref<boolean>;
   persist: () => Promise<void>;
+  persistWith: (options: SaveOptions) => Promise<void>;
 }
 
 const secretKeys = {
@@ -51,36 +59,52 @@ const secretKeys = {
 } as const;
 
 type SecretKey = keyof SecretActions;
-const secretFields: Record<SecretKey, (channels: AppConfig["channels"]) => Ref<string>> = {
-  dingdingSecret: c => toRef(c.dingding, "clientSecret"),
-  feishuSecret: c => toRef(c.feishu, "appSecret"),
-  telegramToken: c => toRef(c.telegram, "botToken"),
-  slackBotToken: c => toRef(c.slack, "botToken"),
-  slackAppToken: c => toRef(c.slack, "appToken"),
-  iosBrokerPassword: c => toRef(c.ios, "password"),
-};
+
+// Config is JSON. Copy nested Vue proxies as plain values, including arrays inside the draft.
+function snapshot<T>(value: T): T {
+  return value && typeof value === "object" ? JSON.parse(JSON.stringify(value)) : value;
+}
 
 // Shared with the setup wizard window, which must save, hide and clear secrets exactly like the
 // settings window does.
-export function createCore(initialSecretsReady = true) {
+export function createCore(initialSecretsReady = true, saveScope?: () => string[]) {
   // Setup loads config and presence together. Settings paints before the second read finishes.
   const secretsReady = ref(initialSecretsReady);
   const config = ref<AppConfig | null>(null);
-  let baseline: Record<string, string> = {};
-  // A second toggle can match the old baseline while the first write is in flight.
-  const windowDesignEdited = ref(false);
-  watch([config, () => config.value?.general.newWindowDesign], ([value], [previous]) => {
-    windowDesignEdited.value = value === previous;
-    if (value && value !== previous) baseline = preferenceSnapshot(value);
+  let baseline: AppConfig;
+  let enqueued: AppConfig;
+  // The last queued operation owns the path until it settles, even across a toggle back to baseline.
+  const inFlightPaths = new Map<string, ConfigPatchOp>();
+  const failedOps = new Map<string, IntendedEdit>();
+  const pendingRemovals = new Set<string>();
+  watch(config, value => {
+    if (!value) return;
+    baseline = snapshot(value);
+    enqueued = snapshot(value);
+    failedOps.clear();
+    pendingStrictClears.clear();
   }, { flush: "sync" });
-  function acceptWindowDesign(enabled: boolean) {
-    if (!config.value || windowDesignEdited.value) return false;
-    config.value.general.newWindowDesign = enabled;
-    windowDesignEdited.value = false;
+
+  function rebaseDedicated(path: string, value: unknown) {
+    if (!config.value) return;
+    setConfigValue(config.value, path, value);
+    setConfigValue(baseline, path, snapshot(value));
+    setConfigValue(enqueued, path, snapshot(value));
+    failedOps.delete(path);
+  }
+  function acceptExternalValue(path: string, value: unknown) {
+    if (!config.value || inFlightPaths.has(path) || failedOps.has(path)) return false;
+    if (!valuesEqual(configValue(config.value, path), configValue(baseline, path))) return false;
+    rebaseDedicated(path, value);
     return true;
   }
+  function acceptWindowDesign(enabled: boolean) {
+    return acceptExternalValue("general.newWindowDesign", enabled);
+  }
   function acceptPreferences(values: Record<string, unknown>) {
-    if (config.value) refreshPreferences(config.value, baseline, values);
+    for (const path of Object.keys(labels)) {
+      if (path in values) acceptExternalValue(path, values[path]);
+    }
   }
   // Set from `get_settings`: true when this window must not change the everyday Agent integration
   // (a Dev instance), in which case the Agents page does not exist.
@@ -99,10 +123,17 @@ export function createCore(initialSecretsReady = true) {
   // Each input or explicit clear creates a distinct revision, even if the text is retyped.
   type Edits = Partial<Record<SecretKey, { action: SecretAction }>>;
   const edits: Edits = {};
+  const pendingStrictClears = new Set<SecretKey>();
   for (const key of Object.values(secretKeys)) {
     watch(
-      () => config.value && secretFields[key](config.value.channels).value,
-      value => { edits[key] = value ? { action: { kind: "set", value } } : undefined; },
+      () => config.value && (configValue(config.value, secretPaths[key]) as string),
+      value => {
+        edits[key] = value
+          ? { action: { kind: "set", value } }
+          : pendingStrictClears.has(key)
+            ? { action: { kind: "clear", strict: true } }
+            : undefined;
+      },
       { flush: "sync" },
     );
   }
@@ -113,16 +144,44 @@ export function createCore(initialSecretsReady = true) {
   // final write and leave the same form mounted when it fails.
   const saveError = ref("");
   let pending: Promise<void> | null = null;
+  type IntendedEdit = { op: ConfigPatchOp; value: unknown; explicit: boolean; force: boolean };
   function persist(): Promise<void> {
-    const captured = secretsReady.value ? { ...edits } : {};
-    const writeCaptured = () => save(captured);
+    return persistWith({});
+  }
+  function persistWith({ scope = saveScope?.(), forcePaths }: SaveOptions): Promise<void> {
+    const draft = config.value;
+    if (!draft) return Promise.resolve();
+    // Setup saves one channel or the Done choices, even if another form has an unfinished draft.
+    const includes = (path: string) => !scope || scope.some(prefix => path.startsWith(prefix));
+    const captured: Edits = {};
+    if (secretsReady.value) {
+      for (const key of Object.values(secretKeys)) {
+        if (includes(secretPaths[key])) captured[key] = edits[key];
+      }
+    }
+    // Capture the fields and credentials together so an earlier save cannot pick up a later import.
+    const forced = new Set(forcePaths);
+    const ops = diffSettingsOps(enqueued, draft, pendingRemovals).filter(op => !forced.has(op.path));
+    for (const path of forced) ops.push({ op: "set", path, value: configValue(draft, path) });
+    const intended: IntendedEdit[] = [];
+    for (const op of ops) {
+      if (!includes(op.path)) continue;
+      const value = submittedValue(op, draft);
+      const force = forced.has(op.path) || !!failedOps.get(op.path)?.force;
+      setConfigValue(enqueued, op.path, value);
+      inFlightPaths.set(op.path, op);
+      failedOps.delete(op.path);
+      intended.push({ op, value, explicit: pendingRemovals.delete(op.path), force });
+    }
+    const writeCaptured = () => save(draft, captured, intended, includes);
     const write = pending ? pending.then(writeCaptured, writeCaptured) : writeCaptured();
     pending = write;
     void write.then(() => settle(""), error => settle(String(error)));
     function settle(error: string) {
       if (pending === write) {
         pending = null;
-        saveError.value = error;
+        if (error) saveError.value = error;
+        else if (!failedOps.size) saveError.value = "";
       }
     }
     return write;
@@ -132,67 +191,101 @@ export function createCore(initialSecretsReady = true) {
     return !saveError.value;
   }
 
-  async function save(captured: Edits) {
-    if (!config.value) return;
-    // Keep non-secret preferences current, but never send a later draft in the config payload.
-    const c = config.value.channels;
-    const channels = {
-      ...c,
-      dingding: { ...c.dingding },
-      feishu: { ...c.feishu },
-      telegram: { ...c.telegram },
-      slack: { ...c.slack },
-      ios: { ...c.ios },
-    };
+  async function save(
+    draft: AppConfig,
+    captured: Edits,
+    intended: IntendedEdit[],
+    includes: (path: string) => boolean,
+  ) {
+    const before = baseline;
+    // Carry failed unsuperseded edits forward so credentials never commit without their fields,
+    // while dropping edits that a component already rolled back to the committed baseline.
+    const batch: IntendedEdit[] = [];
+    const seen = new Set(intended.map(({ op }) => op.path));
+    for (const [path, carried] of failedOps) {
+      if (!includes(path)) continue;
+      failedOps.delete(path);
+      if (seen.has(path)) continue;
+      if (!carried.force && !carried.explicit && valuesEqual(configValue(draft, path), configValue(before, path))) {
+        continue;
+      }
+      if (!inFlightPaths.has(path)) {
+        inFlightPaths.set(path, carried.op);
+        setConfigValue(enqueued, path, carried.value);
+      }
+      batch.push(carried);
+    }
+    batch.push(...intended);
+    const ops = batch.filter(({ op, force }) =>
+      force || op.op === "remove" || !valuesEqual(op.value, configValue(before, op.path)),
+    ).map(({ op }) => op);
     const actions = {} as SecretActions;
     for (const key of Object.values(secretKeys)) {
-      const action = captured[key]?.action ?? { kind: "unchanged" };
-      actions[key] = action;
-      secretFields[key](channels).value = action.kind === "set" ? action.value : "";
+      actions[key] = captured[key]?.action ?? { kind: "unchanged" };
     }
-    const snapshot = preferenceSnapshot(config.value);
-    const changed = Object.keys(snapshot).filter(key => snapshot[key] !== baseline[key]);
-    const design = windowDesignEdited.value ? config.value.general.newWindowDesign : undefined;
-    await saveSettings(
-      { ...config.value, channels },
-      actions,
-      design === undefined ? changed : [...changed, "general.newWindowDesign"],
-    );
-    if (design === config.value.general.newWindowDesign) windowDesignEdited.value = false;
-    for (const key of changed) baseline[key] = snapshot[key];
+    try {
+      if (!ops.length && Object.values(actions).every(action => action.kind === "unchanged")) return;
+      await saveSettings(ops, actions);
+      for (const { op, value } of batch) setConfigValue(before, op.path, value);
+    } catch (error) {
+      for (const entry of batch) {
+        failedOps.set(entry.op.path, entry);
+        if (inFlightPaths.get(entry.op.path) !== entry.op) continue;
+        setConfigValue(enqueued, entry.op.path, configValue(before, entry.op.path));
+        if (entry.explicit) pendingRemovals.add(entry.op.path);
+      }
+      throw error;
+    } finally {
+      for (const { op } of batch) {
+        if (inFlightPaths.get(op.path) === op) inFlightPaths.delete(op.path);
+      }
+    }
     savedTick.value += 1;
     for (const key of Object.values(secretKeys)) {
       const revision = captured[key];
       if (!revision || revision.action.kind === "unchanged") continue;
       secretsPresent.value[key] = revision.action.kind === "set";
+      pendingStrictClears.delete(key);
       // Other queued saves of this revision no longer need to write it. A failed save leaves it intact.
       revision.action = { kind: "unchanged" };
       if (edits[key] === revision) {
         edits[key] = undefined;
-        secretFields[key](c).value = "";
+        setConfigValue(draft, secretPaths[key], "");
       }
     }
   }
 
-  function clearSecret(channel: keyof typeof secretKeys) {
+  function unsetPath(path: string) {
+    pendingRemovals.add(path);
+    return persist();
+  }
+
+  function clearSecret(
+    channel: keyof typeof secretKeys,
+    { scope, forcePaths, ...action }: SaveOptions & { strict?: boolean } = {},
+  ) {
     if (!config.value || !secretsReady.value) return;
     const key = secretKeys[channel];
-    secretFields[key](config.value.channels).value = "";
-    edits[key] = { action: { kind: "clear" } };
-    persist();
+    if (action.strict) pendingStrictClears.add(key);
+    setConfigValue(config.value, secretPaths[key], "");
+    edits[key] = { action: { kind: "clear", ...action } };
+    return persistWith({ scope, forcePaths });
   }
 
   return {
     config,
     acceptPreferences,
     acceptWindowDesign,
-    windowDesignEdited,
+    acceptExternalValue,
+    rebaseDedicated,
+    unsetPath,
     everydayIntegrationsReadOnly,
     secretsPresent,
     secretsReady,
     SECRET_PLACEHOLDER,
     savedTick,
     persist,
+    persistWith,
     flushSettings,
     saveError,
     clearSecret,

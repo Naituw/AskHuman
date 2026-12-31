@@ -28,6 +28,7 @@ mod client;
 mod codex_desktop;
 mod commands;
 mod config;
+mod config_store;
 mod confirm;
 mod context_binding;
 mod cursor_bg;

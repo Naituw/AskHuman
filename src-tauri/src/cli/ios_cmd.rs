@@ -5,6 +5,7 @@
 use super::cfgio;
 use super::ios_guide;
 use crate::config::AppConfig;
+use crate::config_store::{self, ConfigPatchOp, SecretEdit};
 use crate::i18n::Lang;
 use crate::ios::gateway::{GatewayState, MacPeerView, PhoneView};
 use crate::ios::multiplex::store::{InviteStage, JoinStage, PeerState};
@@ -1415,6 +1416,20 @@ fn export(lang: Lang) -> Result<(), String> {
     write_code(&crate::ios::connstr::Connection::from_config(ios).encode())
 }
 
+pub(super) fn validate_broker_ports(
+    ios: &crate::config::IosChannelConfig,
+    lang: Lang,
+) -> Result<(), String> {
+    if ios.port == 0 && ios.ws_port == 0 {
+        return Err(cfgio::t(
+            lang,
+            "at least one of --port or --ws-port must be non-zero",
+            "--port 和 --ws-port 至少要有一个不为 0",
+        ));
+    }
+    Ok(())
+}
+
 fn import(args: &[String], lang: Lang) -> Result<(), String> {
     crate::development::routing::require_config_writes()?;
     let text = match args.first().map(|s| s.as_str()) {
@@ -1430,10 +1445,14 @@ fn import(args: &[String], lang: Lang) -> Result<(), String> {
         }
         Some(text) => text.to_string(),
     };
-    let mut cfg = AppConfig::load_without_secrets();
-    apply_connection(&mut cfg, &text)?;
-    cfg.save().map_err(|e| e.to_string())?;
-    print_line(&if cfg.channels.ios.enabled {
+    let (ops, password) = connection_edits(&text)?;
+    config_store::preflight_ops(&ops, false, |_, after| {
+        validate_broker_ports(&after.channels.ios, lang)
+    })?;
+    let outcome = config_store::edit_raw(&ops, &[password], false, |_, after| {
+        validate_broker_ports(&after.channels.ios, lang)
+    })?;
+    print_line(&if outcome.after.channels.ios.enabled {
         cfgio::t(lang, "Broker settings imported.", "已导入 Broker 设置。")
     } else {
         cfgio::t(
@@ -1445,19 +1464,28 @@ fn import(args: &[String], lang: Lang) -> Result<(), String> {
     Ok(())
 }
 
-/// Copies the broker settings of a connection string into the config (the channel's enabled
-/// flag and display name are left alone).
-pub(crate) fn apply_connection(cfg: &mut AppConfig, text: &str) -> Result<(), String> {
+/// Import only broker fields. A passwordless broker must not inherit the previous credential.
+pub(super) fn connection_edits(text: &str) -> Result<(Vec<ConfigPatchOp>, SecretEdit), String> {
     let connection = crate::ios::connstr::Connection::decode(text)?;
-    let ios = &mut cfg.channels.ios;
-    ios.mode = crate::config::IosTransportMode::Broker;
-    ios.host = connection.host;
-    ios.port = connection.port;
-    ios.ws_port = connection.ws_port;
-    ios.username = connection.username;
-    ios.password = connection.password;
-    ios.relay_url = connection.relay_url;
-    Ok(())
+    let ops = [
+        ("mode", "broker".into()),
+        ("host", connection.host.into()),
+        ("port", connection.port.into()),
+        ("wsPort", connection.ws_port.into()),
+        ("username", connection.username.into()),
+        ("relayUrl", connection.relay_url.into()),
+    ]
+    .into_iter()
+    .map(|(field, value)| ConfigPatchOp::Set {
+        path: format!("channels.ios.{field}"),
+        value,
+    })
+    .collect();
+    let password = cfgio::explicit_secret_edit(
+        crate::secrets::ACCOUNT_IOS_BROKER_PASSWORD,
+        connection.password,
+    );
+    Ok((ops, password))
 }
 
 pub(crate) fn help(lang: Lang) -> String {
@@ -1646,14 +1674,8 @@ mod tests {
         assert!(find("nobody").unwrap_err().contains("no such device"));
     }
 
-    #[test]
-    fn importing_a_connection_selects_broker_and_preserves_local_settings() {
-        let mut cfg = AppConfig::default();
-        cfg.channels.ios.mode = crate::config::IosTransportMode::Direct;
-        cfg.channels.ios.direct_port = 48793;
-        cfg.channels.ios.enabled = true;
-        cfg.channels.ios.mac_name = "Home".into();
-        let text = crate::ios::connstr::Connection {
+    fn sample_connection() -> crate::ios::connstr::Connection {
+        crate::ios::connstr::Connection {
             host: "broker.example.com".into(),
             port: 8883,
             ws_port: 8084,
@@ -1661,11 +1683,41 @@ mod tests {
             password: "pw".into(),
             relay_url: "https://relay.example.com".into(),
         }
-        .encode();
-        apply_connection(&mut cfg, &text).unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.json");
-        cfg.save_to(&path).unwrap();
+    }
+
+    #[test]
+    fn broker_credentials_are_replaced_or_strictly_cleared_on_import() {
+        use crate::config_store::SecretOp;
+        let mut connection = sample_connection();
+        let (_, edit) = connection_edits(&connection.encode()).unwrap();
+        assert_eq!(edit.account, crate::secrets::ACCOUNT_IOS_BROKER_PASSWORD);
+        assert_eq!(edit.op, SecretOp::Set("pw".into()));
+        for empty in ["", " \t "] {
+            connection.password = empty.into();
+            let (_, edit) = connection_edits(&connection.encode()).unwrap();
+            assert_eq!(edit.op, SecretOp::Clear { strict: true });
+        }
+        assert!(connection_edits("nonsense").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn importing_a_connection_selects_broker_and_preserves_local_settings() {
+        use crate::onboarding::testutil;
+        use serde_json::json;
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "importing_a_connection_selects_broker_and_preserves_local_settings",
+            );
+        }
+        let path = crate::paths::config_file();
+        let raw = json!({"channels":{"ios":{
+            "mode":"direct", "directPort":48793, "enabled":true, "macName":"Home", "future":42
+        }}});
+        config_store::write_raw_to(&path, &raw).unwrap();
+        let mut connection = sample_connection();
+        import(&[connection.encode()], Lang::En).unwrap();
         let ios = AppConfig::try_load_from(&path).unwrap().channels.ios;
         assert!(ios.mode.is_broker());
         assert_eq!(ios.direct_port, 48793);
@@ -1673,7 +1725,27 @@ mod tests {
         assert_eq!(ios.mac_name, "Home");
         assert_eq!(ios.host, "broker.example.com");
         assert_eq!(ios.password, "pw");
-        assert!(apply_connection(&mut cfg, "nonsense").is_err());
+
+        connection.password = "  \t".into();
+        connection.host = "other.example.com".into();
+        let mut invalid = connection.clone();
+        invalid.port = 0;
+        invalid.ws_port = 0;
+        let before = std::fs::read(&path).unwrap();
+        assert!(import(&[invalid.encode()], Lang::En)
+            .unwrap_err()
+            .contains("non-zero"));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        import(&[connection.encode()], Lang::En).unwrap();
+        assert!(import(&["nonsense".into()], Lang::En).is_err());
+        assert_eq!(
+            config_store::read_raw_strict_at(&path).unwrap(),
+            json!({"channels":{"ios":{
+                "mode":"broker", "directPort":48793, "enabled":true, "macName":"Home", "future":42,
+                "host":"other.example.com", "port":8883, "wsPort":8084, "username":"abc123",
+                "relayUrl":"https://relay.example.com"
+            }}})
+        );
     }
 
     #[test]

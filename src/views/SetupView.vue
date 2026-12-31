@@ -52,11 +52,9 @@ onMounted(async () => {
   // Another window changed the language or the theme.
   unlisteners.push(
     await listen<{ theme?: ThemeMode; language?: UiLanguage }>("settings-updated", (e) => {
-      if (e.payload.language) applyLanguage(e.payload.language);
-      if (typeof e.payload.theme === "string") {
-        applyTheme(e.payload.theme);
-        if (config.value) config.value.general.theme = e.payload.theme;
-      }
+      const { language, theme } = e.payload;
+      if (language && setup.acceptExternalValue("general.language", language)) applyLanguage(language);
+      if (theme && setup.acceptExternalValue("general.theme", theme)) applyTheme(theme);
     }),
   );
   // An entry point asked an open window for a page.

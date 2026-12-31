@@ -98,6 +98,7 @@ pub fn candidate(folder: PathBuf) -> Result<State> {
         applied: 0,
         issues: BTreeMap::new(),
         sparse_defaults_normalized: true,
+        override_base_version: engine::OVERRIDE_BASE_VERSION,
     })
 }
 

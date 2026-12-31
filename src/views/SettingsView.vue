@@ -244,15 +244,13 @@ onMounted(async () => {
   });
   if (disposed) { unlistenPreferences(); return; }
   unlistenSettings = await listen<{ theme?: ThemeMode; language?: UiLanguage; newWindowDesign?: boolean }>("settings-updated", (e) => {
-    const { newWindowDesign } = e.payload;
+    const { newWindowDesign, language, theme } = e.payload;
     if (typeof newWindowDesign === "boolean") ctx.acceptWindowDesign(newWindowDesign);
-    if (e.payload.language) {
-      if (!initial) applyLanguage(e.payload.language);
-      ctx.acceptPreferences({ "general.language": e.payload.language });
-    }
-    if (typeof e.payload.theme === "string") {
-      if (!initial) applyTheme(e.payload.theme);
-      ctx.acceptPreferences({ "general.theme": e.payload.theme });
+    if (language) ctx.acceptPreferences({ "general.language": language });
+    if (theme) ctx.acceptPreferences({ "general.theme": theme });
+    if (!initial && config.value) {
+      if (language) applyLanguage(config.value.general.language);
+      if (theme) applyTheme(config.value.general.theme);
     }
   });
   if (disposed) { unlistenSettings(); return; }
@@ -297,6 +295,10 @@ onMounted(async () => {
           <div v-if="presenceFailed" role="alert" data-testid="secret-presence-error">
             {{ $t("popup.settingsPanel.loadError") }}
             <button class="btn" type="button" @click="loadSecretPresence">{{ $t("popup.settingsPanel.retry") }}</button>
+          </div>
+          <div v-if="!embedded && ctx.saveError.value" role="alert" data-testid="settings-save-error">
+            {{ ctx.saveError.value }}
+            <button class="btn" type="button" @click="ctx.persist()">{{ $t("popup.settingsPanel.retry") }}</button>
           </div>
           <SettingsSearchResults v-if="showResults" />
           <component :is="page" v-else :key="routeAddress(route)" @vue:mounted="onPageMounted" />

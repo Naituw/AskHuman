@@ -15,7 +15,7 @@ import SRow from "./shell/SRow.vue";
 import SSeg from "./shell/SSeg.vue";
 
 const { t } = useI18n();
-const { config, persist, modeBusy } = useSettingsContext();
+const { config, acceptExternalValue, persist, modeBusy } = useSettingsContext();
 
 const launchPreference = computed(() => config.value?.dshHost?.launchPreference ?? "desktop");
 
@@ -52,7 +52,7 @@ async function refreshLaunch() {
     if (disposed || current !== launchGeneration) return;
     launchStatus.value = result;
     // Reconcile only this preference; other settings may contain unsaved edits.
-    if (config.value?.dshHost) config.value.dshHost.launchPreference = result.preference;
+    if (config.value?.dshHost) acceptExternalValue("dshHost.launchPreference", result.preference);
     launchError.value = "";
   } catch (e) {
     if (!disposed && current === launchGeneration) {

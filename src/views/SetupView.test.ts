@@ -7,6 +7,8 @@ import en from "../i18n/en";
 import zh from "../i18n/zh";
 import { i18n } from "../i18n";
 import type {
+  ConfigPatchOp,
+  SecretActions,
   IosGatewayState,
   IosPhone,
   SetupAgentRow,
@@ -35,6 +37,8 @@ const ipc = vi.hoisted(() => ({
   agentModeStatus: vi.fn(),
   channelHealth: vi.fn(),
   detectCancel: vi.fn(),
+  feishuDetectPrepare: vi.fn(),
+  feishuDetectWait: vi.fn(),
   openSettings: vi.fn(),
   openInbox: vi.fn(),
   openPath: vi.fn(),
@@ -135,7 +139,15 @@ describe("setup wizard", () => {
   let capabilities: Record<string, { supported: boolean; enabled: boolean; installed?: boolean }>;
   // What reached the backend and in which order, for the "style first, then integrations" rules.
   let order: string[];
-  let saves: { config: SettingsPayload["config"]; actions: Record<string, unknown> }[];
+  let saves: { ops: ConfigPatchOp[]; actions: SecretActions }[];
+  const telegramOps = [
+    { op: "set", path: "channels.telegram.enabled", value: true },
+    { op: "set", path: "channels.telegram.chatId", value: "42" },
+  ];
+  const enableTasksOps = [
+    { op: "set", path: "general.daemonLifecycle", value: "keepalive" },
+    { op: "set", path: "agentTasks.enabled", value: true },
+  ];
   // The optional checks the wizard asked the backend to start, in order.
   let probeStarts: { id: string; kind: string; channel?: string }[];
   // What the daemon's iOS gateway answers; `null` is "not running".
@@ -162,13 +174,10 @@ describe("setup wizard", () => {
     order = [];
     saves = [];
 
-    ipc.getSettings.mockImplementation(async () => payload);
-    ipc.saveSettings.mockImplementation(async (config: unknown, actions: unknown) => {
+    ipc.getSettings.mockImplementation(async () => structuredClone(payload));
+    ipc.saveSettings.mockImplementation(async (ops: ConfigPatchOp[], actions: SecretActions) => {
       order.push("save");
-      saves.push({
-        config: JSON.parse(JSON.stringify(config)),
-        actions: JSON.parse(JSON.stringify(actions)),
-      });
+      saves.push({ ops, actions });
     });
     ipc.setupStatus.mockImplementation(async () => statusValue);
     ipc.setupAgentsScan.mockImplementation(async () => rowsValue);
@@ -189,7 +198,6 @@ describe("setup wizard", () => {
     ipc.saveCollaborationStyle.mockImplementation(async (_agent, style) => {
       order.push("save", "applyStyle");
       const general = { ...payload.config.general, collaborationStyle: style };
-      saves.push({ config: { ...payload.config, general }, actions: {} });
       return { general, results: [] };
     });
     ipc.agentModeStatus.mockImplementation(async () => ({
@@ -529,7 +537,8 @@ describe("setup wizard", () => {
       await click(w, "agents-primary");
 
       expect(order).toEqual(["save", "applyStyle", "apply"]);
-      expect(saves[0].config.general).toMatchObject({ collaborationStyle: "autonomous" });
+      expect(ipc.saveCollaborationStyle).toHaveBeenCalledWith(null, "autonomous");
+      expect(ipc.saveSettings).not.toHaveBeenCalled();
       // Only the rows that would change, in table order.
       expect(ipc.setupApplyAgents).toHaveBeenCalledWith([
         { agent: "cursor", mode: "mcp" },
@@ -1198,15 +1207,11 @@ describe("setup wizard", () => {
           expect((get(w, "field-telegram-botToken").element as HTMLInputElement).value).toBe("123:abc");
           expect((get(w, "field-telegram-chatId").element as HTMLInputElement).value).toBe("42");
 
-          // This window's save writes its whole copy: the iOS part must not turn the channel off.
+          await emit("settings-updated", { theme: "dark" });
           await click(w, "channel-save");
           expect(saves).toHaveLength(1);
-          expect(saves[0].config.channels.telegram).toMatchObject({ enabled: true, botToken: "123:abc", chatId: "42" });
-          expect(saves[0].config.channels.ios).toMatchObject({
-            enabled: true,
-            host: IOS_SET_UP.iosHost,
-            username: IOS_SET_UP.iosUsername,
-          });
+          expect(saves[0].ops).toEqual(telegramOps);
+          expect(saves[0].actions.telegramToken).toEqual({ kind: "set", value: "123:abc" });
           expect(saves[0].actions.iosBrokerPassword).toEqual({ kind: "unchanged" });
         });
 
@@ -1299,11 +1304,46 @@ describe("setup wizard", () => {
         await click(w, "channel-save");
 
         expect(saves).toHaveLength(1);
-        expect(saves[0].config.channels.telegram).toMatchObject({ enabled: true, botToken: "123:abc", chatId: "42" });
+        expect(saves[0].ops).toEqual(telegramOps);
         expect(saves[0].actions.telegramToken).toEqual({ kind: "set", value: "123:abc" });
         expect(find(w, "channel-saved").exists()).toBe(true);
         // The list's states are refreshed after the save.
         expect(ipc.setupChannelStatus.mock.calls.length).toBeGreaterThan(refreshes);
+      });
+
+      it("saves only Feishu when detection finishes after switching to Telegram", async () => {
+        payload = settings({ secretsPresent: { feishuSecret: true } });
+        payload.config.channels.feishu.appId = "sample-app";
+        ipc.feishuDetectPrepare.mockResolvedValue("1234");
+        let detected!: (id: string) => void;
+        ipc.feishuDetectWait.mockImplementation(() => new Promise<string>(resolve => { detected = resolve; }));
+        const w = await mountWizard("remote");
+        await click(w, "channel-open-feishu");
+        await click(w, "detect-feishu");
+        await click(w, "channel-back");
+        await openTelegram(w);
+        await get(w, "field-telegram-botToken").setValue("partial");
+        detected("sample-open-id");
+        await flushPromises();
+
+        expect(saves).toHaveLength(1);
+        expect(saves[0].ops).toEqual([{ op: "set", path: "channels.feishu.openId", value: "sample-open-id" }]);
+        expect(saves[0].actions.telegramToken).toEqual({ kind: "unchanged" });
+        expect((get(w, "field-telegram-botToken").element as HTMLInputElement).value).toBe("partial");
+      });
+
+      it("keeps another channel's unfinished form and secret out of the save", async () => {
+        const w = await mountWizard("remote");
+        await click(w, "channel-open-feishu");
+        await get(w, "field-feishu-appId").setValue("draft");
+        await get(w, "field-feishu-appSecret").setValue("partial");
+        await click(w, "channel-back");
+        await openTelegram(w);
+        await get(w, "field-telegram-botToken").setValue("123:abc");
+        await get(w, "field-telegram-chatId").setValue("42");
+        await click(w, "channel-save");
+        expect(saves[0].ops).toEqual(telegramOps);
+        expect(saves[0].actions.feishuSecret).toEqual({ kind: "unchanged" });
       });
 
       it("counts a secret that is already stored as filled", async () => {
@@ -1316,7 +1356,7 @@ describe("setup wizard", () => {
         expect(find(w, "channel-missing").exists()).toBe(false);
         expect(saves).toHaveLength(1);
         expect(saves[0].actions.telegramToken).toEqual({ kind: "unchanged" });
-        expect(saves[0].config.channels.telegram.enabled).toBe(true);
+        expect(saves[0].ops).toEqual(telegramOps);
       });
 
       it("refuses to save with a required field empty, and does not turn the channel on", async () => {
@@ -1339,11 +1379,11 @@ describe("setup wizard", () => {
         expect(find(w, "channel-saved").exists()).toBe(false);
         expect(w.text()).toContain("config is read-only");
 
-        // Done saves the whole config again: the half-done enable must not be in it.
         await click(w, "step-done");
         await click(w, "finish");
-        expect(saves).toHaveLength(1);
-        expect(saves[0].config.channels.telegram.enabled).toBe(false);
+        expect(ipc.saveSettings).toHaveBeenCalledOnce();
+        expect(saves).toHaveLength(0);
+        expect(ipc.setupFinish).toHaveBeenCalledOnce();
       });
 
       it("a retry after a failed save turns the channel on", async () => {
@@ -1355,7 +1395,8 @@ describe("setup wizard", () => {
         await click(w, "channel-save");
         await click(w, "channel-save");
         expect(saves).toHaveLength(1);
-        expect(saves[0].config.channels.telegram).toMatchObject({ enabled: true, botToken: "123:abc" });
+        expect(saves[0].ops).toEqual(telegramOps);
+        expect(saves[0].actions.telegramToken).toEqual({ kind: "set", value: "123:abc" });
         expect(find(w, "channel-saved").exists()).toBe(true);
         expect(w.text()).not.toContain("config is read-only");
       });
@@ -1556,7 +1597,7 @@ describe("setup wizard", () => {
       expect(find(w, "tasks-page").exists()).toBe(false);
       expect(text(w, "summary-tasks-state")).toBe(message("setup.done.tasksOn"));
       await click(w, "finish");
-      expect(saves[0].config.agentTasks).toMatchObject({ enabled: true });
+      expect(ipc.saveSettings).not.toHaveBeenCalled();
     });
 
     describe("Allow", () => {
@@ -1573,8 +1614,7 @@ describe("setup wizard", () => {
         expect(text(w, "done-background")).toContain(message("setup.done.switchBLocked"));
         await click(w, "finish");
         expect(saves).toHaveLength(1);
-        expect(saves[0].config.agentTasks).toMatchObject({ enabled: true });
-        expect(saves[0].config.general).toMatchObject({ daemonLifecycle: "keepalive" });
+        expect(saves[0].ops).toEqual(enableTasksOps);
       });
 
       it("works with no remote channel yet: Done says so, and still pins the keep-running switch", async () => {
@@ -1586,8 +1626,7 @@ describe("setup wizard", () => {
         expect(isChecked(w, "switch-b")).toBe(true);
         expect(isDisabled(w, "switch-b")).toBe(true);
         await click(w, "finish");
-        expect(saves[0].config.agentTasks).toMatchObject({ enabled: true });
-        expect(saves[0].config.general).toMatchObject({ daemonLifecycle: "keepalive" });
+        expect(saves[0].ops).toEqual(enableTasksOps);
       });
 
       it("is allowed even when no Agent could start a task: that is not checked here", async () => {
@@ -1597,7 +1636,7 @@ describe("setup wizard", () => {
         await click(w, "tasks-enable");
         expect(text(w, "summary-tasks-state")).toBe(message("setup.done.tasksOnNoChannel"));
         await click(w, "finish");
-        expect(saves[0].config.agentTasks).toMatchObject({ enabled: true });
+        expect(saves[0].ops).toEqual(enableTasksOps);
       });
     });
 
@@ -1609,8 +1648,7 @@ describe("setup wizard", () => {
         expect(find(w, "done-summary").exists()).toBe(true);
         expect(text(w, "summary-tasks-state")).toBe(message("setup.done.tasksOff"));
         await click(w, "finish");
-        expect(saves[0].config.agentTasks).toMatchObject({ enabled: false });
-        expect(saves[0].config.general).toMatchObject({ daemonLifecycle: "activity" });
+        expect(ipc.saveSettings).not.toHaveBeenCalled();
       });
 
       it("moves on even when the answer cannot be remembered", async () => {
@@ -1643,7 +1681,7 @@ describe("setup wizard", () => {
         // Nothing was allowed or turned down by leaving without an answer.
         expect(ipc.setupSkip).not.toHaveBeenCalledWith("phoneTasks");
         await click(w, "finish");
-        expect(saves[0].config.agentTasks).toMatchObject({ enabled: false });
+        expect(ipc.saveSettings).not.toHaveBeenCalled();
       });
 
       it("Done's row goes back to the screen, and Allow there is saved at Done", async () => {
@@ -1655,8 +1693,7 @@ describe("setup wizard", () => {
         await click(w, "tasks-enable");
         expect(text(w, "summary-tasks-state")).toBe(message("setup.done.tasksOn"));
         await click(w, "finish");
-        expect(saves[0].config.agentTasks).toMatchObject({ enabled: true });
-        expect(saves[0].config.general).toMatchObject({ daemonLifecycle: "keepalive" });
+        expect(saves[0].ops).toEqual(enableTasksOps);
       });
 
       it("a feature that is already on opens on the same screen, and the step bar still leaves it", async () => {
@@ -1701,8 +1738,7 @@ describe("setup wizard", () => {
         payload = settings({ ios: true, agentTasksTerminal: "system" });
         await click(w, "finish");
         expect(saves).toHaveLength(1);
-        expect(saves[0].config.channels.ios).toMatchObject({ enabled: true });
-        expect(saves[0].config.agentTasks).toMatchObject({ enabled: true, terminal: "rex" });
+        expect(saves[0].ops).toEqual([...enableTasksOps, { op: "set", path: "agentTasks.terminal", value: "rex" }]);
       });
 
       it("keeps the no-channel guidance alongside the Rex chip on Done", async () => {
@@ -1723,7 +1759,7 @@ describe("setup wizard", () => {
         await click(w, "tasks-enable");
         expect(find(w, "summary-tasks-terminal").exists()).toBe(false);
         await click(w, "finish");
-        expect(saves[0].config.agentTasks).toMatchObject({ enabled: true, terminal: "system" });
+        expect(saves[0].ops).toEqual(enableTasksOps);
       });
 
       it("clears staged terminal on Not now without touching saved terminal", async () => {
@@ -1735,7 +1771,7 @@ describe("setup wizard", () => {
         await click(w, "tasks-later");
         expect(find(w, "summary-tasks-terminal").exists()).toBe(false);
         await click(w, "finish");
-        expect(saves[0].config.agentTasks).toMatchObject({ enabled: false, terminal: "rex" });
+        expect(ipc.saveSettings).not.toHaveBeenCalled();
       });
 
       it("initializes from saved system terminal when reopened via Done's Change link", async () => {
@@ -1755,7 +1791,7 @@ describe("setup wizard", () => {
         await click(w, "tasks-enable");
         expect(find(w, "summary-tasks-terminal").exists()).toBe(false);
         await click(w, "finish");
-        expect(saves[0].config.agentTasks).toMatchObject({ enabled: true, terminal: "system" });
+        expect(ipc.saveSettings).not.toHaveBeenCalled();
       });
     });
   });
@@ -1959,16 +1995,14 @@ describe("setup wizard", () => {
         expect(isChecked(w, "switch-b")).toBe(false);
         expect(isDisabled(w, "switch-b")).toBe(false);
         await click(w, "finish");
-        expect(saves[0].config.agentTasks).toMatchObject({ enabled: false });
-        expect(saves[0].config.general).toMatchObject({ daemonLifecycle: "activity" });
+        expect(ipc.saveSettings).not.toHaveBeenCalled();
       });
 
       it("leaves a feature that is on alone when Done is finished without touching it", async () => {
         payload = settings({ agentTasks: true, daemonLifecycle: "keepalive" });
         const w = await mountWizard("done");
         await click(w, "finish");
-        expect(saves[0].config.agentTasks).toMatchObject({ enabled: true });
-        expect(saves[0].config.general).toMatchObject({ daemonLifecycle: "keepalive" });
+        expect(ipc.saveSettings).not.toHaveBeenCalled();
       });
 
       it("turning it off on the Agent-task screen lets the keep-running switch be chosen again", async () => {
@@ -1985,8 +2019,10 @@ describe("setup wizard", () => {
         expect(isChecked(w, "switch-b")).toBe(true);
         await get(w, "switch-b").setValue(false);
         await click(w, "finish");
-        expect(saves[0].config.agentTasks).toMatchObject({ enabled: false });
-        expect(saves[0].config.general).toMatchObject({ daemonLifecycle: "activity" });
+        expect(saves[0].ops).toEqual([
+          { op: "set", path: "general.daemonLifecycle", value: "activity" },
+          { op: "set", path: "agentTasks.enabled", value: false },
+        ]);
       });
 
       it("turning it off is saved even when no Agent is connected now", async () => {
@@ -1997,7 +2033,7 @@ describe("setup wizard", () => {
         await click(w, "summary-tasks-link");
         await click(w, "tasks-later");
         await click(w, "finish");
-        expect(saves[0].config.agentTasks).toMatchObject({ enabled: false });
+        expect(saves[0].ops).toEqual([{ op: "set", path: "agentTasks.enabled", value: false }]);
       });
     });
 
@@ -2021,8 +2057,7 @@ describe("setup wizard", () => {
         await click(w, "step-done");
         expect(text(w, "summary-tasks-state")).toBe(message("setup.done.tasksOn"));
         await click(w, "finish");
-        expect(saves[0].config.agentTasks).toMatchObject({ enabled: true });
-        expect(saves[0].config.general).toMatchObject({ daemonLifecycle: "keepalive" });
+        expect(ipc.saveSettings).not.toHaveBeenCalled();
       });
 
       it("saves on top of what is saved now, so the iOS settings are not overwritten", async () => {
@@ -2030,7 +2065,7 @@ describe("setup wizard", () => {
         // Settings enables the iOS channel after the wizard loaded its copy; Done is already open.
         savedMeanwhile({ ios: true });
         await click(w, "finish");
-        expect(saves[0].config.channels.ios).toMatchObject({ enabled: true });
+        expect(ipc.saveSettings).not.toHaveBeenCalled();
       });
 
       it("keeps the person's own choice over a newer saved value", async () => {
@@ -2039,7 +2074,7 @@ describe("setup wizard", () => {
         await get(w, "switch-a").setValue(true);
         savedMeanwhile({ menuBarIcon: "off" });
         await click(w, "finish");
-        expect(saves[0].config.general).toMatchObject({ menuBarIcon: "always" });
+        expect(saves[0].ops).toEqual([{ op: "set", path: "general.menuBarIcon", value: "always" }]);
       });
     });
 
@@ -2054,8 +2089,8 @@ describe("setup wizard", () => {
       const w = await mountWizard("done");
       await get(w, "switch-a").setValue(switchA);
       await click(w, "finish");
-      expect(saves).toHaveLength(1);
-      expect(saves[0].config.general).toMatchObject({ menuBarIcon: expected });
+      if (expected === initial) expect(ipc.saveSettings).not.toHaveBeenCalled();
+      else expect(saves[0].ops).toEqual([{ op: "set", path: "general.menuBarIcon", value: expected }]);
     });
 
     it.each([
@@ -2067,7 +2102,7 @@ describe("setup wizard", () => {
       const w = await mountWizard("done");
       await get(w, "switch-b").setValue(switchB);
       await click(w, "finish");
-      expect(saves[0].config.general).toMatchObject({ daemonLifecycle: expected });
+      expect(saves[0].ops).toEqual([{ op: "set", path: "general.daemonLifecycle", value: expected }]);
     });
 
     it("leaves the lifecycle alone when no channel is on, and the menu bar alone without a tray", async () => {
@@ -2075,11 +2110,20 @@ describe("setup wizard", () => {
       statusValue = status({ trayAvailable: false });
       const w = await mountWizard("done");
       await click(w, "finish");
-      expect(saves[0].config.general).toMatchObject({ menuBarIcon: "always", daemonLifecycle: "keepalive" });
+      expect(ipc.saveSettings).not.toHaveBeenCalled();
+    });
+
+    it("finishes with zero settings writes when no decisions changed", async () => {
+      const w = await mountWizard("done");
+      await click(w, "finish");
+      expect(ipc.saveSettings).not.toHaveBeenCalled();
+      expect(ipc.setupFinish).toHaveBeenCalledOnce();
+      expect(order).toEqual(["finish", "close"]);
     });
 
     it("saves the choices, then records the decision, then closes the window", async () => {
       const w = await mountWizard("done");
+      await get(w, "switch-a").setValue(true);
       await click(w, "finish");
       expect(order).toEqual(["save", "finish", "close"]);
       expect(find(w, "finish-error").exists()).toBe(false);
@@ -2088,6 +2132,7 @@ describe("setup wizard", () => {
     it("stays open and says why when saving fails, without recording the decision", async () => {
       ipc.saveSettings.mockRejectedValueOnce(new Error("config is read-only"));
       const w = await mountWizard("done");
+      await get(w, "switch-a").setValue(true);
       await click(w, "finish");
       expect(text(w, "finish-error")).toContain("config is read-only");
       expect(order).toEqual([]);
@@ -2151,7 +2196,7 @@ describe("setup wizard", () => {
         expect(get(w, "probe-popup-status").classes()).toContain("err");
 
         await click(w, "finish");
-        expect(order).toEqual(["save", "finish", "close"]);
+        expect(order).toEqual(["finish", "close"]);
       });
 
       it("says why a check could not even start", async () => {
@@ -2314,7 +2359,7 @@ describe("setup wizard", () => {
         await click(w, "probe-popup-start");
         await click(w, "finish");
         expect(ipc.setupProbeCancel).toHaveBeenCalledWith("probe-1");
-        expect(order).toEqual(["save", "finish", "close"]);
+        expect(order).toEqual(["finish", "close"]);
       });
 
       it("does not stop a check that already ended", async () => {

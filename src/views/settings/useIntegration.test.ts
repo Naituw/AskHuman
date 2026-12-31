@@ -1,15 +1,16 @@
-import { defineComponent, ref } from "vue";
+import { defineComponent } from "vue";
 import { flushPromises, mount } from "@vue/test-utils";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n";
 import * as ipc from "../../lib/ipc";
 import type { CollaborationStyleSaved } from "../../lib/types";
 import { settings } from "../setup/setup.testkit";
-import type { SettingsCore } from "./context";
+import { createCore } from "./context";
 import { modeStatus } from "./integration.testkit";
 import { useIntegration } from "./useIntegration";
 
 vi.mock("../../lib/ipc");
+vi.mock("tauri-plugin-liquid-glass-api", () => ({ isGlassSupported: vi.fn() }));
 
 describe("per-Agent collaboration settings", () => {
   beforeEach(() => {
@@ -21,12 +22,8 @@ describe("per-Agent collaboration settings", () => {
   });
 
   function harness() {
-    const payload = settings();
-    const core: SettingsCore = {
-      config: ref(payload.config), everydayIntegrationsReadOnly: ref(false),
-      secretsReady: ref(true),
-      secretsPresent: ref(payload.secretsPresent), persist: vi.fn(),
-    };
+    const core = createCore();
+    core.config.value = settings().config;
     let integration!: ReturnType<typeof useIntegration>;
     const wrapper = mount(defineComponent({
       setup() {
@@ -39,6 +36,16 @@ describe("per-Agent collaboration settings", () => {
     }), { global: { plugins: [i18n] } });
     return { core, integration, wrapper };
   }
+
+  it("omits untouched custom text when switching the default collaboration style", async () => {
+    const { core, integration, wrapper } = harness();
+    const general = settings({ style: "autonomous" }).config.general;
+    vi.mocked(ipc.saveCollaborationStyle).mockResolvedValue({ general, results: [] });
+    await integration.saveAgentCollaborationStyle(null, "autonomous", null);
+    expect(ipc.saveCollaborationStyle).toHaveBeenCalledWith(null, "autonomous", undefined);
+    expect(core.config.value?.general.collaborationStyle).toBe("autonomous");
+    wrapper.unmount();
+  });
 
   it("merges out-of-order saves by scope without dropping a sibling preference", async () => {
     const { core, integration, wrapper } = harness();
@@ -57,7 +64,18 @@ describe("per-Agent collaboration settings", () => {
     expect(core.config.value?.general.agentCollaborationStyles).toEqual({
       codex: { style: "custom", customText: "codex body" }, cursor: { style: "autonomous" },
     });
-    expect(core.persist).not.toHaveBeenCalled();
+    expect(ipc.saveSettings).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it("removes an inherited agent style and accepts later external changes", async () => {
+    const { core, integration, wrapper } = harness();
+    core.acceptPreferences({ "general.agentCollaborationStyles": { codex: { style: "custom" } } });
+    vi.mocked(ipc.saveCollaborationStyle).mockResolvedValue({ general: settings().config.general, results: [] });
+    await integration.saveAgentCollaborationStyle("codex", null, null);
+    expect(core.config.value?.general.agentCollaborationStyles).toEqual({});
+    core.acceptPreferences({ "general.agentCollaborationStyles": { codex: { style: "aligned" } } });
+    expect(core.config.value?.general.agentCollaborationStyles?.codex?.style).toBe("aligned");
     wrapper.unmount();
   });
 

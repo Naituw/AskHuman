@@ -4,7 +4,7 @@ import type { SessionMark, StoredSessionMark } from "./sessionMarks";
 import type {
   AgentCollaborationConfig,
   AgentsInit,
-  AppConfig,
+  ConfigPatchOp,
   AwayOp,
   AwaySnapshot,
   CapsuleInit,
@@ -411,8 +411,8 @@ export const iosConnectionImport = (text: string) =>
   invoke<IosConnectionFields>("ios_connection_import", { text });
 export const iosPairQr = (text: string) => invoke<string>("ios_pair_qr", { text });
 
-export const saveSettings = (config: AppConfig, secretActions: SecretActions, changedPreferences?: string[]) =>
-  invoke<void>("save_settings", { config, secretActions, changedPreferences });
+export const saveSettings = (ops: ConfigPatchOp[], secretActions: SecretActions) =>
+  invoke<void>("save_settings", { ops, secretActions });
 export const preferenceSync = (request: PreferencesRequest) =>
   invoke<SyncView>("preference_sync", { request });
 
@@ -459,8 +459,11 @@ export const saveCollaborationStyle = (
 export const saveAgentCollaborationSettings = (settings: AgentCollaborationConfig, previous: AgentCollaborationConfig) =>
   invoke<AgentCollaborationConfig>("save_agent_collaboration_settings", { settings, previous });
 
-export const saveSessionTitleSettings = (sessionTitle: SessionTitleConfig, retry = false) =>
-  invoke<SessionTitleSaved>("save_session_title_settings", { settings: sessionTitle, retry });
+export const saveSessionTitleSettings = (
+  sessionTitle: SessionTitleConfig,
+  previous?: SessionTitleConfig,
+  retry = false,
+) => invoke<SessionTitleSaved>("save_session_title_settings", { settings: sessionTitle, previous, retry });
 
 /** Forgets every recorded session title change; resolves to how many changes that was. */
 export const clearSessionTitleHistory = () => invoke<number>("clear_session_title_history");

@@ -51,7 +51,11 @@ function worktree(name) {
   const instanceHome = path.join(root, '.askhuman-dev/home');
   homes.push(instanceHome);
   const config = JSON.parse(fs.readFileSync(path.join(instanceHome, 'config.json')));
-  config.general.popupPrewarm = false; config.general.menuBarIcon = 'off';
+  config.general ??= {};
+  config.general.popupPrewarm = false;
+  config.general.menuBarIcon = 'off';
+  config.channels ??= {};
+  config.channels.popup ??= {};
   config.channels.popup.enabled = false;
   fs.writeFileSync(path.join(instanceHome, 'config.json'), JSON.stringify(config));
   const binary = path.join(root, '.askhuman-dev/bin/AskHuman');

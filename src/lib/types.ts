@@ -1728,7 +1728,7 @@ export interface GeneralConfig {
   collaborationStyleCustomText: string;
   /** Per-family preferences. Missing styles inherit the default. */
   agentCollaborationStyles?: Partial<Record<AgentId, AgentCollaborationStyle>>;
-  /** 回复历史保留条数上限。默认 200；0 = 停止新增记录（但保留旧记录）。 */
+  /** Reply history limit (default 2000). Zero stops recording new replies and keeps old entries. */
   historyLimit: number;
   /** 待办执行历史保留条数（每项目）。默认 100；0 = 停止新增记录（保留旧历史）。 */
   todoHistoryLimit: number;
@@ -1828,6 +1828,7 @@ export interface IosChannelConfig {
   mode?: IosTransportMode;
   directHost?: string;
   directPort?: number;
+  insecureLocal?: boolean;
   enabled: boolean;
   host: string;
   port: number;
@@ -1854,7 +1855,7 @@ export interface ChannelsConfig {
   feishu: FeishuChannelConfig;
   slack: SlackChannelConfig;
   ios: IosChannelConfig;
-  /** 「IM 渠道按需发送」开关（默认关；显式配置的用户设置保持原值）。 */
+  /** On-demand IM channel activation (default on). */
   autoActivation: boolean;
   /** 「自动结束 watch」——「按需发送」子开关（默认开，仅 autoActivation 开时生效）。 */
   autoEndWatch: boolean;
@@ -2151,7 +2152,7 @@ export interface AgentCollaborationConfig {
 
 /** Session title settings (Rust `config::SessionTitleConfig`). */
 export interface SessionTitleConfig {
-  /** "Allow Agents to update the session title" (default off); off removes the rule from every Agent's instructions. */
+  /** "Allow Agents to update the session title" (default on); off removes the rule from every Agent's instructions. */
   enabled: boolean;
   /** Which Agents' instructions carry the rule (the command itself follows `enabled` alone). */
   perAgent: Record<AgentId, boolean>;
@@ -2253,11 +2254,15 @@ export type PermissionRulesResult =
   | { kind: "rules"; rules: PermissionRuleInfo[] }
   | { kind: "reset"; removed: number };
 
+export type ConfigPatchOp =
+  | { op: "set"; path: string; value: unknown }
+  | { op: "remove"; path: string };
+
 /** Per-secret edit intent sent on save. Secrets never round-trip through the config object. */
 export type SecretAction =
   | { kind: "unchanged" }
   | { kind: "set"; value: string }
-  | { kind: "clear" };
+  | { kind: "clear"; strict?: boolean };
 
 export interface SecretActions {
   dingdingSecret: SecretAction;

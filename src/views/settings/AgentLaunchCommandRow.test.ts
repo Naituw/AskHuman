@@ -291,6 +291,21 @@ describe("AgentLaunchCommandRow", () => {
     expect(wrapper.find('[data-testid="launch-command-error-antigravity"]').exists()).toBe(false);
   });
 
+  it("restores only the failed agent while a sibling command changes", async () => {
+    api.inspect.mockResolvedValue(okInspect());
+    const { wrapper, config, persist } = mountRow("codex", { saved: "original" });
+    const write = deferred<void>();
+    persist.mockReturnValueOnce(write.promise);
+    await wrapper.get('[data-testid="launch-command-input-codex"]').setValue("replacement");
+    await flushPromises();
+    const tasks = config.value!.agentTasks;
+    expect(tasks.launchCommands).toEqual({ codex: "replacement" });
+    tasks.launchCommands!.claude = "other";
+    write.reject(new Error("disk full"));
+    await flushPromises();
+    expect(tasks.launchCommands).toEqual({ codex: "original", claude: "other" });
+  });
+
   it("reverts uncommitted edits on Escape without saving", async () => {
     api.inspect.mockResolvedValue(okInspect());
     const { wrapper, persist } = mountRow("antigravity", { saved: "~/bin/agy-proxy" });

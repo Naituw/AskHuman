@@ -33,7 +33,13 @@ beforeEach(() => {
   config.value.cursorDesktop.suppressBackgroundCompletionFollowUp = false;
   config.value.cursorDesktop.launchPreference = "terminal";
   config.value.cursorDesktop.endEscalationsWhileAway = undefined;
-  api.context.mockReturnValue({ config, persist: api.persist, modes: ref({ cursor: { mode: "mcp" } }), modeBusy: ref({ cursor: false }) });
+  api.context.mockReturnValue({
+    config,
+    acceptExternalValue: (path: string, value: unknown) => Object.assign(config.value.cursorDesktop, { [path.split(".")[1]]: value }),
+    persist: api.persist,
+    modes: ref({ cursor: { mode: "mcp" } }),
+    modeBusy: ref({ cursor: false }),
+  });
   i18n.global.locale.value = "en";
 });
 afterEach(() => { wrapper?.unmount(); wrapper = undefined; vi.useRealTimers(); });

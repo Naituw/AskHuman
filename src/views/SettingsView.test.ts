@@ -124,13 +124,29 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
+it("shows a failed standalone save and clears the alert after retrying the same change", async () => {
+  const view = await mountWindow();
+  ipc.saveSettings.mockRejectedValueOnce(new Error("Invalid config.json"));
+  state.ctx.config.value.general.theme = "dark";
+  await expect(state.ctx.persist()).rejects.toThrow("Invalid config.json");
+  await flushPromises();
+  const alert = view.get('[data-testid="settings-save-error"]');
+  expect(alert.attributes("role")).toBe("alert");
+  expect(alert.text()).toContain("Invalid config.json");
+  await alert.get("button").trigger("click");
+  await flushPromises();
+  const ops = [{ op: "set", path: "general.theme", value: "dark" }];
+  expect(ipc.saveSettings.mock.calls.map(([submitted]) => submitted)).toEqual([ops, ops]);
+  expect(view.find('[data-testid="settings-save-error"]').exists()).toBe(false);
+});
+
 it("accepts a CLI opt-out without writing newWindowDesign back on the next unrelated save", async () => {
   await mountWindow({ address: "overview" });
   state.listeners.get("settings-updated")!({ payload: { newWindowDesign: false } });
   expect(state.ctx.config.value.general.newWindowDesign).toBe(false);
   state.ctx.config.value.general.alwaysOnTop = false;
   await state.ctx.persist();
-  expect(ipc.saveSettings.mock.calls[0][2]).not.toContain("general.newWindowDesign");
+  expect(ipc.saveSettings.mock.calls[0][0]).toEqual([{ op: "set", path: "general.alwaysOnTop", value: false }]);
 });
 
 it.each([false, true])("keeps the final toggle when the first save echoes, starting at %s", async initial => {
@@ -138,10 +154,8 @@ it.each([false, true])("keeps the final toggle when the first save echoes, start
   const update = (newWindowDesign: boolean) => state.listeners.get("settings-updated")!({ payload: { newWindowDesign } });
   update(initial);
   const general = state.ctx.config.value.general;
-  const writes: boolean[] = [];
   let finish!: () => void;
-  ipc.saveSettings.mockImplementation(config => {
-    writes.push(config.general.newWindowDesign);
+  ipc.saveSettings.mockImplementation(() => {
     return new Promise<void>(resolve => { finish = resolve; });
   });
 
@@ -154,8 +168,10 @@ it.each([false, true])("keeps the final toggle when the first save echoes, start
   finish();
   await first;
   await nextTick();
-  expect(writes).toEqual([!initial, initial]);
-  expect(ipc.saveSettings.mock.calls[1][2]).toContain("general.newWindowDesign");
+  expect(ipc.saveSettings.mock.calls.map(([ops]) => ops)).toEqual([
+    [{ op: "set", path: "general.newWindowDesign", value: !initial }],
+    [{ op: "set", path: "general.newWindowDesign", value: initial }],
+  ]);
   update(!initial);
   expect(general.newWindowDesign).toBe(initial);
   finish();
@@ -165,17 +181,33 @@ it.each([false, true])("keeps the final toggle when the first save echoes, start
   expect(general.newWindowDesign).toBe(!initial);
 });
 
+it("ignores a preferences echo on a pending path while accepting clean updates", async () => {
+  await mountWindow();
+  const general = state.ctx.config.value.general;
+  general.theme = "dark";
+  const first = state.ctx.persist();
+  general.theme = "light";
+  const second = state.ctx.persist();
+  state.listeners.get("preferences-updated")!({ payload: { "general.theme": "dark", "general.language": "zh" } });
+  expect(general).toMatchObject({ theme: "light", language: "zh" });
+  await Promise.all([first, second]);
+  expect(ipc.saveSettings.mock.calls.map(([ops]) => ops)).toEqual([
+    [{ op: "set", path: "general.theme", value: "dark" }],
+    [{ op: "set", path: "general.theme", value: "light" }],
+  ]);
+});
+
 it("keeps embedded Settings open after saving a switch to Classic", async () => {
   const view = await mountWindow({ address: "popup" });
   state.ctx.config.value.general.newWindowDesign = false;
   await state.ctx.persist();
-  expect(ipc.saveSettings.mock.calls[0][2]).toContain("general.newWindowDesign");
+  expect(ipc.saveSettings.mock.calls[0][0]).toEqual([{ op: "set", path: "general.newWindowDesign", value: false }]);
   expect(view.emitted("leave")).toBeUndefined();
   expect(view.find(".sx-embedded").exists()).toBe(true);
   // Toggling back on before leaving Settings writes the updated preference cleanly.
   state.ctx.config.value.general.newWindowDesign = true;
   await state.ctx.persist();
-  expect(ipc.saveSettings.mock.calls[1][2]).toContain("general.newWindowDesign");
+  expect(ipc.saveSettings.mock.calls[1][0]).toEqual([{ op: "set", path: "general.newWindowDesign", value: true }]);
   expect(view.emitted("leave")).toBeUndefined();
 });
 

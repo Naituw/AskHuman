@@ -59,6 +59,7 @@ struct FakeDeps {
     env: EnvReport,
     read_only: bool,
     config: AppConfig,
+    edits: Vec<ConfigPatchOp>,
     channels: Vec<ChannelStatus>,
     missing_user_id: HashSet<&'static str>,
     tray: bool,
@@ -174,6 +175,7 @@ impl FakeDeps {
             env: EnvReport::empty(),
             read_only: false,
             config: AppConfig::default(),
+            edits: Vec::new(),
             channels: channel_rows(),
             missing_user_id: HashSet::new(),
             tray: true,
@@ -245,9 +247,16 @@ impl TextDeps for FakeDeps {
         self.config.clone()
     }
 
-    fn save_config(&mut self, config: &AppConfig) -> Result<(), String> {
-        self.calls.push("save_config".to_string());
-        self.config = config.clone();
+    fn patch_config(&mut self, ops: &[ConfigPatchOp]) -> Result<(), String> {
+        self.calls.push("patch_config".to_string());
+        let mut raw = serde_json::json!(self.config);
+        for op in ops {
+            config_store::apply_patch_op(&mut raw, op);
+        }
+        let after = config_store::decode_strict(&raw)?;
+        cfgio::validate_task_lifecycle(&after)?;
+        self.config = after;
+        self.edits.extend_from_slice(ops);
         Ok(())
     }
 
@@ -538,7 +547,7 @@ fn a_new_user_pressing_enter_gets_the_recommended_setup() {
     assert!(deps.called("background_decided"));
     assert!(deps.called("login_item on"));
     // Nothing else was written: the style and the icon stayed as they were.
-    assert!(!deps.called("save_config"), "{:?}", deps.calls);
+    assert!(!deps.called("patch_config"), "{:?}", deps.calls);
     let said = io.said();
     assert!(said.contains("✓ Cursor (CLI) is set up"), "{said}");
     assert!(said.contains("✓ Claude Code (CLI) is set up"), "{said}");
@@ -802,7 +811,14 @@ fn a_style_change_is_saved_and_pushed_before_the_agents_are_applied() {
         deps.config.general.collaboration_style,
         CollaborationStyle::Autonomous
     );
-    let saved = deps.position("save_config");
+    assert_eq!(
+        deps.edits,
+        vec![setting(
+            "general.collaborationStyle",
+            CollaborationStyle::Autonomous
+        )]
+    );
+    let saved = deps.position("patch_config");
     let pushed = deps.position("apply_style");
     let applied = deps.position("apply cursor");
     assert!(saved < pushed && pushed < applied, "{:?}", deps.calls);
@@ -816,7 +832,7 @@ fn keeping_the_style_writes_nothing() {
     deps.config.general.collaboration_style = CollaborationStyle::Autonomous;
     let (_, io) = run_en(&mut deps, &["", "", "", ""]);
     assert!(io.prompted("Choose [2]"), "Enter keeps the current style");
-    assert!(!deps.called("save_config"));
+    assert!(!deps.called("patch_config"));
     assert!(!deps.called("apply_style"));
     assert!(io.said().contains("2) Autonomous (current)"));
 }
@@ -1471,7 +1487,7 @@ fn declining_the_menu_bar_icon_removes_the_login_item_from_an_always_setup() {
     let (_, _) = run_en(&mut deps, &["", "", "", "n"]);
     assert_eq!(deps.config.general.menu_bar_icon, MenuBarIconMode::Active);
     assert!(deps.called("login_item off"));
-    assert!(deps.called("save_config"));
+    assert!(deps.called("patch_config"));
 }
 
 #[test]
@@ -1482,7 +1498,7 @@ fn declining_the_menu_bar_icon_changes_nothing_for_active_or_off() {
         let (_, io) = run_en(&mut deps, &["", "", "", "n"]);
         assert_eq!(deps.config.general.menu_bar_icon, current);
         assert!(!deps.called("login_item off"), "{current:?}");
-        assert!(!deps.called("save_config"), "{current:?}");
+        assert!(!deps.called("patch_config"), "{current:?}");
         assert!(
             io.prompted("[y/N]"),
             "the default follows the current mode ({current:?})"
@@ -1497,7 +1513,7 @@ fn accepting_the_menu_bar_icon_switches_an_off_setup_to_always_with_a_login_item
     let (_, _) = run_en(&mut deps, &["", "", "", "y"]);
     assert_eq!(deps.config.general.menu_bar_icon, MenuBarIconMode::Always);
     assert!(deps.called("login_item on"));
-    assert!(deps.called("save_config"));
+    assert!(deps.called("patch_config"));
 }
 
 #[test]
@@ -1516,7 +1532,7 @@ fn the_keep_alive_question_is_asked_only_when_a_channel_is_enabled() {
         deps.config.general.daemon_lifecycle,
         DaemonLifecycleMode::KeepAlive
     );
-    assert!(deps.called("save_config"));
+    assert!(deps.called("patch_config"));
 }
 
 #[test]
@@ -1682,8 +1698,15 @@ fn turning_agent_tasks_on_installs_the_login_item_then_saves_then_starts_the_dae
         DaemonLifecycleMode::KeepAlive,
         "the feature pins the daemon resident"
     );
+    assert_eq!(
+        deps.edits,
+        vec![
+            setting("agentTasks.enabled", true),
+            setting("general.daemonLifecycle", DaemonLifecycleMode::KeepAlive)
+        ]
+    );
     let login_item = deps.position("daemon_login_item");
-    let save = deps.position("save_config");
+    let save = deps.position("patch_config");
     let start = deps.position("ensure_daemon");
     assert!(
         login_item < save && save < start,
@@ -1801,7 +1824,7 @@ fn agent_tasks_that_are_on_pin_the_lifecycle_even_where_they_are_not_offered() {
         deps.config.general.daemon_lifecycle,
         DaemonLifecycleMode::KeepAlive
     );
-    assert!(deps.called("save_config"));
+    assert!(deps.called("patch_config"));
 }
 
 #[test]
@@ -1900,7 +1923,7 @@ fn enabling_agent_tasks_with_rex_available_prompts_and_persists_rex_by_default()
         .expect("the Rex prompt");
     assert!(question.ends_with("[Y/n]: "), "{question}");
     assert!(
-        deps.position("save_config") < deps.position("ensure_daemon"),
+        deps.position("patch_config") < deps.position("ensure_daemon"),
         "terminal must be saved before starting the daemon: {:?}",
         deps.calls
     );
@@ -2061,4 +2084,41 @@ fn the_flow_speaks_chinese_when_asked_to() {
     assert!(said.contains("完成。"), "{said}");
     assert!(io.prompted("应用以上设置？"));
     assert!(io.prompted("菜单栏常驻并开机自启？"));
+}
+
+#[cfg(unix)]
+#[test]
+fn real_edits_keep_unrelated_overrides_and_reject_corruption_before_login_changes() {
+    use crate::onboarding::testutil;
+    use serde_json::json;
+    if !testutil::in_child() {
+        return testutil::run_in_child(
+            module_path!(),
+            "real_edits_keep_unrelated_overrides_and_reject_corruption_before_login_changes",
+        );
+    }
+    let path = crate::paths::config_file();
+    let mut raw = json!({
+        "general":{"agentCollaborationStyles":{"pi":{"customText":"draft"}},"future":1},
+        "agentTasks":{"launchCommands":{"pi":"pi"}},
+        "channels":{"ios":{"password":"example"}}
+    });
+    config_store::write_raw_to(&path, &raw).unwrap();
+    let mut deps = RealDeps { lang: Lang::En };
+    deps.patch_config(&[setting(
+        "general.collaborationStyle",
+        CollaborationStyle::Autonomous,
+    )])
+    .unwrap();
+    raw["general"]["collaborationStyle"] = json!("autonomous");
+    assert!(deps
+        .patch_config(&[setting("agentTasks.enabled", true)])
+        .is_err());
+    assert_eq!(config_store::read_raw_strict_at(&path).unwrap(), raw);
+    for malformed in ["{", r#"{"general":{"theme":"unknown"}}"#] {
+        std::fs::write(&path, malformed).unwrap();
+        assert!(deps.login_item(true).is_err());
+        assert!(deps.install_daemon_login_item().is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), malformed);
+    }
 }

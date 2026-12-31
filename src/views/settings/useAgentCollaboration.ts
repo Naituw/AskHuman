@@ -4,7 +4,7 @@ import type { AgentCollaborationConfig, AgentId, CollabPolicy } from "../../lib/
 import { useSettingsContext } from "./context";
 
 export function useAgentCollaboration() {
-  const { config } = useSettingsContext();
+  const { config, rebaseDedicated } = useSettingsContext();
   const pending = ref<AgentCollaborationConfig>();
   const error = ref("");
   const settings = computed(() => pending.value ?? config.value?.agentCollaboration);
@@ -17,7 +17,7 @@ export function useAgentCollaboration() {
     pending.value = { ...previous, ...change };
     try {
       const saved = await saveAgentCollaborationSettings(pending.value, previous);
-      config.value.agentCollaboration = saved;
+      rebaseDedicated("agentCollaboration", saved);
     } catch (reason) {
       error.value = String(reason);
     } finally {

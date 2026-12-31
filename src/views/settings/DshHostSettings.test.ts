@@ -52,7 +52,12 @@ beforeEach(() => {
   config.value = { dshHost: { launchPreference: "desktop" } };
   api.launch.mockReset().mockResolvedValue(launch());
   api.persist.mockReset().mockResolvedValue(undefined);
-  api.context.mockReturnValue({ config, persist: api.persist, modeBusy: ref({ dsh: false }) });
+  api.context.mockReturnValue({
+    config,
+    acceptExternalValue: (path: string, value: unknown) => Object.assign(config.value.dshHost!, { [path.split(".")[1]]: value }),
+    persist: api.persist,
+    modeBusy: ref({ dsh: false }),
+  });
   i18n.global.locale.value = "en";
 });
 afterEach(() => {

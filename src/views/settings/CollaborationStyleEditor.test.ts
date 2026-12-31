@@ -75,7 +75,7 @@ describe("CollaborationStyleEditor", () => {
       props: { general, defaults }, global: { plugins: [i18n] },
     });
     await wrapper.get('button:nth-child(2)').trigger("click");
-    expect(wrapper.emitted("save")?.[0]).toEqual(["autonomous", ""]);
+    expect(wrapper.emitted("save")?.[0]).toEqual(["autonomous", null]);
     await wrapper.get('button:nth-child(3)').trigger("click");
     expect(wrapper.get("textarea").element.value).toBe(defaults.aligned);
     await wrapper.get("textarea").setValue("edited default body");

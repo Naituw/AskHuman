@@ -6,9 +6,9 @@ mod icloud;
 mod store;
 mod watch;
 
-use crate::{agents::AgentKind, config::AppConfig, file_lock::FileLock};
+use crate::{agents::AgentKind, config::AppConfig, config_store, file_lock::FileLock};
 use anyhow::{bail, ensure, Context, Result};
-use engine::{Request, State};
+use engine::{Request, State, OVERRIDE_BASE_VERSION};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Digest;
@@ -34,34 +34,157 @@ fn state() -> Result<Option<State>> {
     Ok(Some(state))
 }
 
-pub fn active() -> bool {
-    state().ok().flatten().is_some_and(|s| !s.paused)
+fn with_locked_binding<T>(run: impl FnOnce(Option<State>) -> Result<T>) -> Result<T> {
+    let _sync = FileLock::exclusive(&path().with_extension("lock"))?;
+    let _config = FileLock::exclusive(&crate::paths::config_file().with_extension("lock"))?;
+    run(state()?)
 }
 
-// Settings keeps a long-lived draft. Preserve any newer values the user did not edit.
-pub fn keep_unedited(
-    config: &mut AppConfig,
-    previous: &AppConfig,
-    changed: &[String],
-) -> Result<(), String> {
-    if !path().exists() {
+/// Capture legacy defaults before a local edit can change which keys are present, even on pause.
+pub fn ensure_override_base_migrated() -> Result<(), String> {
+    let legacy = |s: &State| s.override_base_version < OVERRIDE_BASE_VERSION;
+    if state().map_err(|e| e.to_string())?.filter(legacy).is_none() {
         return Ok(());
     }
-    let mut next = json!(config);
-    let before = json!(previous);
-    for &k in fields::STANDARD.iter().chain(fields::OPTIONAL) {
-        if k.starts_with("sessionTitle.")
-            || k.starts_with("general.collaborationStyle")
-            || k == fields::STYLES
-        {
-            continue;
+    with_locked_binding(|binding| {
+        if let Some(mut s) = binding.filter(legacy) {
+            let (raw, cfg) = local()?;
+            s.migrate_override_bases(&raw, &cfg);
+            store::write(&path(), &s)?;
         }
-        if !changed.iter().any(|key| key == k) {
-            fields::put(&mut next, k, &fields::get(&before, k));
+        Ok(())
+    })
+    .map_err(|e| format!("{e:#}"))
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrunedEntry {
+    pub path: String,
+    pub value: Value,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkippedPruneEntry {
+    pub path: String,
+    pub sync_key: String,
+    pub reason: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PruneReport {
+    pub applied: bool,
+    pub pruned: Vec<PrunedEntry>,
+    pub skipped: Vec<SkippedPruneEntry>,
+    pub remaining_overrides: usize,
+}
+
+pub fn prune_config(apply: bool) -> Result<PruneReport, String> {
+    if apply {
+        crate::development::routing::require_config_writes()?;
+    }
+    with_locked_binding(|binding| {
+        prune_locked(apply, binding, |raw| {
+            config_store::write_raw_to(&crate::paths::config_file(), raw)
+        })
+    })
+    .map_err(|e| format!("{e:#}"))
+}
+
+fn count_overrides(raw: &Value) -> usize {
+    match raw {
+        Value::Object(map) => map.values().map(count_overrides).sum(),
+        _ => 1,
+    }
+}
+
+fn prune_locked(
+    apply: bool,
+    mut binding: Option<State>,
+    write_config: impl FnOnce(&Value) -> std::io::Result<()>,
+) -> Result<PruneReport> {
+    let (raw, before) = local()?;
+    let candidates = config_store::plan_prune(&raw).map_err(anyhow::Error::msg)?;
+    let previous_binding = binding.clone();
+    let mut migrated = false;
+    let mut skipped_keys = BTreeSet::new();
+    if let Some(s) = &mut binding {
+        if s.override_base_version < OVERRIDE_BASE_VERSION || !s.sparse_defaults_normalized {
+            s.migrate_override_bases(&raw, &before);
+            migrated = true;
+        }
+        // Each key owns disjoint paths. In particular, both global style leaves must
+        // be removed together to see whether the composite override would disappear.
+        let mut keys: BTreeSet<_> = fields::keys(&s.optional).into_iter().collect();
+        keys.extend(s.base.keys().cloned());
+        for key in keys {
+            let paths: Vec<_> = candidates
+                .iter()
+                .filter(|entry| fields::sync_key(&entry.path) == key)
+                .map(|entry| entry.path.clone())
+                .collect();
+            if paths.is_empty() {
+                continue;
+            }
+            let pre = fields::raw_override(&raw, &before, &key);
+            let mut test_raw = raw.clone();
+            config_store::apply_prune_paths(&mut test_raw, &paths);
+            let test_cfg = config_store::decode_strict(&test_raw).map_err(anyhow::Error::msg)?;
+            let post = fields::raw_override(&test_raw, &test_cfg, &key);
+            if pre == post {
+                continue;
+            }
+            if let Some(base) = s.base.get_mut(&key).filter(|base| base.value == pre) {
+                base.value = post;
+            } else {
+                // A deferred first join has no acknowledged base yet.
+                skipped_keys.insert(key);
+            }
         }
     }
-    *config = serde_json::from_value(next).map_err(|e| e.to_string())?;
-    Ok(())
+    let mut pruned = vec![];
+    let mut skipped = vec![];
+    for config_store::PruneCandidate { path, value } in candidates {
+        let key = fields::sync_key(&path);
+        if skipped_keys.contains(key) {
+            skipped.push(SkippedPruneEntry {
+                sync_key: key.into(),
+                path,
+                reason: "unsent_sync_edit",
+            });
+        } else {
+            pruned.push(PrunedEntry { path, value });
+        }
+    }
+    let mut after_raw = raw;
+    let paths: Vec<_> = pruned.iter().map(|entry| entry.path.clone()).collect();
+    config_store::apply_prune_paths(&mut after_raw, &paths);
+    // A removed override with an old base would look like a reset to the next sync.
+    if apply && (migrated || !pruned.is_empty()) {
+        if let Some(updated) = binding.as_ref() {
+            store::write(&path(), updated)?;
+        }
+    }
+    if apply && !pruned.is_empty() {
+        if let Err(err) = write_config(&after_raw) {
+            if let Some(previous) = previous_binding.as_ref() {
+                let _ = store::write(&path(), previous);
+            }
+            return Err(err.into());
+        }
+    }
+    Ok(PruneReport {
+        applied: apply,
+        pruned,
+        skipped,
+        remaining_overrides: count_overrides(&after_raw),
+    })
+}
+
+pub fn active() -> bool {
+    state().ok().flatten().is_some_and(|s| !s.paused)
 }
 
 fn embedded_settings_open(app: &tauri::AppHandle) -> bool {
@@ -84,15 +207,11 @@ pub fn watch_settings(app: tauri::AppHandle) {
                 continue;
             };
             let Ok((_, cfg)) = local() else { continue };
-            let data = json!(cfg.for_display());
+            let data = cfg.to_complete_value();
             let mut update = engine::Values::new();
             for &key in fields::STANDARD.iter().chain(fields::OPTIONAL) {
                 let value = key.split('.').fold(&data, |v, part| &v[part]);
-                if key == fields::STYLES && value.is_null() {
-                    update.insert(key.into(), json!({}));
-                } else {
-                    update.insert(key.into(), value.clone());
-                }
+                update.insert(key.into(), value.clone());
             }
             let _ = window.emit_to(label, "preferences-updated", update);
         }
@@ -115,16 +234,10 @@ fn status(s: Option<&State>) -> Value {
 }
 
 fn local() -> Result<(Value, AppConfig)> {
-    let mut path = crate::paths::config_file();
-    if !path.try_exists()? && !crate::dev_instance::is_dev_instance() {
-        path = crate::paths::legacy_config_file();
-    }
-    let raw: Value = if path.try_exists()? {
-        store::read(&path)?
-    } else {
-        json!({})
-    };
-    let config = serde_json::from_value(raw.clone()).context("invalid local config")?;
+    let raw = config_store::read_raw_strict_primary()?;
+    let config = config_store::decode_strict(&raw)
+        .map_err(anyhow::Error::msg)
+        .context("invalid local config")?;
     Ok((raw, config))
 }
 
@@ -278,6 +391,7 @@ fn handle(req: Request, background: bool, _progress: impl Fn(&str)) -> Result<Va
         return Ok(status(Some(&s)));
     }
     ensure!(!s.paused || preview || req.mode == "restore", "paused");
+    let before_undo = (op == "apply" && req.mode == "undo").then(|| s.clone());
     let mut renamed = false;
     if preview || op == "apply" {
         if op == "apply" {
@@ -334,7 +448,7 @@ fn handle(req: Request, background: bool, _progress: impl Fn(&str)) -> Result<Va
             &crate::paths::config_file().with_extension("lock"),
         )?)
     };
-    let (mut raw, before) = local()?;
+    let (raw, before) = local()?;
     let plan = s.plan(&req, &before, &raw, &shared.heads, auto)?;
     if preview {
         let mut view = status(Some(&s));
@@ -350,11 +464,14 @@ fn handle(req: Request, background: bool, _progress: impl Fn(&str)) -> Result<Va
             "review and confirm all settings to restore"
         );
     }
-    s.seen = shared.heads;
-    let after: AppConfig = serde_json::from_value(plan.config)?;
-    for (key, value) in &plan.updates {
-        fields::put(&mut raw, key, value);
+    if let Some(original) = before_undo.filter(|_| !plan.stale.is_empty()) {
+        let mut view = status(Some(&original));
+        view["stale"] = json!(plan.stale);
+        view["changed"] = json!([]);
+        return Ok(view);
     }
+    s.seen = shared.heads;
+    let after = config_store::decode_strict(&plan.raw).map_err(anyhow::Error::msg)?;
     let now = crate::history::now_ms();
     if req.create && joining {
         if req.icloud && !s.folder.try_exists()? {
@@ -367,7 +484,7 @@ fn handle(req: Request, background: bool, _progress: impl Fn(&str)) -> Result<Va
         s.written = now;
     }
     if !plan.updates.is_empty() {
-        store::write(&crate::paths::config_file(), &raw)?;
+        config_store::write_raw_to(&crate::paths::config_file(), &plan.raw)?;
         s.applied = now;
     }
     drop(lock);

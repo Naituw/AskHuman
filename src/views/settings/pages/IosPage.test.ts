@@ -2,6 +2,7 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { reactive, ref, type Ref } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../../i18n";
+import { settings } from "../../setup/setup.testkit";
 import IosPage from "./IosPage.vue";
 import { ANDROID_APK_URL, IOS_JOIN_URL } from "../iosLinks";
 import { SETTINGS_ACTION_EVENT } from "../targetAction";
@@ -17,8 +18,10 @@ const setupProbeStart = vi.hoisted(() => vi.fn());
 const setupProbeCancel = vi.hoisted(() => vi.fn());
 const listen = vi.hoisted(() => vi.fn());
 const useSettingsContext = vi.hoisted(() => vi.fn());
+const saveSettings = vi.hoisted(() => vi.fn());
 
 vi.mock("../../../lib/ipc", () => ({
+  saveSettings,
   iosOp,
   iosPairQr,
   iosTest,
@@ -31,6 +34,7 @@ vi.mock("../../../lib/ipc", () => ({
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen }));
 vi.mock("../context", () => ({ useSettingsContext }));
+vi.mock("tauri-plugin-liquid-glass-api", () => ({ isGlassSupported: vi.fn() }));
 
 const phone = {
   phoneId: "p1",
@@ -74,6 +78,8 @@ describe("IosPage", () => {
   let taskReadiness: ReturnType<typeof ref<unknown[]>>;
   let probeResult: ((result: Record<string, unknown>) => void) | null;
   const persist = vi.fn(async () => {});
+  const persistWith = vi.fn(async () => {});
+  const clearSecret = vi.fn(async () => {});
   const toggleAgentTasks = vi.fn();
   const navigate = vi.fn();
   const goTo = vi.fn();
@@ -104,11 +110,12 @@ describe("IosPage", () => {
     useSettingsContext.mockReturnValue({
       config,
       persist,
+      persistWith,
       jumpElement: ref(""),
       secretsReady: ref(true),
       secretsPresent,
       SECRET_PLACEHOLDER: "••••",
-      clearSecret: vi.fn(),
+      clearSecret,
       supportsAgentTasks,
       toggleAgentTasks,
       changeDaemonLifecycle,
@@ -143,6 +150,8 @@ describe("IosPage", () => {
     writeText.mockClear();
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     persist.mockClear();
+    persistWith.mockClear();
+    clearSecret.mockClear();
     changeDaemonLifecycle.mockClear();
     iosPairQr.mockResolvedValue('<svg id="qr"></svg>');
     config = makeConfig(true);
@@ -1307,10 +1316,43 @@ describe("IosPage", () => {
       await flushPromises();
       expect(config.value.channels.ios.host).toBe("other.example.com");
       expect(config.value.channels.ios.password).toBe("secret");
-      expect(persist).toHaveBeenCalled();
+      expect(persistWith).toHaveBeenCalled();
       expect(wrapper.text()).toContain("Connection settings filled in.");
       // Done: the field is put away again.
       expect(wrapper.find(".ios-import").exists()).toBe(false);
+      wrapper.unmount();
+    });
+
+    it.each([
+      { password: "sample", action: { kind: "set", value: "sample" } },
+      { password: " ", action: { kind: "clear", strict: true } },
+    ])("sets the entire matching broker alongside a password $action.kind", async ({ password, action }) => {
+      const { createCore } = await vi.importActual<typeof import("../context")>("../context");
+      const core = createCore();
+      const draft = settings().config;
+      Object.assign(draft.channels.ios, config.value.channels.ios, fields, { password: "" });
+      core.config.value = draft;
+      core.secretsPresent.value.iosBrokerPassword = true;
+      Object.assign(useSettingsContext(), core);
+      saveSettings.mockReset().mockResolvedValue(undefined);
+      iosConnectionImport.mockResolvedValue({ ...fields, password });
+      const wrapper = mountPage();
+      await flushPromises();
+      await byId(wrapper, "ios-import-open").trigger("click");
+      await wrapper.get(".ios-import input").setValue("ahconn1.abc");
+      await byId(wrapper, "ios-import").trigger("click");
+      await flushPromises();
+      expect(core.config.value.channels.ios.mode).toBe("broker");
+      expect(saveSettings).toHaveBeenCalledOnce();
+      expect(saveSettings.mock.calls[0][0]).toEqual([
+        { op: "set", path: "channels.ios.mode", value: "broker" },
+        { op: "set", path: "channels.ios.host", value: fields.host },
+        { op: "set", path: "channels.ios.port", value: fields.port },
+        { op: "set", path: "channels.ios.wsPort", value: fields.wsPort },
+        { op: "set", path: "channels.ios.username", value: fields.username },
+        { op: "set", path: "channels.ios.relayUrl", value: fields.relayUrl },
+      ]);
+      expect(saveSettings.mock.calls[0][1].iosBrokerPassword).toEqual(action);
       wrapper.unmount();
     });
 
@@ -1591,6 +1633,15 @@ describe("IosPage", () => {
       expect([ios.host, ios.port, ios.wsPort]).toEqual(["mqtt.flespi.io", 1884, 443]);
       expect(persist).not.toHaveBeenCalled();
       expect(active(wrapper)).toEqual(["ios-broker-custom"]);
+      wrapper.unmount();
+    });
+
+    it("keeps an omitted broker mode untouched when choosing custom", async () => {
+      const wrapper = mountPage();
+      await flushPromises();
+      await tile(wrapper, "custom").trigger("click");
+      expect(config.value.channels.ios).not.toHaveProperty("mode");
+      expect(persist).not.toHaveBeenCalled();
       wrapper.unmount();
     });
 

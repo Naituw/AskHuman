@@ -3,14 +3,16 @@
 // each Agent's instructions went, a refreshed status for the Agents that changed), and clearing the
 // history.
 import { mount } from "@vue/test-utils";
-import { defineComponent, ref } from "vue";
+import { defineComponent } from "vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n";
-import type { AppConfig, SessionTitleConfig } from "../../lib/types";
+import type { SessionTitleConfig } from "../../lib/types";
 import { settings } from "../setup/setup.testkit";
-import type { SettingsCore } from "./context";
+import { createCore } from "./context";
 import { modeStatus, sessionTitleSettings } from "./integration.testkit";
 import { useIntegration } from "./useIntegration";
+
+vi.mock("tauri-plugin-liquid-glass-api", () => ({ isGlassSupported: vi.fn() }));
 
 const ipc = vi.hoisted(() => ({
   saveSessionTitleSettings: vi.fn(),
@@ -29,11 +31,13 @@ const t = (key: string, params?: Record<string, unknown>) => i18n.global.t(key, 
 function mountIntegration(sessionTitle?: SessionTitleConfig) {
   const base = settings().config;
   if (sessionTitle) base.sessionTitle = sessionTitle;
-  const config = ref<AppConfig | null>(base);
+  const core = createCore();
+  const { config } = core;
+  config.value = base;
   let api!: ReturnType<typeof useIntegration>;
   const Harness = defineComponent({
     setup() {
-      api = useIntegration({ config } as unknown as SettingsCore, {
+      api = useIntegration(core, {
         invalidateAgentReadiness: vi.fn(),
         ensurePiReadiness: vi.fn(),
         ensureCodexReadiness: vi.fn(),
@@ -42,7 +46,7 @@ function mountIntegration(sessionTitle?: SessionTitleConfig) {
     },
   });
   mount(Harness, { global: { plugins: [i18n] } });
-  return { api, config };
+  return { api, config, core };
 }
 
 beforeEach(() => {
@@ -80,19 +84,21 @@ describe("the session title settings", () => {
 
 describe("saving them", () => {
   it("sends the changed copy, and keeps what shows until the save is back", async () => {
-    const { api, config } = mountIntegration(sessionTitleSettings());
+    const { api, config, core } = mountIntegration(sessionTitleSettings());
     let finish!: (saved: unknown) => void;
     ipc.saveSessionTitleSettings.mockReturnValue(new Promise((resolve) => (finish = resolve)));
 
     const saving = api.saveSessionTitle((draft) => (draft.enabled = false));
     expect(api.sessionTitleBusy.value).toBe(true);
-    expect(ipc.saveSessionTitleSettings).toHaveBeenCalledWith(sessionTitleSettings({ enabled: false }), false);
+    expect(ipc.saveSessionTitleSettings).toHaveBeenCalledWith(sessionTitleSettings({ enabled: false }), sessionTitleSettings(), false);
     expect(api.sessionTitle.value.enabled).toBe(true);
 
     finish({ sessionTitle: sessionTitleSettings({ enabled: false }), results: [] });
     await saving;
     expect(api.sessionTitle.value.enabled).toBe(false);
     expect(config.value?.sessionTitle?.enabled).toBe(false);
+    core.acceptPreferences({ "sessionTitle.enabled": true });
+    expect(api.sessionTitle.value.enabled).toBe(true);
     expect(api.sessionTitleBusy.value).toBe(false);
     expect(api.sessionTitleMessage.value).toBe(t("settings.sessionTitle.saved"));
   });
@@ -101,6 +107,7 @@ describe("saving them", () => {
     const { api } = mountIntegration();
     ipc.saveSessionTitleSettings.mockImplementation(async (sessionTitle) => ({ sessionTitle, results: [] }));
     await api.saveSessionTitle((draft) => (draft.perAgent.codex = false));
+    expect(ipc.saveSessionTitleSettings.mock.calls[0][1].perAgent.codex).toBe(true);
     expect(api.sessionTitle.value.perAgent).toEqual({
       cursor: true,
       claude: true,
@@ -153,7 +160,9 @@ describe("saving them", () => {
     const { api } = mountIntegration(sessionTitleSettings({ enabled: false }));
     ipc.saveSessionTitleSettings.mockImplementation(async (sessionTitle) => ({ sessionTitle, results: [] }));
     await api.retrySessionTitle();
-    expect(ipc.saveSessionTitleSettings).toHaveBeenCalledWith(sessionTitleSettings({ enabled: false }), true);
+    expect(ipc.saveSessionTitleSettings).toHaveBeenCalledWith(
+      sessionTitleSettings({ enabled: false }), sessionTitleSettings({ enabled: false }), true,
+    );
   });
 });
 

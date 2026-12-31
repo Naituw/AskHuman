@@ -21,6 +21,7 @@ import {
   labels,
   optionalPreferences,
   proposedValue,
+  valuesEqual,
   wordingChanges,
   type Action,
   type Decision,
@@ -248,28 +249,25 @@ const values: Record<string, string> = {
   cmdEnter: "⌘ + Enter",
   enter: "Enter",
 };
-function display(value: Preference, key: string): string {
-  if (value == null) {
-    if (key === "sessionTitle.enabled" || key === "channels.autoActivation")
-      return tr("开启 · 跟随版本", "On · app default");
-    if (key === "general.historyLimit") return tr("2000 · 跟随版本", "2000 · app default");
-    return tr("跟随默认", "Default");
-  }
-  if (typeof value === "boolean")
-    return (
-      (value ? tr("开启", "On") : tr("关闭", "Off")) +
-      (key === "sessionTitle.enabled" || key === "channels.autoActivation"
-        ? tr(" · 已固定", " · explicit")
-        : "")
-    );
-  if (typeof value === "number" && key === "general.historyLimit")
-    return value === 0
+function display(value: Preference, row: PreferenceRow): string {
+  const concrete = value ?? row.defaultValue;
+  if (concrete == null) return tr("跟随默认", "Default");
+  const text = (s: string) => s === "" ? tr("无", "None") : zh.value ? (values[s] ?? s) : s;
+  let formatted: string;
+  if (typeof concrete === "boolean") formatted = concrete ? tr("开启", "On") : tr("关闭", "Off");
+  else if (typeof concrete === "number") {
+    formatted = concrete === 0 && row.key.endsWith("istoryLimit")
       ? tr("0（停止新增）", "0 (stop recording)")
-      : `${value}${tr(" · 已固定", " · explicit")}`;
-  if (Array.isArray(value)) return value.map((s, i) => i + 1 + ". " + s).join("\n") || tr("空列表", "Empty list");
-  if (typeof value === "object") return [display(value.style, key), value.customText].filter(Boolean).join("\n");
-  if (value === "") return tr("无", "None");
-  return zh.value ? (values[value] ?? String(value)) : String(value);
+      : String(concrete);
+  } else if (Array.isArray(concrete)) {
+    formatted = concrete.map((s, i) => i + 1 + ". " + s).join("\n") || tr("空列表", "Empty list");
+  } else if (typeof concrete === "object") {
+    const style = concrete.style == null ? tr("跟随默认", "Default") : text(concrete.style);
+    formatted = [style, concrete.customText].filter(Boolean).join("\n");
+  } else formatted = text(concrete);
+  if (value == null) return formatted + tr(" · 跟随版本", " · app default");
+  if (valuesEqual(value, row.defaultValue)) return formatted + tr(" · 已固定", " · explicit");
+  return formatted;
 }
 function warn(risk?: Impact) {
   if (risk?.blocked) return name(risk.blocked);
@@ -291,8 +289,8 @@ function change(r: PreferenceRow, event: Event) {
 }
 function previous(r: PreferenceRow, group: string) {
   return group === "folder"
-    ? r.candidates.map((c) => display(c.effective, r.key)).join(" / ") || "—"
-    : display(r.local, r.key);
+    ? r.candidates.map((c) => display(c.item.value, r)).join(" / ") || "—"
+    : display(r.local, r);
 }
 async function run(work: () => Promise<void>) {
   busy.value = true;
@@ -380,11 +378,12 @@ function apply() {
     if (result.stale?.length) {
       const stale = result.stale;
       useCloud.value = false;
-      const next = await preferenceSync({ op: "preview" });
+      const next = await preferenceSync({ op: "preview", mode: mode.value });
       compare(next);
-      notice.value =
-        tr("其余选择已应用。请重新核对以下变化项 ", "Other choices applied. Review changed settings ") +
-        stale.map(label).join(" · ");
+      const message = mode.value === "undo"
+        ? tr("未应用任何撤销。请重新核对以下变化项 ", "No undo changes were applied. Review changed settings ")
+        : tr("其余选择已应用。请重新核对以下变化项 ", "Other choices applied. Review changed settings ");
+      notice.value = message + stale.map(label).join(" · ");
     } else {
       close();
       if (!result.connected) notice.value = tr("已断开，文件夹中的副本仍保留。", "Disconnected. Shared copies remain.");
@@ -422,28 +421,13 @@ function refreshSetup() {
   });
 }
 function describe(r: PreferenceRow) {
-  const from = display(r.local, r.key);
+  const from = display(r.local, r);
   if (r.action === "same") return from;
-  if (mode.value) return from + " → " + display(r.candidates[0].effective, r.key);
-  const local = tr("本机", "Here");
-  if (r.key === "general.quickReplies" || r.key.toLowerCase().includes("collaborationstyle")) return "";
-  const summarize = (device: string, v: Preference) => {
-    if (r.key === "sessionTitle.enabled" || r.key === "channels.autoActivation") {
-      if (v == null) return device + tr("跟随版本开启", " on by default");
-      return device + (v ? tr("已开启", " on") : tr("已关闭", " off"));
-    }
-    if (typeof v === "boolean") return device + (v ? tr("已开启", " on") : tr("已关闭", " off"));
-    if (r.key === "general.historyLimit" && v == null) {
-      return device + tr("跟随版本保留 2000 条", " keeps 2000 by default");
-    }
-    if (r.key.endsWith("istoryLimit")) {
-      return device + (v === 0 ? tr("停止新增", " stops recording") : tr("保留 " + v + " 条", " keeps " + v));
-    }
-    return device + tr("为", " · ") + display(v, r.key);
-  };
-  return [summarize(local, r.local), ...r.candidates.map((c) => summarize(c.item.author, c.effective))].join(
-    tr("，", ", "),
-  );
+  if (mode.value) return from + " → " + display(r.candidates[0].item.value, r);
+  return [
+    tr("本机", "Here") + " · " + from,
+    ...r.candidates.map((c) => c.item.author + " · " + display(c.item.value, r)),
+  ].join(tr("，", ", "));
 }
 function guidance(r: PreferenceRow) {
   const warnings = r.candidates.map((c) => warn(c.impact)).filter(Boolean);
@@ -460,7 +444,7 @@ function guidance(r: PreferenceRow) {
 function source(r: PreferenceRow) {
   const saved = r.saved ? tr("本机配置已保存", "Saved locally") : tr("本机跟随版本", "App default");
   const shared = r.candidates.map((c) => c.item.author + " · " + date(c.item.at));
-  const common = r.hasBase ? tr("共同值", "Common value") + " · " + display(r.common, r.key) : "";
+  const common = r.hasBase ? tr("共同值", "Common value") + " · " + display(r.common, r) : "";
   return [saved, ...shared, common].filter(Boolean).join("\n");
 }
 function isText(r: PreferenceRow) {
@@ -730,8 +714,8 @@ function isText(r: PreferenceRow) {
             >
             <template #desc v-if="!isText(r)">
               <span :title="source(r)">{{ describe(r) }}</span>
-              <span v-if="r.resolves" class="sx-line"
-                >{{ tr("共同值", "Common value") }} · {{ display(r.common, r.key) }}</span
+              <span v-if="r.hasBase" class="sx-line"
+                >{{ tr("共同值", "Common value") }} · {{ display(r.common, r) }}</span
               >
             </template>
             <select
@@ -761,24 +745,24 @@ function isText(r: PreferenceRow) {
                 <option v-if="r.key === 'general.quickReplies' && r.candidates.length" value="merge">
                   {{ name("merge") }}
                 </option>
-                <option v-if="!r.resetImpact.blocked && r.reason !== 'version'" value="reset">
-                  {{ name("reset") }}
-                </option>
                 <option value="later">{{ name("later") }}</option>
               </template>
+              <option v-if="(r.action !== 'same' || r.saved) && !r.resetImpact.blocked && r.reason !== 'version'" value="reset">
+                {{ name("reset") }}
+              </option>
               <option value="pin">{{ name("pin") }}</option>
             </select>
             <template v-if="isText(r) || (joining && (impact(r)?.confirm || impact(r)?.blocked))" #below>
               <details v-if="isText(r)" :open="decisions[r.key].action === 'merge'">
                 <summary>{{ tr("查看内容", "Compare text") }}</summary>
                 <div v-if="r.hasBase" class="sx-row-sub">
-                  {{ tr("共同值", "Common value") }} · {{ display(r.common, r.key) }}
+                  {{ tr("共同值", "Common value") }} · {{ display(r.common, r) }}
                 </div>
-                <div class="sync-copy">{{ alias }}<br />{{ display(r.local, r.key) }}</div>
+                <div class="sync-copy">{{ alias }}<br />{{ display(r.local, r) }}</div>
                 <div v-for="(c, i) in r.candidates" :key="i" class="sync-copy">
-                  {{ c.item.author }}<br />{{ display(c.effective, r.key) }}
+                  {{ c.item.author }}<br />{{ display(c.item.value, r) }}
                   <div
-                    v-for="(line, n) in wordingChanges(r.local, c.effective)"
+                    v-for="(line, n) in wordingChanges(r.local, c.effective, r.defaultValue)"
                     :key="n"
                     :class="line.startsWith('+') ? 'added' : 'removed'"
                   >
@@ -828,7 +812,7 @@ function isText(r: PreferenceRow) {
               <span class="value"
                 >{{ previous(r, g.id)
                 }}<template v-if="!['pin', 'later'].includes(g.id)">
-                  → {{ display(proposed(r), r.key) }}</template
+                  → {{ display(proposed(r), r) }}</template
                 ></span
               >
             </template>
@@ -846,8 +830,8 @@ function isText(r: PreferenceRow) {
             mode === "restore"
               ? tr("只恢复本机并断开，共享目录不变。", "Restore here and disconnect. Shared files remain.")
               : tr(
-                  "撤销会作为新修改共享，已清理的历史无法恢复。",
-                  "Undo publishes a new change. Deleted history cannot be recovered.",
+                  "撤销会作为新修改共享，仅本机保留的偏好除外。已清理的历史无法恢复。",
+                  "Undo publishes a new change for unpinned preferences. Deleted history cannot be recovered.",
                 )
           }}
         </p>

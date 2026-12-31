@@ -73,6 +73,28 @@ describe("QuickRepliesCard", () => {
     expect(texts(empty.wrapper)).toEqual([]);
   });
 
+  it("follows external lists and resets without discarding an in-progress edit", async () => {
+    const { wrapper, config } = await setup(null);
+    config.value.general.quickReplies = [];
+    await flushPromises();
+    expect(texts(wrapper)).toEqual([]);
+    config.value.general.quickReplies = ["external"];
+    await flushPromises();
+    expect(texts(wrapper)).toEqual(["external"]);
+    const input = inputs(wrapper)[0];
+    input.element.value = "draft";
+    await input.trigger("input");
+    config.value.general.quickReplies = null;
+    await flushPromises();
+    expect(texts(wrapper)).toEqual(["draft"]);
+    expect(persist).not.toHaveBeenCalled();
+    await input.trigger("change");
+    expect(config.value.general.quickReplies).toEqual(["draft"]);
+    config.value.general.quickReplies = null;
+    await flushPromises();
+    expect(texts(wrapper)).toEqual(FACTORY.en);
+  });
+
   it("deletes a row with its cross and saves", async () => {
     const { wrapper, config } = await setup(["a", "b", "c"]);
     await wrapper.findAll('[data-testid="quick-reply-remove"]')[1].trigger("click");

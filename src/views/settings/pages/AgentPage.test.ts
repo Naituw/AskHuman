@@ -5,6 +5,7 @@ import { mount, type DOMWrapper, type VueWrapper } from "@vue/test-utils";
 import { nextTick, ref } from "vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../../i18n";
+import { setConfigValue } from "../../../lib/configPatch";
 import type { AgentId, AgentModeStatus, AppConfig } from "../../../lib/types";
 import {
   AGENT_DEFINITIONS as AGENTS,
@@ -44,10 +45,12 @@ vi.mock("../AgentProfilesSection.vue", () => ({ default: { template: '<div class
 
 function settingsContext(id: AgentId, status: AgentModeStatus, piVersionProbing = false) {
   const agent = AGENTS.find((candidate) => candidate.id === id)!;
+  const config = ref<AppConfig | null>(settings().config);
   return {
     isMac: true,
     supportsAgentTasks: ref(true),
-    config: ref<AppConfig | null>(settings().config),
+    config,
+    rebaseDedicated: (path: string, value: unknown) => setConfigValue(config.value!, path, value),
     route: ref({ page: "agents", child: id as string }),
     navigate: vi.fn(),
     revealLabel: "Reveal",

@@ -24,7 +24,7 @@ import SSeg from "./shell/SSeg.vue";
 import SSwitch from "./shell/SSwitch.vue";
 
 const { t } = useI18n();
-const { config, persist, modeBusy } = useSettingsContext();
+const { config, acceptExternalValue, persist, modeBusy } = useSettingsContext();
 
 const managing = computed(() => config.value?.antigravityDesktop?.manageSidecars ?? false);
 const launchPreference = computed(
@@ -87,7 +87,7 @@ async function refreshLaunch() {
     if (disposed || current !== launchGeneration) return;
     launchStatus.value = result;
     // Reconcile only this preference; other settings may contain unsaved edits.
-    if (config.value?.antigravityDesktop) config.value.antigravityDesktop.launchPreference = result.preference;
+    if (config.value?.antigravityDesktop) acceptExternalValue("antigravityDesktop.launchPreference", result.preference);
     launchError.value = "";
   } catch (e) {
     if (!disposed && current === launchGeneration) {

@@ -5015,8 +5015,8 @@ pub struct SettingsPayload {
 
 /// Per-secret edit intent sent by the settings page on save. The secret value never round-trips
 /// through the config object; it is carried only here (and only for `set`).
-#[derive(Deserialize, Default)]
-#[serde(tag = "kind", rename_all = "lowercase")]
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(tag = "kind", rename_all = "camelCase")]
 pub enum SecretAction {
     /// Keep the stored secret as-is (the user did not touch the field).
     #[default]
@@ -5024,7 +5024,10 @@ pub enum SecretAction {
     /// Replace the stored secret with `value`.
     Set { value: String },
     /// Delete the stored secret from the keychain.
-    Clear,
+    Clear {
+        #[serde(default)]
+        strict: bool,
+    },
 }
 
 #[derive(Deserialize, Default)]
@@ -5036,6 +5039,23 @@ pub struct SecretActions {
     slack_bot_token: SecretAction,
     slack_app_token: SecretAction,
     ios_broker_password: SecretAction,
+}
+
+impl SecretActions {
+    fn into_edits(self) -> [crate::config_store::SecretEdit; 6] {
+        use crate::secrets;
+        [
+            secret_edit(secrets::ACCOUNT_DINGTALK_SECRET, self.dingding_secret),
+            secret_edit(secrets::ACCOUNT_FEISHU_SECRET, self.feishu_secret),
+            secret_edit(secrets::ACCOUNT_TELEGRAM_TOKEN, self.telegram_token),
+            secret_edit(secrets::ACCOUNT_SLACK_BOT_TOKEN, self.slack_bot_token),
+            secret_edit(secrets::ACCOUNT_SLACK_APP_TOKEN, self.slack_app_token),
+            secret_edit(
+                secrets::ACCOUNT_IOS_BROKER_PASSWORD,
+                self.ios_broker_password,
+            ),
+        ]
+    }
 }
 
 #[tauri::command]
@@ -5111,23 +5131,7 @@ pub async fn get_settings_fast() -> Result<FastSettingsPayload, String> {
 
 #[tauri::command]
 pub async fn get_settings_secret_presence() -> Result<SecretsPresent, String> {
-    blocking_command(|| {
-        // Only a plaintext migration can rewrite config.json. Serialize it with saves so
-        // it cannot restore a stale theme or language after an early edit.
-        let disk = redact_settings_secrets(&mut AppConfig::load_without_secrets());
-        let _lock = if disk != SecretsPresent::default() && !crate::secrets::writes_disabled() {
-            Some(
-                crate::file_lock::FileLock::exclusive(
-                    &crate::paths::config_file().with_extension("lock"),
-                )
-                .map_err(|error| error.to_string())?,
-            )
-        } else {
-            None
-        };
-        Ok(redact_settings_secrets(&mut AppConfig::load()))
-    })
-    .await
+    blocking_command(|| Ok(redact_settings_secrets(&mut AppConfig::load()))).await
 }
 
 /// The factory quick replies in both interface languages: the settings card shows them as the list
@@ -5147,63 +5151,78 @@ pub fn quick_reply_defaults() -> QuickReplyDefaults {
     }
 }
 
-// A local setting can change via the CLI while this form is open, even without preference sync.
-fn keep_unedited_window_design(config: &mut AppConfig, previous: &AppConfig, changed: &[String]) {
-    if !changed.iter().any(|key| key == "general.newWindowDesign") {
-        config.general.new_window_design = previous.general.new_window_design;
+fn validate_tasks_lifecycle(config: &AppConfig) -> Result<(), String> {
+    if config.agent_tasks.enabled
+        && config.general.daemon_lifecycle != crate::config::DaemonLifecycleMode::KeepAlive
+    {
+        return Err("agentTasks.enabled requires general.daemonLifecycle = keepalive".into());
     }
+    Ok(())
 }
 
-// Keep sparse defaults unpinned on unrelated saves and prevent stale drafts from overwriting CLI edits.
-fn preserve_sparse_defaults(
-    config: &mut AppConfig,
-    previous: &AppConfig,
-    changed: Option<&[String]>,
-) {
-    let edited = |key: &str| changed.is_none_or(|keys| keys.iter().any(|k| k == key));
-    if !edited("general.historyLimit")
-        || previous.general.history_limit() == config.general.history_limit()
-    {
-        config.general.history_limit = previous.general.history_limit;
+fn prepare_settings_save(
+    ops: Vec<crate::config_store::ConfigPatchOp>,
+) -> Result<(Vec<crate::config_store::ConfigPatchOp>, bool), String> {
+    use crate::config_store::{self, ConfigPatchOp};
+
+    crate::development::routing::require_config_writes()?;
+    let mut effective_ops = Vec::with_capacity(ops.len());
+    for op in ops {
+        let mut validated = config_store::validate_leaf_op(&op, false)?;
+        if config_store::is_dedicated_settings_path(validated.path()) {
+            return Err("dedicated settings must use their own save command".into());
+        }
+        if config_store::is_secret_path(validated.path()) {
+            return Err("secrets must be updated via secretActions".into());
+        }
+        if let ConfigPatchOp::Set { path, value } = &mut validated {
+            if path == "general.quickReplies" {
+                let list: Vec<String> =
+                    serde_json::from_value(value.take()).expect("validated quick replies");
+                *value = serde_json::json!(crate::config::sanitize_quick_replies(&list));
+            }
+        }
+        effective_ops.push(validated);
     }
-    if !edited("channels.autoActivation")
-        || previous.channels.auto_activation() == config.channels.auto_activation()
-    {
-        config.channels.auto_activation = previous.channels.auto_activation;
+
+    let enabling_agent_tasks = effective_ops.iter().any(|op| {
+        matches!(op, ConfigPatchOp::Set { path, value } if path == "agentTasks.enabled" && value == true)
+    });
+    if enabling_agent_tasks {
+        let keepalive = ConfigPatchOp::Set {
+            path: "general.daemonLifecycle".into(),
+            value: serde_json::json!("keepalive"),
+        };
+        if !effective_ops.contains(&keepalive) {
+            effective_ops.push(keepalive);
+        }
     }
+
+    // Preview the same patch that will be revalidated against the latest config under lock.
+    let (before, provisional) =
+        config_store::preflight_ops(&effective_ops, false, |_, provisional| {
+            validate_tasks_lifecycle(provisional)
+        })?;
+    // The daemon also needs to be ready when turning off an existing Cursor guard.
+    let needs_daemon = enabling_agent_tasks
+        || crate::cursor_desktop::configured(&before.cursor_desktop)
+        || crate::cursor_desktop::configured(&provisional.cursor_desktop);
+    Ok((effective_ops, needs_daemon))
 }
 
 #[tauri::command]
 pub async fn save_settings(
     app: AppHandle,
-    mut config: AppConfig,
+    ops: Vec<crate::config_store::ConfigPatchOp>,
     secret_actions: SecretActions,
-    changed_preferences: Option<Vec<String>>,
 ) -> Result<(), String> {
-    let (config, cursor_runtime_needed) = blocking_command(move || {
-        crate::development::routing::require_config_writes()?;
-        // The menu holds a handful of one-line replies: what the settings page sent is cut to that.
-        if let Some(list) = config.general.quick_replies.as_deref() {
-            config.general.quick_replies = Some(crate::config::sanitize_quick_replies(list));
-        }
-        let cursor_runtime_needed = crate::cursor_desktop::configured(&config.cursor_desktop)
-            || crate::cursor_desktop::configured(&AppConfig::load_without_secrets().cursor_desktop);
-        Ok((config, cursor_runtime_needed))
-    })
-    .await?;
-    if cursor_runtime_needed {
+    let (ops, needs_daemon) = blocking_command(move || prepare_settings_save(ops)).await?;
+    if needs_daemon {
         crate::client::ensure_running()
             .await
             .map_err(|error| error.to_string())?;
     }
-    let (general, agent_tasks_enabled) =
-        blocking_command(move || save_settings_sync(config, secret_actions, changed_preferences))
-            .await?;
-    if agent_tasks_enabled {
-        crate::client::ensure_running()
-            .await
-            .map_err(|e| e.to_string())?;
-    }
+    let general = blocking_command(move || save_settings_sync(ops, secret_actions)).await?;
     // Notify open popups only after the daemon is ready.
     let _ = app.emit("settings-updated", &general);
     // Sync GUI Host and running daemon immediately instead of waiting for OS file-watcher latency.
@@ -5229,112 +5248,79 @@ pub async fn save_settings(
 }
 
 fn save_settings_sync(
-    mut config: AppConfig,
+    ops: Vec<crate::config_store::ConfigPatchOp>,
     secret_actions: SecretActions,
-    changed_preferences: Option<Vec<String>>,
-) -> Result<(crate::config::GeneralConfig, bool), String> {
-    if config.agent_tasks.enabled {
-        config.general.daemon_lifecycle = crate::config::DaemonLifecycleMode::KeepAlive;
-        crate::integrations::login_item::sync_daemon(true).map_err(|e| e.to_string())?;
+) -> Result<crate::config::GeneralConfig, String> {
+    use crate::config_store::{self, SecretOp};
+
+    let secret_edits = secret_actions.into_edits();
+    if ops.is_empty()
+        && secret_edits
+            .iter()
+            .all(|edit| edit.op == SecretOp::Unchanged)
+    {
+        return Ok(AppConfig::load_without_secrets().general.for_display());
     }
-    let cursor_bg_changed = {
-        let _lock = crate::file_lock::FileLock::exclusive(
-            &crate::paths::config_file().with_extension("lock"),
-        )
-        .map_err(|error| error.to_string())?;
-        let previous = AppConfig::try_load_without_secrets().map_err(|error| error.to_string())?;
-        keep_unedited_window_design(
-            &mut config,
-            &previous,
-            changed_preferences.as_deref().unwrap_or_default(),
-        );
-        preserve_sparse_defaults(&mut config, &previous, changed_preferences.as_deref());
-        if let Some(changed) = changed_preferences {
-            crate::preferences_sync::keep_unedited(&mut config, &previous, &changed)?;
-        }
-        let cursor_bg_changed = previous
-            .cursor_desktop
-            .suppress_background_completion_follow_up
-            != config
-                .cursor_desktop
-                .suppress_background_completion_follow_up;
-        let prev_new_window_design = previous.general.new_window_design;
-        let saved = previous.general;
-        config.general.collaboration_style = saved.collaboration_style;
-        config.general.collaboration_style_custom_text = saved.collaboration_style_custom_text;
-        config.general.agent_collaboration_styles = saved.agent_collaboration_styles;
-        // Session title settings have their own save, which also refreshes the Agents'
-        // instructions; a settings window opened before that must not write its copy back.
-        config.session_title = previous.session_title;
-        config.agent_collaboration = previous.agent_collaboration.sanitize();
-        if config.general.new_window_design != prev_new_window_design {
-            crate::integrations::inbox_launcher::sync(config.general.new_window_design)
-                .map_err(|e| e.to_string())?;
-        }
-        // Unchanged secrets must retain their on-disk value, including plaintext fallbacks.
-        apply_secret_action(
-            &mut config.channels.dingding.client_secret,
-            &previous.channels.dingding.client_secret,
-            crate::secrets::ACCOUNT_DINGTALK_SECRET,
-            secret_actions.dingding_secret,
-        );
-        apply_secret_action(
-            &mut config.channels.feishu.app_secret,
-            &previous.channels.feishu.app_secret,
-            crate::secrets::ACCOUNT_FEISHU_SECRET,
-            secret_actions.feishu_secret,
-        );
-        apply_secret_action(
-            &mut config.channels.telegram.bot_token,
-            &previous.channels.telegram.bot_token,
-            crate::secrets::ACCOUNT_TELEGRAM_TOKEN,
-            secret_actions.telegram_token,
-        );
-        apply_secret_action(
-            &mut config.channels.slack.bot_token,
-            &previous.channels.slack.bot_token,
-            crate::secrets::ACCOUNT_SLACK_BOT_TOKEN,
-            secret_actions.slack_bot_token,
-        );
-        apply_secret_action(
-            &mut config.channels.slack.app_token,
-            &previous.channels.slack.app_token,
-            crate::secrets::ACCOUNT_SLACK_APP_TOKEN,
-            secret_actions.slack_app_token,
-        );
-        apply_secret_action(
-            &mut config.channels.ios.password,
-            &previous.channels.ios.password,
-            crate::secrets::ACCOUNT_IOS_BROKER_PASSWORD,
-            secret_actions.ios_broker_password,
-        );
-        let was_remembering = previous.channels.popup.remember_size;
-        let remember = config.channels.popup.remember_size;
-        if was_remembering && !remember {
-            crate::app::popup_size::flush_pending_geometry();
-        }
-        config
-            .save_to(&crate::paths::config_file())
-            .map_err(|e| e.to_string())?;
-        if !was_remembering && remember {
+
+    crate::preferences_sync::ensure_override_base_migrated()?;
+    let outcome = {
+        let path = crate::paths::config_file();
+        let _lock = crate::file_lock::FileLock::exclusive(&path.with_extension("lock"))
+            .map_err(|error| error.to_string())?;
+        let outcome = config_store::edit_raw_locked(
+            &path,
+            true,
+            false,
+            &ops,
+            &secret_edits,
+            false,
+            |before, provisional| {
+                validate_tasks_lifecycle(provisional)?;
+                if provisional.agent_tasks.enabled {
+                    crate::integrations::login_item::sync_daemon(true)
+                        .map_err(|e| e.to_string())?;
+                }
+                if provisional.general.new_window_design != before.general.new_window_design {
+                    crate::integrations::inbox_launcher::sync(
+                        provisional.general.new_window_design,
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+                if before.channels.popup.remember_size && !provisional.channels.popup.remember_size
+                {
+                    crate::app::popup_size::flush_pending_geometry();
+                }
+                Ok(())
+            },
+        )?;
+
+        // Keep geometry updates ordered under config.lock -> geometry io_lock -> uistate.lock.
+        let before = &outcome.before.channels.popup;
+        let after = &outcome.after.channels.popup;
+        if !before.remember_size && after.remember_size {
             crate::app::popup_size::discard_pending_geometry();
         }
-        let edited_width = ((previous.channels.popup.width - config.channels.popup.width).abs()
-            > f64::EPSILON)
-            .then_some(config.channels.popup.width);
-        let edited_height = ((previous.channels.popup.height - config.channels.popup.height).abs()
-            > f64::EPSILON)
-            .then_some(config.channels.popup.height);
+        let edited_width =
+            ((before.width - after.width).abs() > f64::EPSILON).then_some(after.width);
+        let edited_height =
+            ((before.height - after.height).abs() > f64::EPSILON).then_some(after.height);
         if edited_width.is_some() || edited_height.is_some() {
-            // Keep Settings save and geometry override ordered under config.lock -> uistate.lock.
             crate::app::popup_size::override_remembered_main_size(edited_width, edited_height);
         }
-        cursor_bg_changed
+        outcome
     };
-    if cursor_bg_changed {
+    if outcome
+        .before
+        .cursor_desktop
+        .suppress_background_completion_follow_up
+        != outcome
+            .after
+            .cursor_desktop
+            .suppress_background_completion_follow_up
+    {
         crate::cursor_desktop::sync_protection_artifacts();
     }
-    Ok((config.general.for_display(), config.agent_tasks.enabled))
+    Ok(outcome.after.general.for_display())
 }
 
 /// 权限授权管理面板（spec codex-permission-remember §6.3）：设置前端唯一入口，全部操作
@@ -6385,21 +6371,15 @@ pub async fn fork_task_launch(
 }
 
 /// Apply one secret's edit intent to the in-memory config field before persisting.
-fn apply_secret_action(field: &mut String, previous: &str, account: &str, action: SecretAction) {
-    match action {
-        SecretAction::Unchanged => previous.clone_into(field),
-        SecretAction::Set { value } => {
-            if value.is_empty() || crate::secrets::set(account, &value).is_ok() {
-                field.clear();
-            } else {
-                *field = value;
-            }
-        }
-        SecretAction::Clear => {
-            let _ = crate::secrets::delete(account);
-            field.clear();
-        }
-    }
+/// The store executes the edit only after the entire patch has passed validation.
+fn secret_edit(account: &'static str, action: SecretAction) -> crate::config_store::SecretEdit {
+    use crate::config_store::{SecretEdit, SecretOp};
+    let op = match action {
+        SecretAction::Unchanged => SecretOp::Unchanged,
+        SecretAction::Set { value } => SecretOp::Set(value),
+        SecretAction::Clear { strict } => SecretOp::Clear { strict },
+    };
+    SecretEdit { account, op }
 }
 
 /// Resolve the secret to use for a test/detect call. The settings form sends an empty secret when
@@ -6544,6 +6524,24 @@ pub fn collaboration_style_apply_integrations() -> Result<(), String> {
     }
 }
 
+/// Build integration edits from the latest strict snapshot. Release both locks before refreshing
+/// agent files, since the integration writers acquire their own mutation lock.
+fn edit_integration_settings(
+    build_ops: impl FnOnce(&AppConfig) -> Vec<crate::config_store::ConfigPatchOp>,
+) -> Result<(AppConfig, AppConfig), String> {
+    use crate::config_store::edit_raw_locked_with;
+
+    crate::development::routing::require_config_writes()?;
+    crate::preferences_sync::ensure_override_base_migrated()?;
+    let _integration_lock = crate::integrations::mutation_lock::IntegrationMutationLock::acquire()
+        .map_err(|error| format!("{error:#}"))?;
+    let path = crate::paths::config_file();
+    let _config_lock = crate::file_lock::FileLock::exclusive(&path.with_extension("lock"))
+        .map_err(|error| error.to_string())?;
+    let outcome = edit_raw_locked_with(&path, true, false, build_ops, &[], false, |_, _| Ok(()))?;
+    Ok((outcome.before, outcome.after))
+}
+
 /// Merge a scoped preference into the latest config before updating the affected carriers.
 #[tauri::command]
 pub async fn save_collaboration_style(
@@ -6569,38 +6567,43 @@ fn save_collaboration_style_sync(
     if kind.is_none() && style.is_none() {
         return Err("a default collaboration style is required".to_string());
     }
-    let (before, after) = {
-        let _integration_lock =
-            crate::integrations::mutation_lock::IntegrationMutationLock::acquire()
-                .map_err(|error| format!("{error:#}"))?;
-        let _config_lock = crate::file_lock::FileLock::exclusive(
-            &crate::paths::config_file().with_extension("lock"),
-        )
-        .map_err(|error| error.to_string())?;
-        let before = AppConfig::load_without_secrets();
-        let mut after = before.clone();
-        if let Some(kind) = kind {
-            let preference = after
-                .general
-                .agent_collaboration_styles
-                .entry(kind.as_str().to_string())
-                .or_default();
-            preference.style = style;
-            if let Some(text) = custom_text {
-                preference.custom_text = Some(text);
-            }
-        } else {
-            after.general.collaboration_style = style.unwrap();
-            if let Some(text) = custom_text {
-                after.general.collaboration_style_custom_text = text;
-            }
+    let retry = retry.unwrap_or(false);
+    let (before, after) = edit_integration_settings(|before| {
+        use crate::config_store::ConfigPatchOp::{Remove, Set};
+        use serde_json::json;
+
+        // A retry refreshes the saved preference, even if the open form has gone stale.
+        if retry {
+            return Vec::new();
         }
-        // This snapshot came directly from disk and already has the persisted secret representation.
-        after
-            .save_to(&crate::paths::config_file())
-            .map_err(|error| error.to_string())?;
-        (before, after)
-    };
+        let (path, text_path) = if let Some(kind) = kind {
+            let entry = format!("general.agentCollaborationStyles.{}", kind.as_str());
+            (format!("{entry}.style"), format!("{entry}.customText"))
+        } else {
+            (
+                "general.collaborationStyle".into(),
+                "general.collaborationStyleCustomText".into(),
+            )
+        };
+        let mut ops = vec![match style {
+            Some(style) => Set {
+                path,
+                value: json!(style),
+            },
+            None => Remove { path },
+        }];
+        if let Some(text) = custom_text.filter(|text| {
+            kind.is_some()
+                || style == Some(crate::config::CollaborationStyle::Custom)
+                || text != &before.general.collaboration_style_custom_text
+        }) {
+            ops.push(Set {
+                path: text_path,
+                value: json!(text),
+            });
+        }
+        ops
+    })?;
     let targets: Vec<_> = AgentKind::ALL
         .into_iter()
         .filter(|candidate| {
@@ -6617,7 +6620,7 @@ fn save_collaboration_style_sync(
         .filter(|&candidate| {
             crate::prompts::collaboration_section(&before, Some(candidate))
                 != crate::prompts::collaboration_section(&after, Some(candidate))
-                || retry.unwrap_or(false)
+                || retry
         })
         .collect();
     Ok(CollaborationStyleSaved {
@@ -6686,37 +6689,45 @@ fn save_agent_collaboration_settings_sync(
 #[tauri::command]
 pub async fn save_session_title_settings(
     settings: crate::config::SessionTitleConfig,
+    previous: Option<crate::config::SessionTitleConfig>,
     retry: Option<bool>,
 ) -> Result<SessionTitleSaved, String> {
-    blocking_command(move || save_session_title_settings_sync(settings, retry)).await
+    blocking_command(move || save_session_title_settings_sync(settings, previous, retry)).await
 }
 
 fn save_session_title_settings_sync(
     settings: crate::config::SessionTitleConfig,
+    previous: Option<crate::config::SessionTitleConfig>,
     retry: Option<bool>,
 ) -> Result<SessionTitleSaved, String> {
-    crate::development::routing::require_config_writes()?;
-    let (before, after) = {
-        let _integration_lock =
-            crate::integrations::mutation_lock::IntegrationMutationLock::acquire()
-                .map_err(|error| format!("{error:#}"))?;
-        let _config_lock = crate::file_lock::FileLock::exclusive(
-            &crate::paths::config_file().with_extension("lock"),
-        )
-        .map_err(|error| error.to_string())?;
-        let before = AppConfig::load_without_secrets();
-        let mut after = before.clone();
-        after.session_title = settings;
-        // Saving a sibling switch or retrying the integration is not a choice of the master switch.
-        if before.session_title.enabled() == after.session_title.enabled() {
-            after.session_title.enabled = before.session_title.enabled;
+    let (before, after) = edit_integration_settings(|before| {
+        let base = previous.unwrap_or_else(|| before.session_title.clone().for_display());
+        let mut ops = Vec::new();
+        let mut changed = |key: &str, old: bool, new: bool| {
+            if old != new {
+                ops.push(crate::config_store::ConfigPatchOp::Set {
+                    path: format!("sessionTitle.{key}"),
+                    value: serde_json::json!(new),
+                });
+            }
+        };
+        changed("enabled", base.enabled(), settings.enabled());
+        changed("syncTerminal", base.sync_terminal, settings.sync_terminal);
+        changed("syncNative", base.sync_native, settings.sync_native);
+        changed(
+            "recordHistory",
+            base.record_history,
+            settings.record_history,
+        );
+        for kind in crate::agents::AgentKind::ALL {
+            changed(
+                &format!("perAgent.{}", kind.as_str()),
+                base.per_agent.get(kind),
+                settings.per_agent.get(kind),
+            );
         }
-        // This snapshot came directly from disk and already has the persisted secret representation.
-        after
-            .save_to(&crate::paths::config_file())
-            .map_err(|error| error.to_string())?;
-        (before, after)
-    };
+        ops
+    })?;
     let targets = if retry.unwrap_or(false) {
         crate::agents::AgentKind::ALL.to_vec()
     } else {
@@ -8413,6 +8424,9 @@ pub struct IosConnectionFields {
 #[tauri::command]
 pub fn ios_connection_import(text: String) -> Result<IosConnectionFields, String> {
     let connection = crate::ios::connstr::Connection::decode(&text)?;
+    if connection.port == 0 && connection.ws_port == 0 {
+        return Err("at least one of port or wsPort must be non-zero".to_string());
+    }
     Ok(IosConnectionFields {
         host: connection.host,
         port: connection.port,
@@ -9312,6 +9326,7 @@ mod tests {
     #[tokio::test]
     async fn get_settings_fast_redacts_fallbacks_and_early_saves_preserve_them() {
         use crate::onboarding::testutil;
+        use serde_json::json;
         if !testutil::in_child() {
             return testutil::run_in_child(
                 module_path!(),
@@ -9320,14 +9335,16 @@ mod tests {
         }
         testutil::throwaway_home();
         assert!(crate::secrets::writes_disabled());
-        let mut disk = AppConfig::default();
-        disk.channels.dingding.client_secret = "fixture-ding".into();
-        disk.channels.feishu.app_secret = "fixture-feishu".into();
-        disk.channels.telegram.bot_token = "fixture-telegram".into();
-        disk.channels.slack.bot_token = "fixture-slack-bot".into();
-        disk.channels.slack.app_token = "fixture-slack-app".into();
-        disk.channels.ios.password = "fixture-ios".into();
-        disk.save_to(&crate::paths::config_file()).unwrap();
+        let path = crate::paths::config_file();
+        let mut raw = json!({"channels": {
+            "dingding": {"clientSecret":"fixture-ding"},
+            "feishu": {"appSecret":"fixture-feishu"},
+            "telegram": {"botToken":"fixture-telegram"},
+            "slack": {"botToken":"fixture-slack-bot", "appToken":"fixture-slack-app"},
+            "ios": {"password":"fixture-ios"}
+        }});
+        crate::config_store::write_raw_to(&path, &raw).unwrap();
+        let disk = AppConfig::load_without_secrets();
 
         let mut fast = get_settings_fast().await.unwrap();
         let json = serde_json::to_value(&fast).unwrap();
@@ -9345,8 +9362,11 @@ mod tests {
             serde_json::to_value(&full.config).unwrap()
         );
 
-        fast.config.general.theme = ThemeMode::Dark;
-        save_settings_sync(fast.config, SecretActions::default(), None).unwrap();
+        save_settings_sync(
+            vec![set_setting("general.theme", json!("dark"))],
+            SecretActions::default(),
+        )
+        .unwrap();
         let saved = AppConfig::load_without_secrets();
         assert_eq!(saved.general.theme, ThemeMode::Dark);
         assert_eq!(
@@ -9355,6 +9375,8 @@ mod tests {
         );
         let flags = get_settings_secret_presence().await.unwrap();
         assert!(flags == full.secrets_present);
+        raw["general"] = json!({"theme":"dark"});
+        assert_eq!(crate::config_store::read_raw_strict_at(&path).unwrap(), raw);
         let flags = serde_json::to_value(flags).unwrap();
         assert_eq!(flags.as_object().unwrap().len(), 6);
         assert!(flags
@@ -9364,15 +9386,14 @@ mod tests {
             .all(|value| value == true));
 
         save_settings_sync(
-            full.config,
+            vec![],
             SecretActions {
-                telegram_token: SecretAction::Clear,
+                telegram_token: SecretAction::Clear { strict: false },
                 slack_bot_token: SecretAction::Set {
                     value: "replacement".into(),
                 },
                 ..Default::default()
             },
-            None,
         )
         .unwrap();
         let channels = AppConfig::load_without_secrets().channels;
@@ -9433,50 +9454,210 @@ mod tests {
         );
     }
 
-    #[test]
-    fn unrelated_settings_save_preserves_a_cli_window_design_change() {
-        let mut disk = AppConfig::default();
-        disk.general.new_window_design = false;
-        let mut form = AppConfig::default();
-        keep_unedited_window_design(&mut form, &disk, &["general.theme".into()]);
-        assert!(!form.general.new_window_design);
-        form.general.new_window_design = true;
-        keep_unedited_window_design(&mut form, &disk, &["general.newWindowDesign".into()]);
-        assert!(form.general.new_window_design);
+    fn set_setting(path: &str, value: serde_json::Value) -> crate::config_store::ConfigPatchOp {
+        crate::config_store::ConfigPatchOp::Set {
+            path: path.into(),
+            value,
+        }
     }
 
     #[test]
-    fn save_settings_keeps_sparse_defaults_unpinned_and_preserves_cli_edits() {
-        let disk = AppConfig::default();
-        let mut form = disk.clone().for_display();
-        form.general.theme = ThemeMode::Dark;
-        preserve_sparse_defaults(&mut form, &disk, None);
-        assert_eq!(form.general.history_limit, None);
-        assert_eq!(form.channels.auto_activation, None);
-
-        // Stale draft must not overwrite a CLI edit omitted from changed_preferences.
-        let mut cli_disk = AppConfig::default();
-        cli_disk.general.history_limit = Some(500);
-        cli_disk.channels.auto_activation = Some(false);
-        let mut stale = AppConfig::default().for_display();
-        preserve_sparse_defaults(&mut stale, &cli_disk, Some(&["general.theme".into()]));
-        assert_eq!(stale.general.history_limit, Some(500));
-        assert_eq!(stale.channels.auto_activation, Some(false));
-
-        // Explicit edits in changed_preferences apply cleanly.
-        let mut edited = AppConfig::default().for_display();
-        edited.general.history_limit = Some(1000);
-        edited.channels.auto_activation = Some(false);
-        preserve_sparse_defaults(
-            &mut edited,
-            &disk,
-            Some(&[
-                "general.historyLimit".into(),
-                "channels.autoActivation".into(),
-            ]),
+    fn settings_secret_actions_keep_clear_compatible_and_forward_strict_imports() {
+        use crate::config_store::SecretOp;
+        use crate::secrets;
+        let actions: SecretActions = serde_json::from_value(serde_json::json!({
+            "telegramToken": {"kind":"clear"},
+            "slackBotToken": {"kind":"set","value":"replacement"},
+            "iosBrokerPassword": {"kind":"clear","strict":true}
+        }))
+        .unwrap();
+        let edits: HashMap<_, _> = actions
+            .into_edits()
+            .into_iter()
+            .map(|edit| (edit.account, edit.op))
+            .collect();
+        assert_eq!(edits[secrets::ACCOUNT_DINGTALK_SECRET], SecretOp::Unchanged);
+        assert_eq!(edits[secrets::ACCOUNT_FEISHU_SECRET], SecretOp::Unchanged);
+        assert_eq!(edits[secrets::ACCOUNT_SLACK_APP_TOKEN], SecretOp::Unchanged);
+        assert_eq!(
+            edits[secrets::ACCOUNT_TELEGRAM_TOKEN],
+            SecretOp::Clear { strict: false }
         );
-        assert_eq!(edited.general.history_limit, Some(1000));
-        assert_eq!(edited.channels.auto_activation, Some(false));
+        assert_eq!(
+            edits[secrets::ACCOUNT_SLACK_BOT_TOKEN],
+            SecretOp::Set("replacement".into())
+        );
+        assert_eq!(
+            edits[secrets::ACCOUNT_IOS_BROKER_PASSWORD],
+            SecretOp::Clear { strict: true }
+        );
+    }
+
+    #[test]
+    fn settings_secret_presence_leaves_plaintext_migration_locking_to_load() {
+        // The isolated target withholds the keychain. The config tests exercise successful
+        // migration with a fake store, which can only acquire the lock if this caller does not.
+        let body = include_str!("commands.rs")
+            .split_once("pub async fn get_settings_secret_presence(")
+            .unwrap()
+            .1
+            .split_once("\n}")
+            .unwrap()
+            .0;
+        assert!(body.contains("AppConfig::load()"));
+        assert!(!body.contains("FileLock"));
+    }
+
+    #[test]
+    fn settings_preflight_rejects_dedicated_secret_and_non_leaf_edits() {
+        use crate::config_store::ConfigPatchOp::Remove;
+        use serde_json::json;
+
+        for path in [
+            "general.collaborationStyle",
+            "general.collaborationStyleCustomText",
+            "general.agentCollaborationStyles.pi",
+            "agentCollaboration.enabled",
+            "sessionTitle.perAgent.codex",
+        ] {
+            assert_eq!(
+                prepare_settings_save(vec![Remove { path: path.into() }]).unwrap_err(),
+                "dedicated settings must use their own save command"
+            );
+        }
+        for spec in crate::config::SECRET_SPECS {
+            assert_eq!(
+                prepare_settings_save(vec![set_setting(spec.account, json!("direct"))])
+                    .unwrap_err(),
+                "secrets must be updated via secretActions"
+            );
+        }
+        for path in [
+            "general",
+            "channels",
+            "channels.ios",
+            "agentTasks.launchCommands",
+            "future.key",
+        ] {
+            assert!(prepare_settings_save(vec![Remove { path: path.into() }]).is_err());
+        }
+        assert!(prepare_settings_save(vec![set_setting("channels.ios", json!({}))]).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_settings_keeps_sparse_defaults_unpinned_and_preserves_cli_edits() {
+        use crate::config_store::{self, ConfigPatchOp};
+        use crate::onboarding::testutil;
+        use serde_json::json;
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "save_settings_keeps_sparse_defaults_unpinned_and_preserves_cli_edits",
+            );
+        }
+        testutil::throwaway_home();
+        let path = crate::paths::config_file();
+        let raw = || config_store::read_raw_strict_at(&path).unwrap();
+        let saved = save_settings_sync(vec![], SecretActions::default()).unwrap();
+        assert_eq!(
+            saved.history_limit,
+            Some(crate::config::DEFAULT_HISTORY_LIMIT)
+        );
+        assert!(!path.exists() && !path.with_extension("lock").exists());
+
+        let (ops, needs_daemon) =
+            prepare_settings_save(vec![set_setting("general.theme", json!("dark"))]).unwrap();
+        assert!(!needs_daemon);
+        save_settings_sync(ops, SecretActions::default()).unwrap();
+        assert_eq!(raw(), json!({"general":{"theme":"dark"}}));
+
+        let (ops, _) = prepare_settings_save(vec![
+            set_setting("general.quickReplies", json!(["  one  ", " ", "two"])),
+            set_setting("channels.popup.windowMode", json!("merged")),
+        ])
+        .unwrap();
+        // A different writer commits between Settings preflight and the locked save.
+        let latest = json!({
+            "general":{"theme":"dark","newWindowDesign":false,"historyLimit":500,"future":1},
+            "channels":{"autoActivation":false},
+            "future":{"enabled":true}
+        });
+        config_store::write_raw_to(&path, &latest).unwrap();
+        let saved = save_settings_sync(ops, SecretActions::default()).unwrap();
+        assert!(!saved.new_window_design);
+        assert_eq!(saved.history_limit, Some(500));
+        let mut expected = latest.clone();
+        expected["general"]["quickReplies"] = json!(["one", "two"]);
+        expected["channels"]["popup"] = json!({"windowMode":"merged"});
+        assert_eq!(raw(), expected);
+
+        let (ops, _) = prepare_settings_save(vec![
+            set_setting("general.quickReplies", json!(null)),
+            ConfigPatchOp::Remove {
+                path: "channels.popup.windowMode".into(),
+            },
+        ])
+        .unwrap();
+        save_settings_sync(ops, SecretActions::default()).unwrap();
+        assert_eq!(raw(), latest);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn settings_validate_before_secret_edits_and_enforce_agent_task_keepalive() {
+        use crate::config_store;
+        use crate::onboarding::testutil;
+        use serde_json::json;
+        use std::os::unix::fs::MetadataExt;
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "settings_validate_before_secret_edits_and_enforce_agent_task_keepalive",
+            );
+        }
+        testutil::throwaway_home();
+        assert!(crate::secrets::writes_disabled());
+        let path = crate::paths::config_file();
+        let raw = || config_store::read_raw_strict_at(&path).unwrap();
+        let original = json!({"channels":{"ios":{"password":"fixture-ios"}}});
+        config_store::write_raw_to(&path, &original).unwrap();
+        let clear = || SecretActions {
+            ios_broker_password: SecretAction::Clear { strict: true },
+            ..Default::default()
+        };
+
+        let inode = std::fs::metadata(&path).unwrap().ino();
+        let invalid = vec![set_setting("channels.ios.port", json!("invalid"))];
+        assert!(prepare_settings_save(invalid.clone()).is_err());
+        assert!(!path.with_extension("lock").exists());
+        assert!(save_settings_sync(invalid, clear()).is_err());
+        assert_eq!(raw(), original);
+        assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode);
+
+        // Another save enables tasks after an activity-mode change has passed preflight.
+        let activity = vec![set_setting("general.daemonLifecycle", json!("activity"))];
+        let (pending, _) = prepare_settings_save(activity.clone()).unwrap();
+        let (ops, needs_daemon) =
+            prepare_settings_save(vec![set_setting("agentTasks.enabled", json!(true))]).unwrap();
+        assert!(needs_daemon);
+        assert_eq!(raw(), original);
+        save_settings_sync(ops, SecretActions::default()).unwrap();
+        let mut enabled = original;
+        enabled["agentTasks"] = json!({"enabled":true});
+        enabled["general"] = json!({"daemonLifecycle":"keepalive"});
+        assert_eq!(raw(), enabled);
+
+        let inode = std::fs::metadata(&path).unwrap().ino();
+        let error = "agentTasks.enabled requires general.daemonLifecycle = keepalive";
+        assert_eq!(prepare_settings_save(activity).unwrap_err(), error);
+        assert_eq!(save_settings_sync(pending, clear()).unwrap_err(), error);
+        assert_eq!(raw(), enabled);
+        assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode);
+
+        save_settings_sync(vec![], clear()).unwrap();
+        enabled.as_object_mut().unwrap().remove("channels");
+        assert_eq!(raw(), enabled);
     }
 
     #[test]
@@ -9997,38 +10178,19 @@ mod tests {
     fn session_title_settings_save_and_refresh_only_the_instructions_they_change() {
         use crate::config::SessionTitleConfig;
         use crate::integrations::agent_rules::{self, AgentTarget, Variant};
-        const CHILD: &str = "ASKHUMAN_TEST_SESSION_TITLE_SETTINGS_CHILD";
+        use crate::onboarding::testutil;
+        use serde_json::json;
+        use std::os::unix::fs::MetadataExt;
         const RULE: &str = "name the conversation by ";
-        if std::env::var_os(CHILD).is_none() {
-            let root = tempfile::tempdir().unwrap();
-            let root_path = root.path().canonicalize().unwrap();
-            let result = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "commands::tests::session_title_settings_save_and_refresh_only_the_instructions_they_change",
-                    "--nocapture",
-                ])
-                .env(CHILD, "1")
-                .env("HOME", &root_path)
-                // The child's own sandbox replaces any inherited target, which would pin its
-                // paths to the real account.
-                .env(
-                    crate::development::routing::TARGET_ENV,
-                    crate::development::testkit::isolated_target_json(&root_path.join("state")),
-                )
-                .output()
-                .unwrap();
-            assert!(
-                result.status.success(),
-                "stdout: {}\nstderr: {}",
-                String::from_utf8_lossy(&result.stdout),
-                String::from_utf8_lossy(&result.stderr)
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "session_title_settings_save_and_refresh_only_the_instructions_they_change",
             );
-            return;
         }
-        AppConfig::default()
-            .save_to(&crate::paths::config_file())
-            .unwrap();
+        testutil::throwaway_home();
+        let path = crate::paths::config_file();
+        let raw = || crate::config_store::read_raw_strict_at(&path).unwrap();
         agent_rules::install_variant_unlocked(AgentTarget::Cursor, Variant::Cli).unwrap();
         crate::integrations::grok_skill::install().unwrap();
         let cursor_file = crate::paths::cursor_rule_file();
@@ -10048,23 +10210,23 @@ mod tests {
         };
 
         // Other switches must not turn the displayed default into a permanent preference.
-        let mut settings = SessionTitleConfig::default().for_display();
+        let initial = SessionTitleConfig::default().for_display();
+        let mut settings = initial.clone();
         settings.record_history = false;
-        let saved = save_session_title_settings_sync(settings, None).unwrap();
+        let saved =
+            save_session_title_settings_sync(settings, Some(initial.clone()), None).unwrap();
         assert!(saved.results.is_empty());
         assert_eq!(saved.session_title.enabled, Some(true));
-        assert_eq!(
-            AppConfig::load_without_secrets().session_title.enabled,
-            None
-        );
+        assert_eq!(raw(), json!({"sessionTitle":{"recordHistory":false}}));
 
-        // The master switch off removes the rule from every integrated Agent and is stored.
+        // A second form changes only the master switch from its earlier baseline.
         let off = SessionTitleConfig {
             enabled: Some(false),
             ..SessionTitleConfig::default()
         };
-        let saved = save_session_title_settings_sync(off, None).unwrap();
+        let saved = save_session_title_settings_sync(off, Some(initial), None).unwrap();
         assert_eq!(saved.session_title.enabled, Some(false));
+        assert!(!saved.session_title.record_history);
         assert_eq!(applied(&saved), ["cursor", "grok"]);
         assert!(!has_rule(&cursor_file) && !has_rule(&grok_file));
         assert_eq!(
@@ -10078,7 +10240,7 @@ mod tests {
             enabled: Some(true),
             ..Default::default()
         };
-        let saved = save_session_title_settings_sync(on, None).unwrap();
+        let saved = save_session_title_settings_sync(on, None, None).unwrap();
         assert_eq!(applied(&saved), ["cursor", "grok"]);
         assert!(has_rule(&cursor_file) && has_rule(&grok_file));
         assert_eq!(
@@ -10092,7 +10254,8 @@ mod tests {
             ..Default::default()
         };
         one_off.per_agent.cursor = false;
-        let saved = save_session_title_settings_sync(one_off, None).unwrap();
+        let saved = save_session_title_settings_sync(one_off, None, None).unwrap();
+        assert_eq!(raw()["sessionTitle"]["perAgent"], json!({"cursor":false}));
         assert_eq!(applied(&saved), ["cursor"]);
         assert!(!has_rule(&cursor_file));
         assert!(has_rule(&grok_file));
@@ -10101,14 +10264,98 @@ mod tests {
         let mut quiet = AppConfig::load_without_secrets().session_title;
         quiet.sync_terminal = false;
         quiet.record_history = false;
-        let saved = save_session_title_settings_sync(quiet, None).unwrap();
+        let saved = save_session_title_settings_sync(quiet, None, None).unwrap();
         assert!(saved.results.is_empty());
         let stored = AppConfig::load_without_secrets().session_title;
         assert!(!stored.sync_terminal && !stored.record_history && stored.sync_native);
 
-        // Retry refreshes every integrated Agent again.
-        let retried = save_session_title_settings_sync(stored, Some(true)).unwrap();
+        // Retry refreshes all integrations without replacing a newer edit or the file itself.
+        let mut latest = raw();
+        latest["sessionTitle"]["syncNative"] = json!(false);
+        crate::config_store::write_raw_to(&path, &latest).unwrap();
+        let inode = std::fs::metadata(&path).unwrap().ino();
+        let retried =
+            save_session_title_settings_sync(stored.clone(), Some(stored), Some(true)).unwrap();
         assert_eq!(applied(&retried), ["cursor", "grok"]);
+        assert!(!retried.session_title.sync_native);
+        assert_eq!(raw(), latest);
+        assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn global_collaboration_style_omits_untouched_custom_text() {
+        use crate::config::CollaborationStyle;
+        use crate::config_store;
+        use crate::onboarding::testutil;
+        use serde_json::json;
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "global_collaboration_style_omits_untouched_custom_text",
+            );
+        }
+        testutil::throwaway_home();
+        let path = crate::paths::config_file();
+        let save = |style, text| {
+            save_collaboration_style_sync(None, Some(style), text, None).unwrap();
+            config_store::read_raw_strict_at(&path).unwrap()
+        };
+        for text in [None, Some(String::new())] {
+            config_store::write_raw_to(&path, &json!({})).unwrap();
+            assert_eq!(
+                save(CollaborationStyle::Autonomous, text),
+                json!({"general":{"collaborationStyle":"autonomous"}})
+            );
+        }
+        assert_eq!(
+            save(CollaborationStyle::Custom, Some(String::new())),
+            json!({"general":{"collaborationStyle":"custom","collaborationStyleCustomText":""}})
+        );
+        let draft = save(CollaborationStyle::Autonomous, Some("draft".into()));
+        assert_eq!(draft["general"]["collaborationStyleCustomText"], "draft");
+        assert_eq!(save(CollaborationStyle::Autonomous, None), draft);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn collaboration_style_changes_and_resets_preserve_unknown_agent_fields() {
+        use crate::config::CollaborationStyle;
+        use crate::config_store;
+        use crate::onboarding::testutil;
+        use serde_json::json;
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "collaboration_style_changes_and_resets_preserve_unknown_agent_fields",
+            );
+        }
+        testutil::throwaway_home();
+        let path = crate::paths::config_file();
+        let config =
+            |entry: serde_json::Value| json!({"general":{"agentCollaborationStyles":{"pi":entry}}});
+        let raw = || config_store::read_raw_strict_at(&path).unwrap();
+        config_store::write_raw_to(&path, &config(json!({"style":"aligned","future":true})))
+            .unwrap();
+        let save = |style, text| {
+            save_collaboration_style_sync(Some("pi".into()), style, text, None).unwrap();
+        };
+        save(Some(CollaborationStyle::Autonomous), None);
+        assert_eq!(raw(), config(json!({"style":"autonomous","future":true})));
+        save(None, None);
+        assert_eq!(raw(), config(json!({"future":true})));
+
+        save(Some(CollaborationStyle::Custom), Some(String::new()));
+        assert_eq!(
+            raw(),
+            config(json!({"style":"custom","customText":"","future":true}))
+        );
+        save(None, None);
+        assert_eq!(raw(), config(json!({"customText":"","future":true})));
+
+        config_store::write_raw_to(&path, &config(json!({"style":null,"future":true}))).unwrap();
+        save(None, None);
+        assert_eq!(raw(), config(json!({"future":true})));
     }
 
     #[cfg(unix)]
@@ -10116,38 +10363,43 @@ mod tests {
     fn collaboration_style_scopes_preserve_preferences_and_carriers() {
         use crate::config::CollaborationStyle;
         use crate::integrations::agent_rules::{self, AgentTarget, Variant};
-        const CHILD: &str = "ASKHUMAN_TEST_AGENT_STYLE_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            let root = tempfile::tempdir().unwrap();
-            let root_path = root.path().canonicalize().unwrap();
-            let result = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "commands::tests::collaboration_style_scopes_preserve_preferences_and_carriers",
-                    "--nocapture",
-                ])
-                .env(CHILD, "1")
-                .env("HOME", &root_path)
-                // The child's own sandbox replaces any inherited target, which would pin its
-                // paths to the real account.
-                .env(
-                    crate::development::routing::TARGET_ENV,
-                    crate::development::testkit::isolated_target_json(&root_path.join("state")),
-                )
-                .output()
-                .unwrap();
-            assert!(
-                result.status.success(),
-                "stdout: {}\nstderr: {}",
-                String::from_utf8_lossy(&result.stdout),
-                String::from_utf8_lossy(&result.stderr)
+        use crate::onboarding::testutil;
+        use serde_json::json;
+        use std::os::unix::fs::MetadataExt;
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "collaboration_style_scopes_preserve_preferences_and_carriers",
             );
-            return;
         }
-        let mut config = AppConfig::default();
-        config.general.collaboration_style = CollaborationStyle::Custom;
-        config.general.collaboration_style_custom_text = "default A".to_string();
-        config.save_to(&crate::paths::config_file()).unwrap();
+        testutil::throwaway_home();
+        let path = crate::paths::config_file();
+        let raw = || crate::config_store::read_raw_strict_at(&path).unwrap();
+        save_collaboration_style_sync(
+            None,
+            Some(CollaborationStyle::Custom),
+            Some("default A".into()),
+            None,
+        )
+        .unwrap();
+        let global = json!({"general":{
+            "collaborationStyle":"custom","collaborationStyleCustomText":"default A"
+        }});
+        assert_eq!(raw(), global);
+        save_collaboration_style_sync(
+            Some("pi".into()),
+            Some(CollaborationStyle::Autonomous),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            raw()["general"]["agentCollaborationStyles"]["pi"]["style"],
+            "autonomous"
+        );
+        save_collaboration_style_sync(Some("pi".into()), None, None, None).unwrap();
+        assert_eq!(raw(), global);
+
         agent_rules::install_variant_unlocked(AgentTarget::Cursor, Variant::Cli).unwrap();
         crate::integrations::grok_skill::install().unwrap();
         let codex_file = crate::paths::codex_agents_md();
@@ -10202,6 +10454,29 @@ mod tests {
             .unwrap()
             .contains("default B"));
         save_collaboration_style_sync(Some("codex".to_string()), None, None, None).unwrap();
+        let inherited = raw();
+        assert_eq!(
+            inherited,
+            json!({"general":{
+                "collaborationStyle":"custom","collaborationStyleCustomText":"default B",
+                "agentCollaborationStyles":{"codex":{"customText":"codex only"}}
+            }})
+        );
+        let inode = std::fs::metadata(&path).unwrap().ino();
+        let retry = save_collaboration_style_sync(
+            Some("codex".into()),
+            Some(CollaborationStyle::Custom),
+            Some("stale text".into()),
+            Some(true),
+        )
+        .unwrap();
+        assert!(retry.results[0].applied);
+        assert_eq!(
+            retry.general.agent_collaboration_styles["codex"].style,
+            None
+        );
+        assert_eq!(raw(), inherited);
+        assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode);
         let config = AppConfig::load_without_secrets();
         assert_eq!(
             config.general.agent_collaboration_styles["codex"]

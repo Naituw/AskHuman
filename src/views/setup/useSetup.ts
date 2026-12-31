@@ -75,7 +75,12 @@ export function stepOf(page: SetupPage): SetupStep {
 export type CapabilityKey = "lifecycle" | "permission" | "stop" | "askQuestion";
 
 export function createSetup(initialPage: SetupPage = "agents") {
-  const core = createCore();
+  /** The channel whose detail form is open; `null` = the list. */
+  const detail = ref<ChannelId | null>(null);
+  const core = createCore(true, () => detail.value
+    ? [`channels.${detail.value}.`]
+    : ["general.menuBarIcon", "general.daemonLifecycle", "agentTasks.enabled", "agentTasks.terminal"],
+  );
   const page = ref<SetupPage>(initialPage);
   // The remote page shows each channel's state, so the channel health is polled while it is showing.
   const channels = useChannels(core, computed(() => page.value === "remote"));
@@ -197,8 +202,8 @@ export function createSetup(initialPage: SetupPage = "agents") {
     try {
       if (styleChanged.value) {
         const saved = await saveCollaborationStyle(null, style.value);
-        cfg.general.collaborationStyle = saved.general.collaborationStyle;
-        cfg.general.collaborationStyleCustomText = saved.general.collaborationStyleCustomText;
+        core.rebaseDedicated("general.collaborationStyle", saved.general.collaborationStyle);
+        core.rebaseDedicated("general.collaborationStyleCustomText", saved.general.collaborationStyleCustomText);
         styleBaseline.value = style.value;
         const errors = saved.results.filter((result) => result.error);
         if (errors.length) throw new Error(errors.map((result) => `${result.agent}: ${result.error}`).join("\n"));
@@ -239,8 +244,6 @@ export function createSetup(initialPage: SetupPage = "agents") {
 
   // ===== Page 2: Remote answering =====
   const channelRows = ref<SetupChannelStatus[]>([]);
-  /** The channel whose detail form is open; `null` = the list. */
-  const detail = ref<ChannelId | null>(null);
   const savingChannel = ref(false);
   const channelSavedId = ref<ChannelId | null>(null);
   const channelSaveError = ref<"missing" | string | null>(null);
@@ -279,10 +282,7 @@ export function createSetup(initialPage: SetupPage = "agents") {
    * gateway's state and phones. Called when the remote page opens and when the window gets focus
    * again (the person comes back from the Settings window); never on a timer.
    *
-   * Only the `channels.ios` part of this window's copy is replaced. The rest of the copy may hold
-   * what the person is typing into an IM form, and every save of this window writes the whole copy
-   * back: a copy that still said "iOS off" would turn off a channel the person has just turned on
-   * in Settings.
+   * Refresh only the iOS tile so an unfinished IM form keeps its draft.
    */
   async function refreshIos() {
     const read = ++iosReads;
@@ -293,9 +293,7 @@ export function createSetup(initialPage: SetupPage = "agents") {
       /* keep what this window has */
     }
     if (read !== iosReads) return;
-    const cfg = core.config.value;
-    if (saved && cfg) {
-      cfg.channels.ios = saved.config.channels.ios;
+    if (saved && core.acceptExternalValue("channels.ios", saved.config.channels.ios)) {
       core.secretsPresent.value = {
         ...core.secretsPresent.value,
         iosBrokerPassword: saved.secretsPresent.iosBrokerPassword,
@@ -338,7 +336,7 @@ export function createSetup(initialPage: SetupPage = "agents") {
     return row?.enabled === true && row.configured;
   }
 
-  /** Save the credentials and turn the channel on; the same `persist()` as the settings page. */
+  /** Save the credentials and turn the selected channel on. */
   async function saveChannel(id: ChannelId) {
     const cfg = config.value;
     const def = channelDef(id);
@@ -354,7 +352,7 @@ export function createSetup(initialPage: SetupPage = "agents") {
     section.enabled = true;
     savingChannel.value = true;
     try {
-      await persist();
+      await core.persistWith({ scope: [`channels.${id}.`] });
       channelSavedId.value = id;
       await refreshChannelStatus();
     } catch (e) {
@@ -591,7 +589,7 @@ export function createSetup(initialPage: SetupPage = "agents") {
       await adoptSavedConfig();
       const cfg = config.value;
       if (!cfg) return;
-      if (status.value?.trayAvailable) {
+      if (status.value?.trayAvailable && choiceA.value !== null) {
         if (backgroundA.value) cfg.general.menuBarIcon = "always";
         else if (cfg.general.menuBarIcon === "always") cfg.general.menuBarIcon = "active";
       }
@@ -602,7 +600,7 @@ export function createSetup(initialPage: SetupPage = "agents") {
       if (choiceTasks.value === true && choiceTerminal.value !== null) {
         cfg.agentTasks.terminal = choiceTerminal.value;
       }
-      if (showBackgroundB.value) {
+      if (showBackgroundB.value && (choiceB.value !== null || choiceTasks.value === true)) {
         cfg.general.daemonLifecycle = keepRunning ? "keepalive" : "activity";
       }
       await persist();

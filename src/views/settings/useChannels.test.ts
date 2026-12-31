@@ -30,6 +30,7 @@ describe("channelCardState", () => {
       secretsReady: ref(true),
       secretsPresent: present,
       persist: vi.fn(async () => {}),
+      persistWith: vi.fn(async () => {}),
     };
     wrapper = mount(
       defineComponent({

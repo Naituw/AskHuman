@@ -7,6 +7,7 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { ref } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../../i18n";
+import { setConfigValue } from "../../../lib/configPatch";
 import { copyToClipboard } from "../../../lib/clipboard";
 import { saveAgentCollaborationSettings, type AntigravityLaunchStatus, type CursorLaunchStatus } from "../../../lib/ipc";
 import type { AgentKind, AgentTaskReadiness, AgentTaskTerminalStatus, AppConfig } from "../../../lib/types";
@@ -84,6 +85,7 @@ function mountPage(items: AgentTaskReadiness[] = AGENTS, options: MountOptions =
   } as unknown as AppConfig);
   const api = {
     config,
+    rebaseDedicated: (path: string, value: unknown) => setConfigValue(config.value, path, value),
     isMac: ref(options.mac ?? true),
     isWindows: ref(options.windows ?? false),
     limits: ref({ everydayIntegrationsReadOnly: options.readOnly ?? false }),

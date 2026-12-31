@@ -36,7 +36,10 @@ function makeConfig(overrides: Partial<AgentCollaborationConfig> = {}): AgentCol
 function mountCard(overrides: Partial<AgentCollaborationConfig> = {}, isMac = true) {
   const agentCollaboration = makeConfig(overrides);
   const config = ref({ agentCollaboration });
-  useSettingsContext.mockReturnValue({ config, isMac });
+  useSettingsContext.mockReturnValue({
+    config, isMac,
+    rebaseDedicated: (key: "agentCollaboration", value: AgentCollaborationConfig) => { config.value[key] = value; },
+  });
   const wrapper = mount(AgentCollaborationCard, { global: { plugins: [i18n] } });
   return { wrapper, config };
 }

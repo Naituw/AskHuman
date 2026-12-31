@@ -27,6 +27,7 @@ type Sound = { kind: "none" } | { kind: "default" } | { kind: "named"; names: st
 
 describe("PopupPage", () => {
   const persist = vi.fn(async () => {});
+  const unsetPath = vi.fn(async () => {});
   const flushSettings = vi.fn(async () => true);
   const actions = {
     stepWidth: vi.fn(),
@@ -90,6 +91,7 @@ describe("PopupPage", () => {
       embedded: opts.embedded ?? false,
       isMac: opts.mac ?? true,
       persist,
+      unsetPath,
       flushSettings,
       ...actions,
       glassSupported: ref(opts.glass ?? false),
@@ -116,6 +118,7 @@ describe("PopupPage", () => {
   beforeEach(() => {
     i18n.global.locale.value = "en";
     persist.mockClear();
+    unsetPath.mockClear();
     flushSettings.mockClear();
     openTestPopup.mockReset();
     openInbox.mockReset();
@@ -421,7 +424,8 @@ describe("PopupPage", () => {
 
         await dismiss.trigger("click");
         expect(config.value.channels.popup.windowMode).toBe("merged");
-        expect(persist).toHaveBeenCalledTimes(1);
+        expect(unsetPath).toHaveBeenCalledWith("channels.popup.windowMode");
+        expect(persist).not.toHaveBeenCalled();
         expect(wrapper.find('[data-testid="window-mode-retired-notice"]').exists()).toBe(false);
         wrapper.unmount();
       },

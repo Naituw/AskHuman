@@ -1,11 +1,12 @@
 //! `AskHuman channel <list|set|enable|disable|test|detect|help>` —— IM 渠道配置主入口。
 //! 强引导（终端无 flag → 交互向导）+ 可脚本（带 flag → 非交互；密钥仅 env/file/stdin，不进 argv）。
-//! 复用 `commands.rs` 的 *_test / *_detect_* 与 `config.rs` 的 load/save（密钥经 save 入钥匙串）。
 
 use super::cfgio::{self, SecretSource};
 use super::ios_cmd;
 use crate::config::AppConfig;
+use crate::config_store::{self, ConfigPatchOp, SecretEdit, SecretOp};
 use crate::i18n::{err_prefix, Lang};
+use serde_json::Value;
 use std::collections::HashMap;
 use std::process::exit;
 
@@ -248,121 +249,104 @@ fn parse_port(value: &str, lang: Lang) -> Result<u16, String> {
     })
 }
 
+fn set_field(name: &str, field: &str, value: impl Into<Value>) -> ConfigPatchOp {
+    ConfigPatchOp::Set {
+        path: format!("channels.{name}.{field}"),
+        value: value.into(),
+    }
+}
+
 fn apply_flags(name: &str, mut pf: ParsedFlags, lang: Lang) -> Result<(), String> {
-    let mut cfg = AppConfig::load_without_secrets();
-    match name {
-        "telegram" => {
-            let c = &mut cfg.channels.telegram;
-            if let Some(e) = pf.enabled {
-                c.enabled = e;
-            }
-            if let Some(v) = pf.values.remove("chat-id") {
-                c.chat_id = v;
-            }
-            if let Some(v) = pf.values.remove("api-base-url") {
-                c.api_base_url = v;
-            }
-            if let Some(src) = pf.secrets.remove("bot-token") {
-                c.bot_token = cfgio::read_secret(&src, lang)?;
-            }
-        }
-        "dingding" => {
-            let c = &mut cfg.channels.dingding;
-            if let Some(e) = pf.enabled {
-                c.enabled = e;
-            }
-            if let Some(v) = pf.values.remove("client-id") {
-                c.client_id = v;
-            }
-            if let Some(v) = pf.values.remove("user-id") {
-                c.user_id = v;
-            }
-            if let Some(v) = pf.values.remove("card-template-id") {
-                c.card_template_id = v;
-            }
-            if let Some(v) = pf.values.remove("inline-small-text") {
-                c.inline_small_text = cfgio::parse_bool(&v)?;
-            }
-            if let Some(v) = pf.values.remove("convert-text-to-docx") {
-                c.convert_text_to_docx = cfgio::parse_bool(&v)?;
-            }
-            if let Some(src) = pf.secrets.remove("client-secret") {
-                c.client_secret = cfgio::read_secret(&src, lang)?;
+    use crate::secrets::*;
+    let stdin_count = pf
+        .secrets
+        .values()
+        .filter(|src| matches!(src, SecretSource::Stdin))
+        .count();
+    if stdin_count > 1 {
+        return Err(cfgio::t(
+            lang,
+            "only one flag may read from stdin",
+            "最多只能有一个参数从标准输入读取",
+        ));
+    }
+    let mut ops = Vec::new();
+    let mut secrets = Vec::new();
+    // Explicit flags override the connection string, including its password.
+    if name == "ios" {
+        if let Some(src) = pf.secrets.remove("connection") {
+            let (connection, password) =
+                ios_cmd::connection_edits(&cfgio::read_secret(&src, lang)?)?;
+            ops.extend(connection);
+            if !pf.secrets.contains_key("password") {
+                secrets.push(password);
             }
         }
-        "feishu" => {
-            let c = &mut cfg.channels.feishu;
-            if let Some(e) = pf.enabled {
-                c.enabled = e;
-            }
-            if let Some(v) = pf.values.remove("app-id") {
-                c.app_id = v;
-            }
-            if let Some(v) = pf.values.remove("open-id") {
-                c.open_id = v;
-            }
-            if let Some(v) = pf.values.remove("base-url") {
-                c.base_url = v;
-            }
-            if let Some(src) = pf.secrets.remove("app-secret") {
-                c.app_secret = cfgio::read_secret(&src, lang)?;
-            }
-        }
-        "slack" => {
-            let c = &mut cfg.channels.slack;
-            if let Some(e) = pf.enabled {
-                c.enabled = e;
-            }
-            if let Some(v) = pf.values.remove("user-id") {
-                c.user_id = v;
-            }
-            if let Some(src) = pf.secrets.remove("bot-token") {
-                c.bot_token = cfgio::read_secret(&src, lang)?;
-            }
-            if let Some(src) = pf.secrets.remove("app-token") {
-                c.app_token = cfgio::read_secret(&src, lang)?;
-            }
-        }
-        "ios" => {
-            // A connection string is applied first, so explicit flags still override its parts.
-            if let Some(src) = pf.secrets.remove("connection") {
-                let text = cfgio::read_secret(&src, lang)?;
-                ios_cmd::apply_connection(&mut cfg, &text)?;
-            }
-            let c = &mut cfg.channels.ios;
-            if let Some(e) = pf.enabled {
-                c.enabled = e;
-            }
-            if let Some(v) = pf.values.remove("host") {
-                c.host = v;
-            }
-            if let Some(v) = pf.values.remove("port") {
-                c.port = parse_port(&v, lang)?;
-            }
-            if let Some(v) = pf.values.remove("ws-port") {
-                c.ws_port = parse_port(&v, lang)?;
-            }
-            if c.port == 0 && c.ws_port == 0 {
-                return Err(cfgio::t(
-                    lang,
-                    "at least one of --port or --ws-port must be non-zero",
-                    "--port 和 --ws-port 至少要有一个不为 0",
-                ));
-            }
-            if let Some(v) = pf.values.remove("username") {
-                c.username = v;
-            }
-            if let Some(v) = pf.values.remove("relay-url") {
-                c.relay_url = v;
-            }
-            if let Some(v) = pf.values.remove("mac-name") {
-                c.mac_name = v;
-            }
-            if let Some(src) = pf.secrets.remove("password") {
-                c.password = cfgio::read_secret(&src, lang)?;
-            }
-        }
+    }
+    if let Some(enabled) = pf.enabled {
+        ops.push(set_field(name, "enabled", enabled));
+    }
+    type Flag = (&'static str, &'static str);
+    let (fields, credentials): (&[Flag], &[Flag]) = match name {
+        "telegram" => (
+            &[("chat-id", "chatId"), ("api-base-url", "apiBaseUrl")],
+            &[("bot-token", ACCOUNT_TELEGRAM_TOKEN)],
+        ),
+        "dingding" => (
+            &[
+                ("client-id", "clientId"),
+                ("user-id", "userId"),
+                ("card-template-id", "cardTemplateId"),
+                ("inline-small-text", "inlineSmallText"),
+                ("convert-text-to-docx", "convertTextToDocx"),
+            ],
+            &[("client-secret", ACCOUNT_DINGTALK_SECRET)],
+        ),
+        "feishu" => (
+            &[
+                ("app-id", "appId"),
+                ("open-id", "openId"),
+                ("base-url", "baseUrl"),
+            ],
+            &[("app-secret", ACCOUNT_FEISHU_SECRET)],
+        ),
+        "slack" => (
+            &[("user-id", "userId")],
+            &[
+                ("bot-token", ACCOUNT_SLACK_BOT_TOKEN),
+                ("app-token", ACCOUNT_SLACK_APP_TOKEN),
+            ],
+        ),
+        "ios" => (
+            &[
+                ("host", "host"),
+                ("port", "port"),
+                ("ws-port", "wsPort"),
+                ("username", "username"),
+                ("relay-url", "relayUrl"),
+                ("mac-name", "macName"),
+            ],
+            &[("password", ACCOUNT_IOS_BROKER_PASSWORD)],
+        ),
         _ => unreachable!(),
+    };
+    for &(flag, field) in fields {
+        if let Some(input) = pf.values.remove(flag) {
+            let value = match field {
+                "port" | "wsPort" => Value::from(parse_port(&input, lang)?),
+                "inlineSmallText" | "convertTextToDocx" => Value::Bool(cfgio::parse_bool(&input)?),
+                _ => Value::String(input),
+            };
+            ops.push(set_field(name, field, value));
+        }
+    }
+    for &(flag, account) in credentials {
+        if let Some(src) = pf.secrets.remove(flag) {
+            secrets.push(cfgio::explicit_secret_edit(
+                account,
+                cfgio::read_secret(&src, lang)?,
+            ));
+        }
     }
     // 残留未识别选项 → 报错（避免静默忽略拼写错误的字段）。
     let mut leftover: Vec<String> = pf.values.keys().cloned().collect();
@@ -375,12 +359,32 @@ fn apply_flags(name: &str, mut pf: ParsedFlags, lang: Lang) -> Result<(), String
             &format!("{name} 不支持的选项: {}", leftover.join(", ")),
         ));
     }
-    cfg.save().map_err(|e| e.to_string())?;
+    save_channel(name, &ops, &secrets, lang)?;
     print_line(&cfgio::t(
         lang,
         &format!("{name} updated"),
         &format!("{name} 已更新"),
     ));
+    Ok(())
+}
+
+fn save_channel(
+    name: &str,
+    ops: &[ConfigPatchOp],
+    secrets: &[SecretEdit],
+    lang: Lang,
+) -> Result<(), String> {
+    if name == "ios" {
+        config_store::preflight_ops(ops, false, |_, after| {
+            ios_cmd::validate_broker_ports(&after.channels.ios, lang)
+        })?;
+    }
+    config_store::edit_raw(ops, secrets, false, |_, after| {
+        if name == "ios" {
+            ios_cmd::validate_broker_ports(&after.channels.ios, lang)?;
+        }
+        Ok(())
+    })?;
     Ok(())
 }
 
@@ -396,9 +400,12 @@ fn toggle(args: &[String], on: bool, lang: Lang) -> Result<(), String> {
         )
     })?;
     let canonical = canon(name, lang)?;
-    let mut cfg = AppConfig::load_without_secrets();
-    set_enabled(&mut cfg, canonical, on);
-    cfg.save().map_err(|e| e.to_string())?;
+    config_store::edit_raw(
+        &[set_field(canonical, "enabled", on)],
+        &[],
+        false,
+        |_, _| Ok(()),
+    )?;
     let word = if on {
         cfgio::t(lang, "enabled", "已启用")
     } else {
@@ -419,7 +426,7 @@ pub(crate) fn test(args: &[String], lang: Lang) -> Result<(), String> {
         )
     })?;
     let canonical = canon(name, lang)?;
-    let cfg = AppConfig::load();
+    let cfg = AppConfig::load_without_secrets();
     let res: Result<String, String> = cfgio::block_on(async {
         match canonical {
             "telegram" => {
@@ -512,7 +519,7 @@ pub(crate) fn detect(args: &[String], lang: Lang) -> Result<(), String> {
         ));
     }
 
-    let cfg = AppConfig::load();
+    let cfg = AppConfig::load_without_secrets();
     // 第一步：校验凭据并取识别码。
     let code = cfgio::block_on(async {
         match canonical {
@@ -600,14 +607,12 @@ pub(crate) fn detect(args: &[String], lang: Lang) -> Result<(), String> {
                 true,
             )?);
     if do_save {
-        let mut c = AppConfig::load_without_secrets();
-        match canonical {
-            "dingding" => c.channels.dingding.user_id = id.clone(),
-            "feishu" => c.channels.feishu.open_id = id.clone(),
-            "slack" => c.channels.slack.user_id = id.clone(),
-            _ => {}
-        }
-        c.save().map_err(|e| e.to_string())?;
+        config_store::edit_raw(
+            &[set_field(canonical, field_label, id)],
+            &[],
+            false,
+            |_, _| Ok(()),
+        )?;
         eprintln!("{}", cfgio::t(lang, "saved", "已保存"));
     }
     Ok(())
@@ -625,8 +630,13 @@ pub(crate) fn wizard_for_setup(name: &str, lang: Lang) -> Result<(), String> {
     wizard_inner(name, lang, true)
 }
 
+/// Compare typed answers with the values shown before prompting, including Enter-to-keep.
+fn wizard_change(name: &str, field: &str, initial: &Value, answer: Value) -> Option<ConfigPatchOp> {
+    (initial[field] != answer).then(|| set_field(name, field, answer))
+}
+
 fn wizard_inner(name: &str, lang: Lang, enable_by_default: bool) -> Result<(), String> {
-    let mut cfg = AppConfig::load();
+    let cfg = AppConfig::load_without_secrets();
     eprintln!(
         "{}",
         cfgio::t(
@@ -636,89 +646,70 @@ fn wizard_inner(name: &str, lang: Lang, enable_by_default: bool) -> Result<(), S
         )
     );
 
-    match name {
-        "telegram" => {
-            let c = &mut cfg.channels.telegram;
-            c.enabled = yes_no(
-                &cfgio::t(lang, "Enable this channel?", "启用该渠道?"),
-                c.enabled || enable_by_default,
-            )?;
-            c.chat_id = cfgio::prompt_line("chatId", &c.chat_id)?;
-            c.api_base_url = cfgio::prompt_line("apiBaseUrl", &c.api_base_url)?;
-            prompt_secret_into(&mut c.bot_token, "botToken", lang)?;
-        }
-        "dingding" => {
-            let c = &mut cfg.channels.dingding;
-            c.enabled = yes_no(
-                &cfgio::t(lang, "Enable this channel?", "启用该渠道?"),
-                c.enabled || enable_by_default,
-            )?;
-            c.client_id = cfgio::prompt_line("clientId", &c.client_id)?;
-            c.user_id = cfgio::prompt_line("userId", &c.user_id)?;
-            c.card_template_id = cfgio::prompt_line("cardTemplateId", &c.card_template_id)?;
-            c.permission_confirm_card_template_id = cfgio::prompt_line(
-                "permissionConfirmCardTemplateId",
-                &c.permission_confirm_card_template_id,
-            )?;
-            prompt_secret_into(&mut c.client_secret, "clientSecret", lang)?;
-        }
-        "feishu" => {
-            let c = &mut cfg.channels.feishu;
-            c.enabled = yes_no(
-                &cfgio::t(lang, "Enable this channel?", "启用该渠道?"),
-                c.enabled || enable_by_default,
-            )?;
-            c.app_id = cfgio::prompt_line("appId", &c.app_id)?;
-            c.open_id = cfgio::prompt_line("openId", &c.open_id)?;
-            c.base_url = cfgio::prompt_line("baseUrl", &c.base_url)?;
-            prompt_secret_into(&mut c.app_secret, "appSecret", lang)?;
-        }
-        "slack" => {
-            let c = &mut cfg.channels.slack;
-            c.enabled = yes_no(
-                &cfgio::t(lang, "Enable this channel?", "启用该渠道?"),
-                c.enabled || enable_by_default,
-            )?;
-            c.user_id = cfgio::prompt_line("userId", &c.user_id)?;
-            prompt_secret_into(&mut c.bot_token, "botToken", lang)?;
-            prompt_secret_into(&mut c.app_token, "appToken", lang)?;
-        }
-        "ios" => {
-            let c = &mut cfg.channels.ios;
-            c.enabled = yes_no(
-                &cfgio::t(lang, "Enable this channel?", "启用该渠道?"),
-                c.enabled || enable_by_default,
-            )?;
-            c.host = cfgio::prompt_line("host", &c.host)?;
-            c.port = parse_port(&cfgio::prompt_line("port", &c.port.to_string())?, lang)?;
-            c.ws_port = parse_port(&cfgio::prompt_line("wsPort", &c.ws_port.to_string())?, lang)?;
-            if c.port == 0 && c.ws_port == 0 {
-                return Err(cfgio::t(
-                    lang,
-                    "at least one of port or wsPort must be non-zero",
-                    "port 和 wsPort 至少要有一个不为 0",
-                ));
-            }
-            c.username = cfgio::prompt_line("username", &c.username)?;
-            prompt_secret_into(&mut c.password, "password", lang)?;
-            if !crate::config::effective_relay_url("").is_empty() {
-                eprintln!(
-                    "{}",
-                    cfgio::t(
-                        lang,
-                        "relayUrl: leave it empty to use the public push relay.",
-                        "relayUrl：留空即使用公共推送中继。",
-                    )
-                );
-            }
-            c.relay_url = cfgio::prompt_line("relayUrl", &c.relay_url)?;
-            c.mac_name =
-                cfgio::prompt_line(&cfgio::t(lang, "Device name", "设备名称"), &c.mac_name)?;
-        }
+    let enabled = yes_no(
+        &cfgio::t(lang, "Enable this channel?", "启用该渠道?"),
+        is_enabled(&cfg, name) || enable_by_default,
+    )?;
+    let values = cfg.to_complete_value();
+    let initial = &values["channels"][name];
+    let mut ops = Vec::new();
+    ops.extend(wizard_change(name, "enabled", initial, enabled.into()));
+    let mut secrets = Vec::new();
+    let fields: &[&str] = match name {
+        "telegram" => &["chatId", "apiBaseUrl", "botToken"],
+        "dingding" => &[
+            "clientId",
+            "userId",
+            "cardTemplateId",
+            "permissionConfirmCardTemplateId",
+            "clientSecret",
+        ],
+        "feishu" => &["appId", "openId", "baseUrl", "appSecret"],
+        "slack" => &["userId", "botToken", "appToken"],
+        "ios" => &[
+            "host", "port", "wsPort", "username", "password", "relayUrl", "macName",
+        ],
         _ => unreachable!(),
+    };
+    for &field in fields {
+        let path = format!("channels.{name}.{field}");
+        if let Some(account) = cfgio::secret_account(&path) {
+            secrets.push(prompt_secret(account, field, lang)?);
+            continue;
+        }
+        if field == "relayUrl" && !crate::config::effective_relay_url("").is_empty() {
+            eprintln!(
+                "{}",
+                cfgio::t(
+                    lang,
+                    "relayUrl: leave it empty to use the public push relay.",
+                    "relayUrl：留空即使用公共推送中继。",
+                )
+            );
+        }
+        let current = &initial[field];
+        let value = match field {
+            "port" | "wsPort" => {
+                let input = cfgio::prompt_line(field, &current.to_string())?;
+                Value::from(parse_port(&input, lang)?)
+            }
+            _ => {
+                let label = if field == "macName" {
+                    cfgio::t(lang, "Device name", "设备名称")
+                } else {
+                    field.to_owned()
+                };
+                Value::String(cfgio::prompt_line(
+                    &label,
+                    current.as_str().expect("string channel field"),
+                )?)
+            }
+        };
+        ops.extend(wizard_change(name, field, initial, value));
     }
-
-    cfg.save().map_err(|e| e.to_string())?;
+    if !ops.is_empty() || secrets.iter().any(|edit| edit.op != SecretOp::Unchanged) {
+        save_channel(name, &ops, &secrets, lang)?;
+    }
     print_line(&cfgio::t(
         lang,
         &format!("{name} saved"),
@@ -744,17 +735,21 @@ fn saved_tip(name: &str, lang: Lang) -> Option<String> {
 }
 
 /// 隐藏输入一个密钥；留空保留原值（向导用）。
-fn prompt_secret_into(field: &mut String, label: &str, lang: Lang) -> Result<(), String> {
-    let suffix = if field.is_empty() {
-        cfgio::t(lang, " (unset)", "（未设）")
-    } else {
+fn prompt_secret(account: &'static str, label: &str, lang: Lang) -> Result<SecretEdit, String> {
+    let suffix = if cfgio::secret_is_set(account) {
         cfgio::t(lang, " (set; Enter to keep)", "（已设；回车保留）")
+    } else {
+        cfgio::t(lang, " (unset)", "（未设）")
     };
-    let v = cfgio::prompt_hidden(&format!("{label}{suffix}"))?;
-    if !v.is_empty() {
-        *field = v;
-    }
-    Ok(())
+    let value = cfgio::prompt_hidden(&format!("{label}{suffix}"))?;
+    Ok(SecretEdit {
+        account,
+        op: if value.is_empty() {
+            SecretOp::Unchanged
+        } else {
+            SecretOp::Set(value)
+        },
+    })
 }
 
 fn yes_no(label: &str, default_yes: bool) -> Result<bool, String> {
@@ -806,17 +801,6 @@ pub(crate) fn is_enabled(cfg: &AppConfig, name: &str) -> bool {
         "slack" => cfg.channels.slack.enabled,
         "ios" => cfg.channels.ios.enabled,
         _ => false,
-    }
-}
-
-fn set_enabled(cfg: &mut AppConfig, name: &str, on: bool) {
-    match name {
-        "telegram" => cfg.channels.telegram.enabled = on,
-        "dingding" => cfg.channels.dingding.enabled = on,
-        "feishu" => cfg.channels.feishu.enabled = on,
-        "slack" => cfg.channels.slack.enabled = on,
-        "ios" => cfg.channels.ios.enabled = on,
-        _ => {}
     }
 }
 
@@ -906,6 +890,163 @@ fn print_line(s: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeping_wizard_defaults_preserves_concurrent_edits_and_omitted_fields() {
+        use serde_json::json;
+        let shown = AppConfig::default().to_complete_value();
+        let telegram = &shown["channels"]["telegram"];
+        let mut latest =
+            json!({"channels":{"telegram":{"apiBaseUrl":"https://other.example.invalid"}}});
+        for (field, answer) in [
+            ("enabled", json!(false)),
+            ("apiBaseUrl", telegram["apiBaseUrl"].clone()),
+            ("chatId", json!("changed")),
+        ] {
+            if let Some(op) = wizard_change("telegram", field, telegram, answer) {
+                config_store::apply_patch_op(&mut latest, &op);
+            }
+        }
+        assert_eq!(
+            latest,
+            json!({"channels":{"telegram":{
+                "apiBaseUrl":"https://other.example.invalid", "chatId":"changed"
+            }}})
+        );
+        assert_eq!(
+            wizard_change("telegram", "enabled", telegram, json!(true)),
+            Some(set_field("telegram", "enabled", true))
+        );
+        let ios = &shown["channels"]["ios"];
+        assert!(wizard_change("ios", "port", ios, ios["port"].clone()).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn multiple_stdin_sources_are_rejected_without_changing_credentials() {
+        use crate::onboarding::testutil;
+        use serde_json::json;
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "multiple_stdin_sources_are_rejected_without_changing_credentials",
+            );
+        }
+        let path = crate::paths::config_file();
+        let seed = json!({"channels":{
+            "slack":{"botToken":"bot","appToken":"app"},
+            "ios":{"password":"old"}
+        }});
+        config_store::write_raw_to(&path, &seed).unwrap();
+        for flags in [
+            "slack --bot-token-stdin --app-token-stdin",
+            "slack --bot-token - --app-token -",
+            "ios --connection-stdin --password-stdin",
+            "ios --connection - --password-stdin",
+        ] {
+            let args: Vec<_> = flags.split_whitespace().map(String::from).collect();
+            assert_eq!(
+                set(&args, Lang::En).unwrap_err(),
+                "only one flag may read from stdin"
+            );
+            assert_eq!(config_store::read_raw_strict_at(&path).unwrap(), seed);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn channel_edits_only_write_supplied_fields_and_validate_the_final_ports() {
+        use crate::onboarding::testutil;
+        use serde_json::json;
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "channel_edits_only_write_supplied_fields_and_validate_the_final_ports",
+            );
+        }
+        let path = crate::paths::config_file();
+        let seed =
+            json!({"future":1,"channels":{"ios":{"password":"old","wsPort":0,"future":"keep"}}});
+        let read = || config_store::read_raw_strict_at(&path).unwrap();
+        let input = path.with_extension("input");
+        let file = input.to_str().unwrap();
+        std::fs::write(&input, "  \n").unwrap();
+        set(
+            &["ios", "--password-file", file].map(String::from),
+            Lang::En,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
+
+        config_store::write_raw_to(&path, &seed).unwrap();
+        std::fs::write(&input, "sample").unwrap();
+        assert!(set(
+            &["ios", "--port", "0", "--password-file", file].map(String::from),
+            Lang::En
+        )
+        .is_err());
+        assert_eq!(read(), seed);
+        set(
+            &[
+                "ding",
+                "--user-id",
+                "example",
+                "--inline-small-text",
+                "no",
+                "--client-secret-file",
+                file,
+            ]
+            .map(String::from),
+            Lang::En,
+        )
+        .unwrap();
+        toggle(&["tg".into()], false, Lang::En).unwrap();
+        let mut expected = seed;
+        expected["channels"]["telegram"] = json!({"enabled":false});
+        expected["channels"]["dingding"] =
+            json!({"userId":"example","inlineSmallText":false,"clientSecret":"sample"});
+        assert_eq!(read(), expected);
+
+        let connection = crate::ios::connstr::Connection {
+            host: "broker.example.com".into(),
+            port: 8883,
+            ws_port: 8084,
+            username: "abc123".into(),
+            password: String::new(),
+            relay_url: String::new(),
+        };
+        std::fs::write(&input, connection.encode()).unwrap();
+        set(
+            &[
+                "mobile",
+                "--connection-file",
+                file,
+                "--port",
+                "8884",
+                "--device-name",
+                "Home",
+            ]
+            .map(String::from),
+            Lang::En,
+        )
+        .unwrap();
+        expected["channels"]["ios"] = json!({
+            "mode":"broker","host":"broker.example.com","port":8884,"wsPort":8084,
+            "username":"abc123","relayUrl":"","macName":"Home","future":"keep"
+        });
+        assert_eq!(read(), expected);
+        std::fs::write(&input, "  \n").unwrap();
+        set(
+            &["ding", "--client-secret-file", file].map(String::from),
+            Lang::En,
+        )
+        .unwrap();
+        expected["channels"]["dingding"]
+            .as_object_mut()
+            .unwrap()
+            .remove("clientSecret");
+        assert_eq!(read(), expected);
+    }
 
     #[test]
     fn the_help_lists_the_ios_channel_for_everyone() {

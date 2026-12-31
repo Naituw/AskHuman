@@ -79,7 +79,7 @@ async function openAfterSave(open: () => Promise<void>) {
 
 function dismissWindowModeNotice() {
   config.value.channels.popup.windowMode = "merged";
-  void persist();
+  void ctx.unsetPath("channels.popup.windowMode");
 }
 </script>
 
