@@ -795,10 +795,10 @@ async function loadSelection(reloadHost: boolean): Promise<void> {
   }
 }
 
-async function loadLocal(): Promise<void> {
+function loadLocal(): Promise<void> {
   const gen = hostGeneration;
   void loadReadiness();
-  await loadLocalProjects(gen);
+  return loadLocalProjects(gen);
 }
 
 async function loadReadiness(): Promise<void> {
@@ -1192,7 +1192,8 @@ const canLaunch = computed(() => {
 const stepDir = ref<"fwd" | "back" | "">("");
 const {
   progressState,
-  beginLaunchAttempt,
+  nextLaunchAttempt,
+  startProgress,
   setStepRunning,
   markStepDone,
   handleRemoteStage,
@@ -1275,24 +1276,7 @@ async function launch(): Promise<void> {
   const launchedProject = selectedProjectEntry.value?.displayPath || selectedProject.value;
   const useProgressView = Boolean(props.sheetMode && props.trackSessionMatch);
   if (useProgressView) dismissSkillPicker();
-  const attemptGen = beginLaunchAttempt(
-    useProgressView
-      ? {
-          agentKind: kind,
-          agentLabel: launchableReadiness.value?.find((item) => item.kind === kind)?.label ?? kind,
-          projectName: displayProjectLabel.value,
-          hostLabel: currentHostLabel.value,
-          modelSummary: offersModels.value ? modelPillSummary.value : "",
-          prompt:
-            selectedTodo.value?.text ||
-            inputText.value.trim() ||
-            selectedSkills.value.map((s) => `/${s}`).join(" "),
-          isRemote: isRemoteHost.value,
-          hostId: launchedHost,
-          projectPath: launchedProject,
-        }
-      : undefined,
-  );
+  const attemptGen = nextLaunchAttempt();
   if (!isRemoteHost.value) {
     emit("launchStart", false);
   }
@@ -1300,6 +1284,23 @@ async function launch(): Promise<void> {
   launching.value = true;
   launchError.value = "";
   launchUnknown.value = false;
+
+  if (useProgressView) {
+    startProgress({
+      agentKind: kind,
+      agentLabel: launchableReadiness.value?.find((item) => item.kind === kind)?.label ?? kind,
+      projectName: displayProjectLabel.value,
+      hostLabel: currentHostLabel.value,
+      modelSummary: offersModels.value ? modelPillSummary.value : "",
+      prompt:
+        selectedTodo.value?.text ||
+        inputText.value.trim() ||
+        selectedSkills.value.map((s) => `/${s}`).join(" "),
+      isRemote: isRemoteHost.value,
+      hostId: launchedHost,
+      projectPath: launchedProject,
+    });
+  }
 
   let launchedAgentKey: string | null = null;
   let launchedOpId: string | null = null;
@@ -1666,13 +1667,13 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   disposed = true;
   disposeProgress();
-  disposeRemoteWaiters();
   hostGeneration++;
   invalidatePaletteBrowse();
   preselectionGeneration++;
   window.removeEventListener("focus", onWindowFocus);
   document.removeEventListener("pointerdown", onDocumentPointerDown);
   document.removeEventListener("keydown", onDocumentKeydown);
+  disposeRemoteWaiters();
 });
 </script>
 

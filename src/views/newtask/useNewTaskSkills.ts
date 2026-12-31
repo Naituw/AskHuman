@@ -5,7 +5,7 @@ import type SkillPickerPopover from "./SkillPickerPopover.vue";
 import { extractSlashQuery, removeSlashQuery, type SlashQuery } from "./slashQuery";
 import { useTaskSkills } from "./useTaskSkills";
 
-export interface UseNewTaskSkillsDeps {
+interface UseNewTaskSkillsDeps {
   selectedProject: Ref<string>;
   selectedKind: Ref<AgentKind | null>;
   targetHost: Ref<string>;
@@ -143,12 +143,10 @@ export function useNewTaskSkills(deps: UseNewTaskSkillsDeps) {
     catalog,
     skillsLoading,
     skillsFailed,
-    deliveryMode,
     truncated,
     selectedSkills,
     chipItems,
     hasUnavailable,
-    addSkill,
     removeSkill,
     clearSkills,
     reloadSkills,

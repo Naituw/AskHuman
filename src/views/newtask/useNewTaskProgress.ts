@@ -3,7 +3,7 @@ import type { AgentKind } from "../../lib/types";
 import type { RemoteTaskStatus } from "../../lib/desktopV7";
 import type { LaunchProgressOutcome, LaunchProgressStep } from "./TaskLaunchProgress.vue";
 
-export interface LaunchProgressModel {
+interface LaunchProgressModel {
   agentKind: AgentKind;
   agentLabel: string;
   projectName: string;
@@ -23,10 +23,10 @@ export interface LaunchProgressModel {
   };
 }
 
-export const LAUNCH_HANDOFF_BEAT_MS = 500;
-export const LOCAL_MATCH_TIMEOUT_MS = 60_000;
+const LAUNCH_HANDOFF_BEAT_MS = 500;
+const LOCAL_MATCH_TIMEOUT_MS = 60_000;
 
-export interface LaunchProgressInit {
+interface LaunchProgressInit {
   agentKind: AgentKind;
   agentLabel: string;
   projectName: string;
@@ -38,7 +38,7 @@ export interface LaunchProgressInit {
   projectPath: string;
 }
 
-export interface UseNewTaskProgressDeps {
+interface UseNewTaskProgressDeps {
   isRemoteHost: Readonly<Ref<boolean>>;
   desktopRoute: Readonly<Ref<boolean>>;
   launchMatchedKey: () => string | null | undefined;
@@ -124,12 +124,14 @@ export function useNewTaskProgress(deps: UseNewTaskProgressDeps) {
     }
   }
 
-  function failActiveProgressStep(
+  function failAttemptStep(
+    gen: number,
     message: string,
     canRetry = true,
     canEdit = true,
     outcome: "err" | "unknown" = "err",
   ): void {
+    if (gen !== launchAttemptGen) return;
     const model = progressState.value;
     if (!model) return;
     const runningStep =
@@ -181,63 +183,64 @@ export function useNewTaskProgress(deps: UseNewTaskProgressDeps) {
     },
   );
 
-  function beginLaunchAttempt(init?: LaunchProgressInit): number {
+  function nextLaunchAttempt(): number {
     const attemptGen = ++launchAttemptGen;
     clearProgressTimers();
-    if (init) {
-      const { agentKind: kind, agentLabel } = init;
-      stepStartedAtMs = Date.now();
-      deps.setStepDir("fwd");
-      progressState.value = {
-        agentKind: kind,
-        agentLabel,
-        projectName: init.projectName,
-        hostLabel: init.hostLabel,
-        modelSummary: init.modelSummary,
-        prompt: init.prompt,
-        steps: init.isRemote
-          ? [
-              {
-                id: "send",
-                label: t("newTask.progress.sendingTo", { mac: init.hostLabel }),
-                state: "running",
-              },
-              {
-                id: "create",
-                label: resolveLaunchRouteTitle(kind, null),
-                state: "waiting",
-              },
-              {
-                id: "wait",
-                label: t("newTask.progress.waitingSession"),
-                state: "waiting",
-              },
-            ]
-          : [
-              {
-                id: "create",
-                label: resolveLaunchRouteTitle(kind, null),
-                state: "running",
-              },
-              {
-                id: "wait",
-                label: t("newTask.progress.waitingSession"),
-                state: "waiting",
-              },
-            ],
-        outcome: "running",
-        errorMessage: "",
-        canRetry: true,
-        canEdit: true,
-        handoff: {
-          hostId: init.hostId,
-          agentKey: null,
-          opId: null,
-          projectPath: init.projectPath,
-        },
-      };
-    }
     return attemptGen;
+  }
+
+  function startProgress(init: LaunchProgressInit): void {
+    const { agentKind: kind, agentLabel } = init;
+    stepStartedAtMs = Date.now();
+    deps.setStepDir("fwd");
+    progressState.value = {
+      agentKind: kind,
+      agentLabel,
+      projectName: init.projectName,
+      hostLabel: init.hostLabel,
+      modelSummary: init.modelSummary,
+      prompt: init.prompt,
+      steps: init.isRemote
+        ? [
+            {
+              id: "send",
+              label: t("newTask.progress.sendingTo", { mac: init.hostLabel }),
+              state: "running",
+            },
+            {
+              id: "create",
+              label: resolveLaunchRouteTitle(kind, null),
+              state: "waiting",
+            },
+            {
+              id: "wait",
+              label: t("newTask.progress.waitingSession"),
+              state: "waiting",
+            },
+          ]
+        : [
+            {
+              id: "create",
+              label: resolveLaunchRouteTitle(kind, null),
+              state: "running",
+            },
+            {
+              id: "wait",
+              label: t("newTask.progress.waitingSession"),
+              state: "waiting",
+            },
+          ],
+      outcome: "running",
+      errorMessage: "",
+      canRetry: true,
+      canEdit: true,
+      handoff: {
+        hostId: init.hostId,
+        agentKey: null,
+        opId: null,
+        projectPath: init.projectPath,
+      },
+    };
   }
 
   function handleRemoteStage(
@@ -280,18 +283,6 @@ export function useNewTaskProgress(deps: UseNewTaskProgressDeps) {
     progressState.value.outcome = "unmatched";
     progressState.value.errorMessage = deps.t("newTask.progress.unmatchedBody");
     return true;
-  }
-
-  function failAttemptStep(
-    gen: number,
-    message: string,
-    canRetry = true,
-    canEdit = true,
-    outcome: "err" | "unknown" = "err",
-  ): void {
-    if (gen === launchAttemptGen) {
-      failActiveProgressStep(message, canRetry, canEdit, outcome);
-    }
   }
 
   function enterLocalMatchWait(gen: number, opId: string, emitTracking: () => void): void {
@@ -342,7 +333,8 @@ export function useNewTaskProgress(deps: UseNewTaskProgressDeps) {
 
   return {
     progressState,
-    beginLaunchAttempt,
+    nextLaunchAttempt,
+    startProgress,
     setStepRunning,
     markStepDone,
     handleRemoteStage,

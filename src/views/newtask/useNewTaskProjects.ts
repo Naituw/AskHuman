@@ -10,7 +10,7 @@ import type { ConsoleHost, RemoteTaskOptions } from "../../lib/desktopV7";
 import { displayProjectPath } from "../../lib/projectPath";
 import { basename } from "../console/model";
 
-export interface UseNewTaskProjectsDeps {
+interface UseNewTaskProjectsDeps {
   lockProject: () => string | null | undefined;
   initialProject: () => string | null | undefined;
   requireProjectPick: () => boolean | undefined;
@@ -44,7 +44,7 @@ export interface UseNewTaskProjectsDeps {
   t: (key: string, params?: Record<string, unknown>) => string;
 }
 
-export function mapRemoteWorkspaces(opts: RemoteTaskOptions): NewTaskProject[] {
+function mapRemoteWorkspaces(opts: RemoteTaskOptions): NewTaskProject[] {
   return (opts.workspaces ?? []).map((w) => ({
     path: w.id,
     displayPath: w.path || w.id,
@@ -54,7 +54,7 @@ export function mapRemoteWorkspaces(opts: RemoteTaskOptions): NewTaskProject[] {
   }));
 }
 
-export function resolveRemoteWorkspaceId(opts: RemoteTaskOptions, candidate: string): string | null {
+function resolveRemoteWorkspaceId(opts: RemoteTaskOptions, candidate: string): string | null {
   if (!candidate) return null;
   const normalized = displayProjectPath(candidate);
   const matched = (opts.workspaces ?? []).find(
@@ -412,26 +412,18 @@ export function useNewTaskProjects(deps: UseNewTaskProjectsDeps) {
     paletteOpen,
     paletteIsInitialNeutral,
     paletteBrowseHost,
-    paletteBrowseProjects,
-    paletteBrowseLoading,
-    paletteBrowseError,
-    paletteBrowseOptions,
     pinningPaths,
-    lockedPath,
     selectedProjectEntry,
     displaySelectedPath,
     displayProjectLabel,
     canChangeProject,
-    browsingCommittedHost,
     paletteHosts,
     paletteDisplayedProjects,
     paletteLoading,
     paletteError,
-    applyProjects,
     loadLocalProjects,
     applyRemoteProjects,
     openPalette,
-    browseHostCatalog,
     onPaletteSelectHost,
     onPaletteTogglePin,
     onPaletteSelectProject,

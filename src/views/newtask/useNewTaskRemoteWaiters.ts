@@ -15,7 +15,7 @@ export class RemoteOutcomeUnknown extends Error {}
 
 export type RemoteOptionsRequest = { forceReload?: boolean; agentKind?: AgentKind };
 
-export interface RemoteTaskOpOptions {
+interface RemoteTaskOpOptions {
   onStage?: (body: Record<string, unknown>) => void;
   waitForSessionMatch?: boolean;
   trackActiveCreate?: boolean;
@@ -52,15 +52,11 @@ export function useNewTaskRemoteWaiters(deps: {
     activeCreateWaiterOpId = null;
   }
 
-  function cancelTaskWaiter(opId: string | null): void {
-    if (!opId) return;
-    const waiter = taskWaiters.get(opId);
-    if (waiter) waiter.cancel();
-    if (activeCreateWaiterOpId === opId) activeCreateWaiterOpId = null;
-  }
-
   function cancelActiveCreateWaiter(): void {
-    cancelTaskWaiter(activeCreateWaiterOpId);
+    if (!activeCreateWaiterOpId) return;
+    const waiter = taskWaiters.get(activeCreateWaiterOpId);
+    if (waiter) waiter.cancel();
+    activeCreateWaiterOpId = null;
   }
 
   /** Coalesces concurrent remote `options` requests per host so rapid Mac tab toggles cannot race waiters. */
