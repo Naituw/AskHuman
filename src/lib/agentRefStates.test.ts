@@ -2,9 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConsoleHost, DesktopV7Client, DesktopV7Event } from "./desktopV7";
 import type { AgentRefStateEntry, RemoteAgentRef } from "./types";
 
-const tauriRuntime = vi.hoisted(() => ({ active: false }));
 const connect = vi.hoisted(() => vi.fn<() => Promise<DesktopV7Client | null>>());
-vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => tauriRuntime.active }));
 vi.mock("./desktopV7", () => ({ connectDesktopV7: connect }));
 
 function stream() {
@@ -86,14 +84,17 @@ async function load() {
 describe("agentRefStates", () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    tauriRuntime.active = false;
+    vi.stubGlobal("isTauri", false);
     connect.mockReset().mockResolvedValue(null);
     listeners.clear();
     lookups.length = 0;
     answer = (ids) => ids.map((id) => entry(id, "working"));
   });
 
-  afterEach(() => vi.useRealTimers());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
 
   it("shares a stream only while remote hosts are watched and refreshes just the changed host", async () => {
     const { watchAgentRefs } = await load();
@@ -172,7 +173,7 @@ describe("agentRefStates", () => {
     offPreview();
 
     // Inside Tauri (e.g. daemon restarting), an initial null connection retries with backoff.
-    tauriRuntime.active = true;
+    vi.stubGlobal("isTauri", true);
     connect.mockReset().mockResolvedValueOnce(null);
     const recovered = stream();
     answer = () => [entry("codex:abcd", "working", { title: "Before restart" })];

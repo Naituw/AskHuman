@@ -2,7 +2,6 @@
 // Keyed by `(hostId, id)` so local and paired remote Mac Multiplex popups share one ref-counted store.
 // Refresh is strictly event-driven (zero polling): listens to daemon/file-watch and popup lifecycle events.
 import { shallowRef } from "vue";
-import { isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { connectDesktopV7, type ConsoleHost, type RemoteAgentView } from "./desktopV7";
 import { agentRefStates as fetchAgentRefStates } from "./ipc";
@@ -138,6 +137,10 @@ function remoteSignature(host: ConsoleHost | undefined): string {
   return JSON.stringify([host.online, refs]);
 }
 
+function inTauriRuntime(): boolean {
+  return Boolean((globalThis as { isTauri?: unknown }).isTauri);
+}
+
 function listenRemote(): () => void {
   let disposed = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
@@ -153,7 +156,7 @@ function listenRemote(): () => void {
     const client = await connectDesktopV7();
     if (disposed) return client?.close();
     if (!client) {
-      if (recovering || isTauri()) scheduleRetry();
+      if (recovering || inTauriRuntime()) scheduleRetry();
       return;
     }
 
