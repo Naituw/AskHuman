@@ -181,8 +181,11 @@ describe("mixed page sends from the real footer", () => {
       const selection = window.getSelection()!;
       selection.removeAllRanges();
       selection.addRange(range);
-      document.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
-      await new Promise(resolve => setTimeout(resolve, 10));
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        document.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
+        await vi.advanceTimersByTimeAsync(0);
+      } finally { vi.useRealTimers(); }
       await flushPromises();
       await pane("q").get(".an-fab").trigger("click");
       await pane("q").get(".an-editor textarea").setValue(text);

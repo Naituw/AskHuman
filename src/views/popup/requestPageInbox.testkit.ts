@@ -1,12 +1,11 @@
-import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
-import { createI18n } from "vue-i18n";
+import { flushPromises, type VueWrapper } from "@vue/test-utils";
 import { afterEach, beforeEach, vi } from "vitest";
 import type { Component } from "vue";
-import en from "../../i18n/en";
 import type { PopupInboxRequest, PopupInit } from "../../lib/types";
 import PopupInboxView from "../PopupInboxView.vue";
 import PopupView from "../PopupView.vue";
 import type { DragPayload } from "./inboxDrop";
+import { mountPopup } from "./mountPopup.testkit";
 
 type Listener = (event: { payload: unknown }) => void;
 const { invoke, listeners } = vi.hoisted(() => ({
@@ -87,8 +86,7 @@ export function useRequestPageInbox(presented: boolean) {
 
   async function mountForm(view: Component, items: PopupInboxRequest[]) {
     requests = new Map(items.map(request => [request.requestId, request]));
-    inbox = mount(view, { attachTo: document.body,
-      global: { plugins: [createI18n({ legacy: false, locale: "en", messages: { en } })] } });
+    inbox = mountPopup(view);
     await flushPromises();
   }
   const mountInbox = (...items: PopupInboxRequest[]) => mountForm(PopupInboxView, items);
