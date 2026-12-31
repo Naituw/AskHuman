@@ -178,10 +178,15 @@ export function createCore(initialSecretsReady = true, saveScope?: () => string[
     pending = write;
     void write.then(() => settle(""), error => settle(String(error)));
     function settle(error: string) {
-      if (pending === write) {
-        pending = null;
-        if (error) saveError.value = error;
-        else if (!failedOps.size) saveError.value = "";
+      if (error) saveError.value = error;
+      if (pending !== write) return;
+      pending = null;
+      if (
+        !error
+        && !failedOps.size
+        && !Object.values(edits).some(edit => edit && edit.action.kind !== "unchanged")
+      ) {
+        saveError.value = "";
       }
     }
     return write;
@@ -266,9 +271,10 @@ export function createCore(initialSecretsReady = true, saveScope?: () => string[
   ) {
     if (!config.value || !secretsReady.value) return;
     const key = secretKeys[channel];
-    if (action.strict) pendingStrictClears.add(key);
+    const strict = Boolean(action.strict || pendingStrictClears.has(key));
+    if (strict) pendingStrictClears.add(key);
     setConfigValue(config.value, secretPaths[key], "");
-    edits[key] = { action: { kind: "clear", ...action } };
+    edits[key] = { action: strict ? { kind: "clear", strict: true } : { kind: "clear" } };
     return persistWith({ scope, forcePaths });
   }
 

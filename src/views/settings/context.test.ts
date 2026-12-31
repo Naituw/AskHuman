@@ -530,4 +530,42 @@ describe("createCore: saving", () => {
     ]);
     expect(await core.flushSettings()).toBe(true);
   });
+
+  it("does not downgrade a failed strict secret clear when followed by a plain clear", async () => {
+    const core = createCore();
+    core.config.value = settings().config;
+    core.secretsPresent.value.iosBrokerPassword = true;
+    saveSettings.mockRejectedValueOnce(new Error("keychain locked"));
+    await expect(core.clearSecret("iosBroker", { strict: true })).rejects.toThrow("keychain locked");
+    await core.clearSecret("iosBroker");
+    expect(saveSettings.mock.calls.map(([, actions]) => actions.iosBrokerPassword)).toEqual([
+      { kind: "clear", strict: true },
+      { kind: "clear", strict: true },
+    ]);
+    expect(core.secretsPresent.value.iosBrokerPassword).toBe(false);
+    expect(await core.flushSettings()).toBe(true);
+  });
+
+  it("keeps saveError when an earlier secret-only write fails before a different-scope write succeeds", async () => {
+    const core = createCore();
+    core.config.value = settings().config;
+    core.secretsPresent.value.telegramToken = true;
+    let rejectFirst!: (error: Error) => void;
+    saveSettings
+      .mockImplementationOnce(() => new Promise<void>((_, reject) => { rejectFirst = reject; }))
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined);
+    const failedSecret = core.clearSecret("telegram", { scope: ["channels.telegram."] })!;
+    core.config.value.channels.slack.enabled = true;
+    const otherScope = core.persistWith({ scope: ["channels.slack."] });
+    rejectFirst(new Error("keychain locked"));
+    await expect(failedSecret).rejects.toThrow("keychain locked");
+    await otherScope;
+    expect(core.saveError.value).toContain("keychain locked");
+    expect(await core.flushSettings()).toBe(false);
+    await core.persistWith({ scope: ["channels.telegram."] });
+    expect(saveSettings.mock.calls[2][1].telegramToken).toEqual({ kind: "clear" });
+    expect(core.saveError.value).toBe("");
+    expect(await core.flushSettings()).toBe(true);
+  });
 });

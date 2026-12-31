@@ -58,7 +58,9 @@ const failures = computed(() => (props.results ?? []).filter((result) => result.
 const emptyCustom = computed(() => style.value === "custom" && !customText.value?.trim());
 
 function save() {
-  const text = style.value === "custom" || customTextChanged.value ? customText.value : null;
+  const text = customTextChanged.value || (style.value === "custom" && Boolean(customText.value?.trim()))
+    ? customText.value
+    : null;
   emit("save", style.value === "inherit" ? null : style.value, text);
 }
 
