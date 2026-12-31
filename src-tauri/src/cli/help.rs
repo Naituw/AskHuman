@@ -277,16 +277,16 @@ fn result_field_lines(lang: Lang) -> Vec<String> {
 fn exit_code_lines(lang: Lang) -> Vec<String> {
     match lang {
         Lang::En => vec![
-            "  0   The user answered, or cancelled (see action/status in the output)".to_string(),
+            "  0   Answered, cancelled, or auto-replied (see action/status in the output)".to_string(),
             "  1   Invalid arguments or a runtime error (details on stderr)".to_string(),
             "  2   Suppressed in a silent session (ASKHUMAN_SILENT) or delegated child session (details on stderr)".to_string(),
-            "  3   No available channel, or the daemon could not be reached / disconnected (details on stderr)".to_string(),
+            "  3   No available channel, daemon unreachable / disconnected, or the request was interrupted (e.g. a supervised session ended; details on stderr)".to_string(),
         ],
         Lang::Zh => vec![
-            "  0   用户已作答或已取消（结果中的 action/status 区分）".to_string(),
+            "  0   用户已作答、已取消，或已自动回复（结果中的 action/status 区分）".to_string(),
             "  1   参数错误或运行时错误（详情见 stderr）".to_string(),
             "  2   当前会话处于静默（ASKHUMAN_SILENT）或被委派的子会话而被抑制（详情见 stderr）".to_string(),
-            "  3   无可用渠道，或 daemon 无法连接／中途断开（详情见 stderr）".to_string(),
+            "  3   无可用渠道、daemon 无法连接／中途断开，或请求被中断（如托管会话结束；详情见 stderr）".to_string(),
         ],
     }
 }
@@ -784,19 +784,36 @@ mod tests {
 
     #[test]
     fn scripting_help_documents_exit_codes_in_both_languages() {
-        for (lang, delegated, channel) in [
-            (Lang::En, "delegated child session", "No available channel"),
-            (Lang::Zh, "被委派的子会话", "无可用渠道"),
+        for (lang, auto_reply, delegated, channel, interrupted) in [
+            (
+                Lang::En,
+                "auto-replied",
+                "delegated child session",
+                "No available channel",
+                "interrupted (e.g. a supervised session ended",
+            ),
+            (
+                Lang::Zh,
+                "已自动回复",
+                "被委派的子会话",
+                "无可用渠道",
+                "请求被中断（如托管会话结束",
+            ),
         ] {
             let help = scripting_help_text(lang);
             let exit = |prefix: &str| help.lines().find(|line| line.starts_with(prefix)).unwrap();
-            assert!(exit("  0   ").contains("action/status"));
+            let ok = exit("  0   ");
+            assert!(ok.contains("action/status") && ok.contains(auto_reply));
             assert!(exit("  1   ").contains("stderr"));
             let suppressed = exit("  2   ");
             assert!(suppressed.contains("ASKHUMAN_SILENT") && suppressed.contains(delegated));
             assert!(!suppressed.contains("Codex"));
             let unavailable = exit("  3   ");
-            assert!(unavailable.contains(channel) && unavailable.contains("daemon"));
+            assert!(
+                unavailable.contains(channel)
+                    && unavailable.contains("daemon")
+                    && unavailable.contains(interrupted)
+            );
         }
     }
 

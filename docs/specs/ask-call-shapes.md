@@ -315,7 +315,7 @@ Codex gpt-6.2-sol，effort max，真实 `codex exec` + 真实 AskHuman 二进制
 |---|---|---|
 | `AskHuman help`（`Help`、`HELP` 同） | `--agent-help` 的内容 | 0 |
 | `AskHuman help <子命令> [后面的词]`，子命令是 agents / channel / config / dev / doctor / popup / setup / todo（不分大小写） | 等同 `<子命令> help [后面的词]`，所以 `help todo add` = `todo help add` | 0 |
-| `AskHuman help <别的词>`：没有自带 help 的子命令（away / daemon / update / mcp / cursor）或任何别的词 | 和裸 `help` 一样：`--agent-help` 的内容 | 0 |
+| `AskHuman help <别的词>`：没有自带 help 的子命令（away / daemon / update / mcp；`help cursor` 已改为路由到 `cursor --help`）或任何别的词 | 和裸 `help` 一样：`--agent-help` 的内容 | 0 |
 | `help` 后面带选项（`help -q …`、`help --whats-next`、`help --stdin`、`help -h` 等） | 不变：按提问解析 | 照旧 |
 | `AskHuman -q help` | 不变：一个字面就是 "help" 的问题（与 `-q todo` 同理） | 照旧 |
 | MCP 服务器拉起的子进程（环境里 `ASKHUMAN_FROM_MCP` 为 `1`）里的 `help` | 不变：那里第一个词是模型写的 message | 照旧 |
