@@ -15,6 +15,8 @@ use crate::models::{AskRequest, ChannelResult};
 
 pub const CHANNEL_ID: &str = "ios";
 
+pub type RefsResolver = Arc<dyn Fn(&[&str]) -> Vec<crate::ios::wire::RefView> + Send + Sync>;
+
 pub struct IosChannel {
     gateway: Arc<IosGateway>,
     request_id: String,
@@ -24,7 +26,7 @@ pub struct IosChannel {
     /// The Agent session that asks, for the title the phone shows.
     session: Option<SessionRef>,
     /// Optional live resolver for inline `todo-ref` / `agent-ref` sidecars (injected by daemon).
-    refs_resolver: Option<Arc<dyn Fn(&[&str]) -> Vec<crate::ios::wire::RefView> + Send + Sync>>,
+    refs_resolver: Option<RefsResolver>,
     /// Set by `start`; shared with the finalization task spawned by `interrupt`.
     sink: Arc<OnceLock<ResultSink>>,
     /// The request ended while the view was still being prepared: nothing may be delivered.
@@ -42,10 +44,7 @@ impl IosChannel {
         self
     }
 
-    pub fn with_refs_resolver(
-        mut self,
-        resolver: Arc<dyn Fn(&[&str]) -> Vec<crate::ios::wire::RefView> + Send + Sync>,
-    ) -> Self {
+    pub fn with_refs_resolver(mut self, resolver: RefsResolver) -> Self {
         self.refs_resolver = Some(resolver);
         self
     }

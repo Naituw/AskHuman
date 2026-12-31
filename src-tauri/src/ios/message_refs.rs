@@ -91,7 +91,8 @@ pub fn refs_in_with(
 
 /// How the todos that `texts` link to stand in `file` at `now_ms`: one [`RefView`] for each todo,
 /// in order of first appearance, at most [`MAX_MESSAGE_REFS`] of them.
-pub fn refs_in(texts: &[&str], file: &TodoFile, now_ms: u64) -> Vec<RefView> {
+#[cfg(test)]
+fn refs_in(texts: &[&str], file: &TodoFile, now_ms: u64) -> Vec<RefView> {
     refs_in_with(texts, file, now_ms, &ResolutionIndex::default())
 }
 
