@@ -1029,9 +1029,9 @@ export default {
       title: "Reply history",
       limit: "Entries to keep",
       limitHint:
-        "Maximum number of replies kept across all projects. 0 stops recording new replies and clears existing ones.",
+        "Maximum number of replies kept across all projects (older entries are trimmed in batches). 0 stops recording new replies and clears existing ones.",
       overLimit:
-        "There are more entries than this; they will be trimmed on the next AskHuman call.",
+        "There are more entries than this; they are trimmed in batches on future replies, or you can clean up now.",
       cleanNow: "Clean up now",
       todoLimit: "Todo history entries to keep",
       todoLimitHint:

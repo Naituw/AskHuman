@@ -557,17 +557,136 @@ pub fn clear_all() -> io::Result<usize> {
 
 // ===== Core logic (writers run under the caller's file lock) =====
 
+/// Extra valid entries tolerated past `limit` before compacting via full rewrite.
+/// Small limits (< 100) stay exact; larger limits compact in batches to keep appends O(1).
+fn compact_slack(limit: usize) -> usize {
+    if limit < 100 {
+        0
+    } else {
+        (limit / 10).min(200)
+    }
+}
+
+struct WriterIndex {
+    fingerprint: String,
+    valid_count: usize,
+    ids: HashSet<String>,
+    ends_with_newline: bool,
+    is_empty: bool,
+}
+
+static WRITER_INDEX: LazyLock<Mutex<HashMap<PathBuf, WriterIndex>>> = LazyLock::new(Mutex::default);
+
+fn lock_writer_index() -> MutexGuard<'static, HashMap<PathBuf, WriterIndex>> {
+    WRITER_INDEX.lock().unwrap_or_else(|error| {
+        let mut guard = error.into_inner();
+        guard.clear();
+        WRITER_INDEX.clear_poison();
+        guard
+    })
+}
+
+fn load_writer_index(path: &Path) -> io::Result<WriterIndex> {
+    let generation = lock_cache(&CACHE).generation(path);
+    let current_fp = match path.metadata() {
+        Ok(meta) => Some(fingerprint(&meta, generation)?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let Some(fp) = current_fp else {
+        lock_writer_index().remove(path);
+        return Ok(WriterIndex {
+            fingerprint: String::new(),
+            valid_count: 0,
+            ids: HashSet::new(),
+            ends_with_newline: true,
+            is_empty: true,
+        });
+    };
+    if let Some(cached) = lock_writer_index().remove(path) {
+        if cached.fingerprint == fp {
+            return Ok(cached);
+        }
+    }
+    // Strict open + UTF-8 read on cache miss: invalid UTF-8 fails without touching disk.
+    let file = std::fs::File::open(path)?;
+    let revision = fingerprint(&file.metadata()?, generation)?;
+    let text = io::read_to_string(file)?;
+    let mut valid_count = 0usize;
+    let mut ids = HashSet::new();
+    for entry in parse_lines(&text).flatten() {
+        valid_count += 1;
+        ids.insert(entry.id);
+    }
+    Ok(WriterIndex {
+        fingerprint: revision,
+        valid_count,
+        ids,
+        ends_with_newline: text.ends_with('\n'),
+        is_empty: text.is_empty(),
+    })
+}
+
 fn record_at(path: &Path, entry: HistoryEntry, limit: u32) -> io::Result<()> {
-    let mut lines = read_for_update(path)?;
-    // limit == 0 stops recording new entries, but existing ones are still trimmed to the limit
-    // (i.e. cleared) on the same schedule as a positive limit. Skip touching disk when there is
-    // nothing to add and nothing to clear.
-    if limit > 0 && !lines.iter().flatten().any(|saved| saved.id == entry.id) {
-        lines.push(Ok(entry));
-    } else if lines.is_empty() {
+    let limit = limit as usize;
+    if limit == 0 {
+        // limit == 0 stops recording new entries and clears existing ones; skip touching disk
+        // only when the file is already absent or empty.
+        match path.metadata() {
+            Ok(meta) if meta.is_file() && meta.len() == 0 => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+            Ok(_) => {
+                let lines = read_for_update(path)?;
+                return write_lines_at(path, &lines, 0).map(|_| ());
+            }
+        }
+    }
+
+    let mut index = load_writer_index(path)?;
+    let is_dup = index.ids.contains(&entry.id);
+    let prospective_count = index.valid_count + usize::from(!is_dup);
+    if prospective_count > limit.saturating_add(compact_slack(limit)) {
+        let mut lines = read_for_update(path)?;
+        if !is_dup {
+            lines.push(Ok(entry));
+        }
+        return write_lines_at(path, &lines, limit).map(|_| ());
+    }
+    if is_dup {
+        lock_writer_index().insert(path.to_path_buf(), index);
         return Ok(());
     }
-    write_lines_at(path, &lines, limit as usize).map(|_| ())
+
+    let mut bytes = Vec::new();
+    // Separate from an existing incomplete line so it cannot swallow the newly appended JSON.
+    if !index.is_empty && !index.ends_with_newline {
+        bytes.push(b'\n');
+    }
+    serde_json::to_writer(&mut bytes, &entry)?;
+    bytes.push(b'\n');
+
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(path)?;
+    io::Write::write_all(&mut file, &bytes)?;
+    harden(path);
+    let next_gen = note_write(path);
+    index.fingerprint = fingerprint(&file.metadata()?, next_gen)?;
+    index.valid_count += 1;
+    index.ids.insert(entry.id);
+    index.ends_with_newline = true;
+    index.is_empty = false;
+    lock_writer_index().insert(path.to_path_buf(), index);
+    Ok(())
 }
 
 /// The one rule for who may take a draft: the cancel entry of the abandoned ask, once.
@@ -1171,12 +1290,22 @@ fn lock_cache(cache: &Mutex<SnapshotCache>) -> MutexGuard<'_, SnapshotCache> {
 
 pub(crate) fn invalidate_snapshot(path: &Path) {
     lock_cache(&CACHE).snapshots.remove(path);
+    lock_writer_index().remove(path);
 }
 
-fn note_write(path: &Path) {
-    let mut cache = lock_cache(&CACHE);
-    *cache.generations.entry(path.to_path_buf()).or_default() += 1;
-    cache.snapshots.remove(path);
+fn note_write(path: &Path) -> u64 {
+    let next = {
+        let mut cache = lock_cache(&CACHE);
+        let next = {
+            let gen = cache.generations.entry(path.to_path_buf()).or_default();
+            *gen += 1;
+            *gen
+        };
+        cache.snapshots.remove(path);
+        next
+    };
+    lock_writer_index().remove(path);
+    next
 }
 
 /// A single stat on a hit. Serialize cold reads so simultaneous consumers share the parse too.
@@ -2623,5 +2752,90 @@ mod tests {
             ),
             Some(vec![])
         );
+    }
+
+    #[test]
+    fn warm_consecutive_appends_avoid_full_parses_and_deduplicate_without_disk_writes() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        let before = PARSES.get();
+        for i in 0..20 {
+            record_at(&path, entry(&format!("e{i}"), "/p", i), 200);
+        }
+        assert_eq!(PARSES.get() - before, 0);
+        assert_eq!(count_at(&path), 20);
+
+        // Duplicate id within budget does zero parses and does not grow the file.
+        let len_before = path.metadata().unwrap().len();
+        let parses_before = PARSES.get();
+        record_at(&path, entry("e5", "/p", 999), 200);
+        assert_eq!(PARSES.get() - parses_before, 0);
+        assert_eq!(path.metadata().unwrap().len(), len_before);
+    }
+
+    #[test]
+    fn append_separates_from_missing_trailing_newline_and_preserves_unrecognized_lines() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        let first = serde_json::to_string(&entry("first", "/p", 1)).unwrap();
+        std::fs::write(&path, format!("{first}\npartial-malformed")).unwrap();
+
+        record_at(&path, entry("second", "/p", 2), 200);
+        let raw = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = raw.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[1], "partial-malformed");
+        let loaded = load_at(&path, None, true);
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0].id, "second");
+        assert_eq!(loaded[1].id, "first");
+    }
+
+    #[test]
+    fn slack_compaction_triggers_at_limit_plus_slack_plus_one_and_small_limits_stay_exact() {
+        assert_eq!(compact_slack(0), 0);
+        assert_eq!(compact_slack(50), 0);
+        assert_eq!(compact_slack(99), 0);
+        assert_eq!(compact_slack(100), 10);
+        assert_eq!(compact_slack(200), 20);
+        assert_eq!(compact_slack(2000), 200);
+        assert_eq!(compact_slack(5000), 200);
+
+        let dir = tempdir().unwrap();
+        let small = dir.path().join("small.jsonl");
+        for i in 0..10 {
+            record_at(&small, entry(&format!("s{i}"), "/p", i), 5);
+        }
+        assert_eq!(count_at(&small), 5);
+
+        let large = dir.path().join("large.jsonl");
+        let limit = 100u32;
+        let slack = compact_slack(limit as usize);
+        let before = PARSES.get();
+        // Up to limit + slack stays append-only with zero full parses.
+        for i in 0..(limit as usize + slack) {
+            record_at(&large, entry(&format!("l{i}"), "/p", i as i64), limit);
+        }
+        assert_eq!(PARSES.get() - before, 0);
+        assert_eq!(count_at(&large), limit as usize + slack);
+
+        // One more distinct entry crosses limit + slack and compacts back to exact limit.
+        record_at(&large, entry("trigger", "/p", 9999), limit);
+        assert_eq!(count_at(&large), limit as usize);
+        let loaded = load_at(&large, None, true);
+        assert_eq!(loaded[0].id, "trigger");
+        assert_eq!(loaded.last().unwrap().id, "l11");
+    }
+
+    #[test]
+    fn pre_existing_duplicate_ids_count_valid_lines_independently_for_compaction() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("dups.jsonl");
+        let line = serde_json::to_string(&entry("dup", "/p", 1)).unwrap();
+        std::fs::write(&path, format!("{line}\n{line}\n{line}\n")).unwrap();
+
+        // Three valid lines with only one unique id exceed limit = 2 (slack = 0) and must compact.
+        record_at(&path, entry("dup", "/p", 2), 2);
+        assert_eq!(count_at(&path), 2);
     }
 }

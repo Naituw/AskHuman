@@ -1023,8 +1023,8 @@ export default {
       title: "回复历史",
       limit: "保留条数",
       limitHint:
-        "跨所有项目保留的回复条数上限。设为 0 则停止新增记录，并清理已有记录。",
-      overLimit: "已有日志超过该条数，将在下次调用 AskHuman 时清理。",
+        "跨所有项目保留的回复条数上限（超出后分批自动裁剪）。设为 0 则停止新增记录，并清理已有记录。",
+      overLimit: "已有日志超过该条数，后续记录会分批自动清理，也可以立即清理。",
       cleanNow: "立即清理",
       todoLimit: "待办历史保留条数",
       todoLimitHint:
