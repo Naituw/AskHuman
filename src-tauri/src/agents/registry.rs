@@ -9,7 +9,7 @@
 //! A shared Codex app-server is never a thread's PID. At TTL, a loaded
 //! idle CLI stays registered while its server connection witnesses its lifetime.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
