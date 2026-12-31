@@ -4,7 +4,7 @@ import { mount, flushPromises, type VueWrapper } from "@vue/test-utils";
 import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../../i18n/en";
-import type { DraftSave, ImageAttachment, PopupInit } from "../../lib/types";
+import type { AttachmentAnnotationGroup, DraftSave, ImageAttachment, PopupInit } from "../../lib/types";
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
@@ -50,22 +50,80 @@ describe("the draft a form can hand over", () => {
   async function form() {
     let ctx!: ReturnType<typeof usePopupCore>;
     const draftReader = vi.fn<(reader: (() => DraftSave | null) | null) => void>();
+    const reloadReader = vi.fn<NonNullable<PopupScope["reloadReader"]>>();
     const scope: PopupScope = { requestId: "a", active: ref(true), blocked: computed(() => false), ready: vi.fn(), close: vi.fn(), draft: vi.fn(),
-      preview: async () => ({ revision: 1, side: "closed", mainWidth: 560, mainHeight: 620 }), draftReader };
+      preview: async () => ({ revision: 1, side: "closed", mainWidth: 560, mainHeight: 620 }), draftReader, reloadReader };
     const wrapper = mount(defineComponent({ setup() { ctx = usePopupCore(scope); return () => h("div"); } }), {
       global: { plugins: [createI18n({ legacy: false, locale: "en", messages: { en } })] },
     });
     wrappers.push(wrapper); await flushPromises();
     const reader = draftReader.mock.calls.find(call => call[0])?.[0] ?? null;
-    return { ctx, wrapper, draftReader, reader: reader as () => DraftSave | null };
+    const reload = reloadReader.mock.calls[0]?.[0];
+    if (!reader || !reload) throw new Error("Missing snapshot reader");
+    return { ctx, wrapper, draftReader, reloadReader, reader, reload };
   }
 
   it("lends the page a reader and takes it back when the form goes", async () => {
-    const { wrapper, draftReader } = await form();
+    const { wrapper, draftReader, reloadReader } = await form();
     expect(draftReader).toHaveBeenCalledTimes(1);
     expect(draftReader).toHaveBeenLastCalledWith(expect.any(Function));
+    expect(reloadReader).toHaveBeenCalledExactlyOnceWith(expect.any(Function));
     wrapper.unmount(); wrappers.length = 0;
     expect(draftReader).toHaveBeenLastCalledWith(null);
+    expect(reloadReader).toHaveBeenLastCalledWith(null);
+  });
+
+  it("preserves whitespace on reload without creating a draft", async () => {
+    const { ctx, reader, reload } = await form();
+    expect(reload()).toBeNull();
+    ctx.inputByQ.value[1] = "  \n ";
+    expect(reader()).toBeNull();
+    expect(reload()).toMatchObject({ kind: "ask", state: { answers: [{}, { userInput: "  \n " }] } });
+  });
+
+  it("keeps an attachment annotation alone in both snapshots", async () => {
+    const { ctx, reader, reload } = await form();
+    const group: AttachmentAnnotationGroup = {
+      kind: "text", target: { kind: "attachment", index: 0 },
+      entries: [{ quote: "line", note: "check", viewMode: "rendered" }],
+    };
+    ctx.attachmentAnnotations.restoreFromGroups([group]);
+    const draft = reader();
+    expect(draft?.attachmentAnnotations).toEqual([group]);
+    expect(reload()).toEqual({ kind: "ask", state: draft });
+  });
+
+  it("retains navigation, selected todos and directives independently only on reload", async () => {
+    const { ctx, reader, reload } = await form();
+    const answers = [0, 1].map(() => ({ selectedOptions: [], userInput: "", files: [], images: [] }));
+    ctx.current.value = 1;
+    expect(reader()).toBeNull();
+    expect(reload()).toStrictEqual({ kind: "ask", state: { answers, currentQuestion: 1 } });
+    ctx.current.value = 0;
+    ctx.todos.value = [{ id: "t", text: "Review", createdAtMs: 1 }];
+    ctx.toggleTodo("t");
+    expect(reader()).toBeNull();
+    expect(reload()).toStrictEqual({ kind: "ask", state: { answers, todoChosenIds: ["t"] } });
+    ctx.toggleTodo("t");
+    ctx.armedDirective.value = { kind: "away", scope: "global", note: "" };
+    expect(reader()).toBeNull();
+    expect(reload()).toStrictEqual({ kind: "ask", state: { answers, directive: { kind: "away", scope: "global" } } });
+  });
+
+  it("ignores the initial confirm selection but saves a nonzero variant alone", async () => {
+    const init = confirm("a");
+    if (init.interaction?.type !== "confirm") throw new Error("Expected confirm");
+    const { presentation, choices } = init.interaction.request;
+    presentation.defaultActionId = "deny";
+    choices[0].variant = { group: "allow", level: 0, levelLabel: "Once", recommended: true };
+    choices.push({ ...choices[0], id: "always", variant: { group: "allow", level: 1, levelLabel: "Always", recommended: false } });
+    interaction = () => init;
+    const { ctx, reader, reload } = await form();
+    expect(ctx.confirmChoiceIndex.value).toBe(1);
+    expect(reload()).toBeNull();
+    ctx.selectConfirmVariantLevel(1);
+    expect(reader()).toBeNull();
+    expect(reload()).toEqual({ kind: "confirm", state: { choiceIndex: 1, variantLevel: 1, comment: "" } });
   });
 
   it("reads each question's options, text, pictures and files, and the notes, in question order", async () => {
@@ -149,7 +207,8 @@ describe("the draft a form can hand over", () => {
 
   it("has nothing to keep on a confirmation card", async () => {
     interaction = () => confirm("a");
-    const { ctx, reader } = await form();
+    const { ctx, reader, reload } = await form();
+    expect(reload()).toBeNull();
     expect(ctx.isConfirm.value).toBe(true);
     ctx.confirmComment.value = "a remark";
     expect(reader()).toBeNull();
