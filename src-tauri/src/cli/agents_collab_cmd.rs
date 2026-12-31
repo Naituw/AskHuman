@@ -13,8 +13,8 @@ pub(crate) const RESPONSE_TIMEOUT: Duration = Duration::from_secs(360);
 pub(super) fn disabled_message(lang: Lang) -> String {
     t(
         lang,
-        "Agent collaboration is disabled. Enable it in Settings → Labs.",
-        "Agent 协作未开启，请在「设置 → 实验室」中启用。",
+        "Agent collaboration is disabled. Enable it in Settings → Agents → Behavior.",
+        "Agent 协作未开启，请在「设置 → Agents → 行为」中启用。",
     )
 }
 

@@ -63,9 +63,9 @@ const pages = {
   AwayPage: lazyPage(() => import("./settings/pages/AwayPage.vue")),
   GeneralPage: lazyPage(() => import("./settings/pages/GeneralPage.vue")),
   PreferenceSyncPage: lazyPage(() => import("./settings/pages/PreferenceSyncPage.vue")),
+  TodoSyncPage: lazyPage(() => import("./settings/pages/TodoSyncPage.vue")),
   ImChannelPage: lazyPage(() => import("./settings/pages/ImChannelPage.vue")),
   IosPage: lazyPage(() => import("./settings/pages/IosPage.vue")),
-  LabsPage: lazyPage(() => import("./settings/pages/LabsPage.vue")),
   OverviewPage: lazyPage(() => import("./settings/pages/OverviewPage.vue")),
   PopupPage: lazyPage(() => import("./settings/pages/PopupPage.vue")),
   RemoteHubPage: lazyPage(() => import("./settings/pages/RemoteHubPage.vue")),
@@ -77,7 +77,9 @@ function pageFor({ page, child }: SettingsRoute) {
     case "overview":
       return pages.OverviewPage;
     case "general":
-      return child ? pages.PreferenceSyncPage : pages.GeneralPage;
+      if (child === "preference-sync") return pages.PreferenceSyncPage;
+      if (child === "todo-sync") return pages.TodoSyncPage;
+      return pages.GeneralPage;
     case "popup":
       return pages.PopupPage;
     case "away":
@@ -91,8 +93,6 @@ function pageFor({ page, child }: SettingsRoute) {
       if (child === "ios") return pages.IosPage;
       if (child === "tasks") return pages.TasksPage;
       return pages.ImChannelPage;
-    case "labs":
-      return pages.LabsPage;
     case "about":
       return pages.AboutPage;
   }

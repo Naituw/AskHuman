@@ -72,7 +72,6 @@ function toggleRexOptimize(optimize: boolean) {
   <SGroup v-if="settings" id="agent-collaboration">
     <template #title>
       {{ label("title") }}
-      <span class="sx-badge">{{ t("settings.ui.common.experimental") }}</span>
       <SInfo :text="label('desc')" />
     </template>
 

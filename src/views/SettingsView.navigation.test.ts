@@ -30,9 +30,9 @@ vi.mock("./settings/pages/OverviewPage.vue", () => ({
   default: { template: '<div id="overview" />', mounted: data.overview },
 }));
 vi.mock("./settings/pages/GeneralPage.vue", () => ({ default: { template: '<div id="general" />' } }));
-vi.mock("./settings/pages/LabsPage.vue", () => ({
+vi.mock("./settings/pages/AboutPage.vue", () => ({
   default: {
-    template: '<div id="labs-master" />',
+    template: '<div id="about-version" />',
     mounted(this: { $el: HTMLElement }) { this.$el.scrollIntoView = data.scroll; },
   },
 }));
@@ -156,22 +156,22 @@ describe("Settings navigation across async boundaries", () => {
   it.each(["open window", "initial URL"])("drops a stale deep link after a tab click (%s)", async origin => {
     const wait = gate();
     data.general.mockImplementation(() => wait.pending);
-    if (origin === "initial URL") history.replaceState(null, "", "/?tab=general%23labs-master%23open");
+    if (origin === "initial URL") history.replaceState(null, "", "/?tab=general%23about-version%23open");
     const w = start();
     await vi.dynamicImportSettled();
     await flushPromises();
     (w.get(".sx-scroll").element as HTMLElement).scrollTo = vi.fn();
-    const jump = origin === "open window" ? ctx.goTo("general#labs-master#open") : undefined;
+    const jump = origin === "open window" ? ctx.goTo("general#about-version#open") : undefined;
     await flushPromises();
     expect(data.general).toHaveBeenCalled();
-    ctx.navigate({ page: "labs", child: "" });
+    ctx.navigate({ page: "about", child: "" });
     await vi.dynamicImportSettled();
     await flushPromises();
-    expect(w.find("#labs-master").exists()).toBe(true);
+    expect(w.find("#about-version").exists()).toBe(true);
     wait.finish();
     await jump;
     await flushPromises();
-    expect(ctx.route.value.page).toBe("labs");
+    expect(ctx.route.value.page).toBe("about");
     expect(ctx.settingsTargetHighlight.value).toBe("");
     expect(data.scroll).not.toHaveBeenCalled();
   });

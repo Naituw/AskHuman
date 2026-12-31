@@ -47,7 +47,6 @@ describe("pageLoads", () => {
   it("loads the app information for About, and nothing for the pages that need nothing more", () => {
     expect(pageLoads(place("about"))).toEqual([{ type: "about" }]);
     expect(pageLoads(place("away"))).toEqual([]);
-    expect(pageLoads(place("labs"))).toEqual([]);
   });
 
   it("builds the overview from the Agent status and the app version", () => {

@@ -112,7 +112,7 @@ export default {
         pushTimingLinkTip: "未离开时，使用「多设备互联」中设置的等待时间。离开期间，取两处设置中较短的一个。",
       },
       agents: {
-        behaviorDesc: "默认协作风格、Agent 留言与会话标题",
+        behaviorDesc: "默认协作风格、Agent 留言、会话标题与 Agent 协作",
       },
       agent: {
         integration: "集成",
@@ -1097,7 +1097,7 @@ export default {
       rexOptimizeTitle: "优化 Rex 标签页布局",
       rexOptimizeTip: "开启时，Rex 内的子会话留在同一标签页（1 个右侧分屏，2 个及以上自动收纳为右侧子会话列表 + 单个详情槽，零浮层遮挡）；关闭时，一律在新的 Rex 标签页中打开。",
       agentCallTitle: "被其他 Agent 调用",
-      agentCallTip: "其他 Agent 启动或唤醒此 Agent 时的策略。选「默认」将沿用实验室的全局设置（当前：{policy}）。",
+      agentCallTip: "其他 Agent 启动或唤醒此 Agent 时的策略。选「默认」将沿用「Agents › 行为」中的全局设置（当前：{policy}）。",
     },
     sessionTitle: {
       title: "会话标题",

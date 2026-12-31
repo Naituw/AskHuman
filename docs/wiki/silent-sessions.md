@@ -29,7 +29,7 @@
 
 ### 优先级与安全边界
 
-- **优先级最高**：不受用户设置的 `AskHuman agents delegated codex on` 影响，也不依赖实验室 `agentCollaboration.enabled` 开关。
+- **优先级最高**：不受用户设置的 `AskHuman agents delegated codex on` 影响，也不依赖 `agentCollaboration.enabled` 开关。
 - **只读挂树，绝不越权**：通过 `ASKHUMAN_PARENT_SESSION_ID` 挂载只写 `parentSessionId` + `silent=true`，**不会**自动设置 `supervisorSessionId`——不走监督收件箱、不阻塞父会话 `Stop`、父会话退出时也绝不会升级弹人，且拒绝被 `adopt`。
 - **交互式恢复**：如果事后人类在普通 TUI（未设 `ASKHUMAN_SILENT`）里 `resume` 了某个持久化线程，非 `compact` 的 `SessionStart` 会自动清除静默 marker，恢复正常 AskHuman 交互。
 

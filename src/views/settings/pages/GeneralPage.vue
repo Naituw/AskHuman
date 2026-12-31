@@ -29,6 +29,7 @@ const {
 } = ctx;
 // The window renders its pages once the config has loaded.
 const config = computed(() => ctx.config.value!);
+const showTodoSync = computed(() => Boolean(ctx.limits?.value.supportsTodoSync));
 
 const themes = computed<{ value: ThemeMode; label: string }[]>(() => [
   { value: "system", label: t("settings.appearance.themeSystem") },
@@ -139,5 +140,12 @@ const lifecycleModes = computed<{ value: DaemonLifecycleMode; label: string; dis
     <SRow link :title="t('settings.preferenceSync')" @click="ctx.navigate({page: 'general', child: 'preference-sync'})">
       <SPill :tone="tone" dot flat>{{ stateLabel }}</SPill>
     </SRow>
+    <SRow
+      v-if="showTodoSync"
+      id="todo-sync"
+      link
+      :title="t('settings.experimental.todoSync.title')"
+      @click="ctx.navigate({ page: 'general', child: 'todo-sync' })"
+    />
   </SGroup>
 </template>

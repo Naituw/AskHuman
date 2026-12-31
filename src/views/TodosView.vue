@@ -98,8 +98,8 @@ async function onSyncAction(action: SyncAction): Promise<void> {
     await refreshSyncStatus();
     return;
   }
-  // enable / repair / view: the card in Settings → Labs has the whole story.
-  void openSettings("labs#todo-sync-card").catch(() => {});
+  // enable / repair / view: the sub-page under Settings → General has the whole story.
+  void openSettings("general/todo-sync").catch(() => {});
 }
 
 /** Same setting as the popup submit shortcut (`settings.popupBehavior.submitKey`). */

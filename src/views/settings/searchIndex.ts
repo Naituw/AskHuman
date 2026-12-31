@@ -69,6 +69,13 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
   ]);
   add(general, "language", t("settings.appearance.language"), [t("settings.appearance.languageSystem")]);
   add(general, "preference-sync", t("settings.preferenceSync"), ["iCloud Drive", "Dropbox", "Syncthing", "偏好同步", "Preference sync"]);
+  if (isMac && !limits.everydayIntegrationsReadOnly && limits.supportsTodoSync !== false) {
+    const todoSync = at("general", "todo-sync");
+    addPlace(todoSync, [t("settings.experimental.todoSync.desc"), "iCloud"]);
+    add(todoSync, "todo-sync-card", t("settings.experimental.todoSync.title"), [
+      t("settings.experimental.todoSync.desc"),
+    ]);
+  }
   add(general, "background", t("settings.ui.general.background"), [
     t("settings.menuBar.title"),
     t("settings.menuBar.hint"),
@@ -207,6 +214,30 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
   add(behavior, "session-title-history", t("settings.sessionTitle.historyTitle"), [
     t("settings.sessionTitle.historyTip"),
     t("settings.sessionTitle.clearTitle"),
+  ]);
+  add(behavior, "agent-collaboration", t("settings.agentCollaboration.title"), [
+    t("settings.agentCollaboration.desc"),
+    t("settings.agentCollaboration.enabledDesc"),
+    t("settings.agentCollaboration.defaultPolicy"),
+    t("settings.agentCollaboration.adoptPolicy"),
+    t("settings.agentCollaboration.pairs"),
+    t("settings.agentCollaboration.allowYoloSpawn"),
+    t("settings.agentCollaboration.defaultSpawnPermission"),
+    t("settings.agentCollaboration.inheritYolo"),
+    t("settings.agentCollaboration.agentDefault"),
+    t("settings.agentCollaboration.inheritWorktreeTrust"),
+    t("settings.agentCollaboration.inheritWorktreeTrustTip"),
+    "worktree",
+    ...(isMac ? [t("settings.agentCollaboration.rexOptimizeTitle"), "Rex"] : []),
+    "Agent Collaboration",
+    "Agent 协作",
+  ]);
+  add(behavior, "agent-collaboration-autoclose", t("settings.agentCollaboration.autoCloseTitle"), [
+    t("settings.agentCollaboration.autoCloseTip"),
+    "auto-close",
+    "auto close",
+    "autoclose",
+    "自动关闭",
   ]);
   add(agents, "manual-integration", t("settings.integration.manualTitle"), [
     t("settings.integration.promptTitle"),
@@ -367,36 +398,6 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
   add(tasks, "task-readiness", t("settings.agentTasks.readiness"));
   add(tasks, "task-workspaces", t("settings.agentTasks.workspaces"), [
     t("settings.agentTasks.manageWorkspaces"),
-  ]);
-
-  // ——— Labs ———
-  const labs = at("labs");
-  addPlace(labs);
-  add(labs, "labs-master", t("settings.experimental.enableLabel"));
-  add(labs, "todo-sync-card", t("settings.experimental.todoSync.title"), [t("settings.experimental.todoSync.desc")]);
-  add(labs, "agent-collaboration", t("settings.agentCollaboration.title"), [
-    t("settings.agentCollaboration.desc"),
-    t("settings.agentCollaboration.enabledDesc"),
-    t("settings.agentCollaboration.defaultPolicy"),
-    t("settings.agentCollaboration.adoptPolicy"),
-    t("settings.agentCollaboration.pairs"),
-    t("settings.agentCollaboration.allowYoloSpawn"),
-    t("settings.agentCollaboration.defaultSpawnPermission"),
-    t("settings.agentCollaboration.inheritYolo"),
-    t("settings.agentCollaboration.agentDefault"),
-    t("settings.agentCollaboration.inheritWorktreeTrust"),
-    t("settings.agentCollaboration.inheritWorktreeTrustTip"),
-    "worktree",
-    ...(isMac ? [t("settings.agentCollaboration.rexOptimizeTitle"), "Rex"] : []),
-    "Agent Collaboration",
-    "Agent 协作",
-  ]);
-  add(labs, "agent-collaboration-autoclose", t("settings.agentCollaboration.autoCloseTitle"), [
-    t("settings.agentCollaboration.autoCloseTip"),
-    "auto-close",
-    "auto close",
-    "autoclose",
-    "自动关闭",
   ]);
 
   // ——— About ———

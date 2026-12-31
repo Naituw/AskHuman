@@ -6,8 +6,6 @@ import AgentNotesCard from "./AgentNotesCard.vue";
 
 const useSettingsContext = vi.hoisted(() => vi.fn());
 vi.mock("./context", () => ({ useSettingsContext }));
-// The Labs page also holds the todo storage card, which has its own tests and talks to the backend.
-vi.mock("./TodoSyncCard.vue", () => ({ default: { template: "<div data-testid='todo-sync' />" } }));
 
 const persist = vi.fn(async () => {});
 
@@ -78,16 +76,4 @@ it.each([
 it("is a row with the id search and links jump to", () => {
   const { wrapper } = mountCard(false);
   expect(wrapper.get(".sx-row").attributes("id")).toBe("agent-notes");
-});
-
-it("stays out of Labs even when experimental features are shown", async () => {
-  const { default: LabsPage } = await import("./pages/LabsPage.vue");
-  useSettingsContext.mockReturnValue({
-    config: ref({ experimental: { enabled: true, persistentInbox: false, agentNotes: true } }),
-    persist,
-    jumpElement: ref(""),
-  });
-  const wrapper = mount(LabsPage, { global: { plugins: [i18n] } });
-  expect(wrapper.find("[data-testid=agent-notes-switch]").exists()).toBe(false);
-  expect(wrapper.find("[data-testid=todo-sync]").exists()).toBe(true);
 });

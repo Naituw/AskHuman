@@ -394,7 +394,7 @@ fn help(lang: Lang) -> String {
   config path                     Print the config file path\n\
   config sync                     Read a preference sync request as JSON on stdin\n\
 \n\
-  Keys: general.* / channels.<name>.* / channels.autoActivation / experimental.enabled / sessionTitle.*\n\
+  Keys: general.* / channels.<name>.* / channels.autoActivation / agentCollaboration.* / sessionTitle.*\n\
   Inbox: general.newWindowDesign / experimental.inboxMiniStyle / experimental.inboxRaiseOnAsk / experimental.inboxSystemNotifications\n\
   Secret keys: channels.dingding.clientSecret, channels.feishu.appSecret,\n\
                channels.telegram.botToken, channels.slack.botToken, channels.slack.appToken,\n\
@@ -410,7 +410,7 @@ fn help(lang: Lang) -> String {
   config path                     打印配置文件路径\n\
   config sync                     从标准输入读取偏好同步 JSON 请求\n\
 \n\
-  键：general.* / channels.<渠道>.* / channels.autoActivation / experimental.enabled / sessionTitle.*\n\
+  键：general.* / channels.<渠道>.* / channels.autoActivation / agentCollaboration.* / sessionTitle.*\n\
   主窗口：general.newWindowDesign / experimental.inboxMiniStyle / experimental.inboxRaiseOnAsk / experimental.inboxSystemNotifications\n\
   密钥键：channels.dingding.clientSecret、channels.feishu.appSecret、\n\
           channels.telegram.botToken、channels.slack.botToken、channels.slack.appToken、\n\

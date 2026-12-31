@@ -26,7 +26,14 @@ describe("GeneralPage", () => {
     cleanHistoryNow: vi.fn(),
   };
 
-  function setup(opts: { agentTasks?: boolean; overLimit?: boolean; lifecycle?: "activity" | "keepalive" } = {}) {
+  function setup(
+    opts: {
+      agentTasks?: boolean;
+      overLimit?: boolean;
+      lifecycle?: "activity" | "keepalive";
+      supportsTodoSync?: boolean;
+    } = {},
+  ) {
     const config = ref(
       reactive({
         general: {
@@ -43,6 +50,11 @@ describe("GeneralPage", () => {
     useSettingsContext.mockReturnValue({
       ...actions,
       config,
+      limits: ref({
+        everydayIntegrationsReadOnly: false,
+        supportsAgentTasks: true,
+        supportsTodoSync: opts.supportsTodoSync ?? false,
+      }),
       overLimit: ref(opts.overLimit ?? false),
       setupState: ref(null),
       enableLoginItem: vi.fn(),
@@ -77,6 +89,16 @@ describe("GeneralPage", () => {
     expect(wrapper.find("#preference-sync .sx-group-title, #preference-sync button, #preference-sync p").exists()).toBe(false);
     await wrapper.get("#preference-sync .sx-row").trigger("click");
     expect(actions.navigate).toHaveBeenCalledWith({page:"general",child:"preference-sync"});
+  });
+
+  it("shows the Todo Sync row next to Preference Sync only when supported", async () => {
+    const unsupported = setup({ supportsTodoSync: false }).wrapper;
+    expect(unsupported.find("#todo-sync").exists()).toBe(false);
+
+    const supported = setup({ supportsTodoSync: true }).wrapper;
+    expect(supported.findAll("#preference-sync .sx-row")).toHaveLength(2);
+    await supported.get("#todo-sync").trigger("click");
+    expect(actions.navigate).toHaveBeenCalledWith({ page: "general", child: "todo-sync" });
   });
 
   describe("the look", () => {

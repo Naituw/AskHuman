@@ -112,7 +112,7 @@ export default {
         pushTimingLinkTip: "When away mode is off, the wait set under Multi-Device applies. While away, the shorter of the two waits applies.",
       },
       agents: {
-        behaviorDesc: "Collaboration style, agent notes, and session titles",
+        behaviorDesc: "Collaboration style, agent notes, session titles, and agent collaboration",
       },
       agent: {
         integration: "Integration",
@@ -1106,7 +1106,7 @@ export default {
       rexOptimizeTitle: "Optimize Rex tab layout",
       rexOptimizeTip: "When on, child sessions stay in the parent Rex tab (one splits on the right; two or more open an interactive child list with a single detail slot and no overlapping floats). When off, each child session opens in a new Rex tab.",
       agentCallTitle: "Called by other Agents",
-      agentCallTip: "Policy when another Agent starts or wakes this Agent. Default currently inherits \"{policy}\" from Labs.",
+      agentCallTip: "Policy when another Agent starts or wakes this Agent. Default currently inherits \"{policy}\" from Agents › Behavior.",
     },
     sessionTitle: {
       title: "Session titles",

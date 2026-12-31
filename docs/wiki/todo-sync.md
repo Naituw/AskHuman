@@ -3,13 +3,13 @@
 > 从 v0.17.0 起随 macOS 安装包提供，默认关闭。
 > [English](todo-sync.en.md)
 
-iCloud 同步让同一 Apple ID 下的多台 Mac 共享项目待办和执行历史。它是实验性功能，默认关闭，
+iCloud 同步让同一 Apple ID 下的多台 Mac 共享项目待办和执行历史。默认关闭，
 需要 **macOS 14 或更新版本**。AskHuman 的其他功能仍支持 macOS 11 起。
 
 ## 开启
 
 1. 在每台 Mac 上通过 `npm install -g askhuman` 安装或更新 AskHuman。
-2. 打开设置 →「实验室」，先打开页面顶部的「实验性功能」，再到「待办存储」。
+2. 打开「设置 → 通用 → 待办存储」。
 3. 选择「iCloud 同步」。程序会安装随版本携带的同步组件，无需单独下载或安装 Xcode。
 4. 如果系统要求批准后台项，点「打开系统设置」，在「通用 → 登录项与扩展」允许
    **AskHuman Todo Sync**，回到 AskHuman 点「修复」。

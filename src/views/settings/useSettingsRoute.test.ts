@@ -73,8 +73,8 @@ describe("the route", () => {
 
   it("forgets the element a jump asked for once the window moves to another place", async () => {
     const { api } = mountRoute();
-    api.jumpElement.value = "labs-master";
-    api.navigate({ page: "labs", child: "" });
+    api.jumpElement.value = "about-version";
+    api.navigate({ page: "about", child: "" });
     expect(api.jumpElement.value).toBe("");
   });
 });
@@ -103,9 +103,9 @@ describe("gotoSettingsTarget", () => {
     const { api } = mountRoute();
     api.beginPageMount();
     const jump = api.gotoSettingsTarget("old-target");
-    api.navigate({ page: "labs", child: "" });
+    api.navigate({ page: "about", child: "" });
     api.beginPageMount();
-    api.pageMounted("labs");
+    api.pageMounted("about");
     await jump;
     expect(api.settingsTargetHighlight.value).toBe("");
   });

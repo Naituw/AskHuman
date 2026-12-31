@@ -68,12 +68,13 @@ vi.mock("./settings/pages/AwayPage.vue", async () => {
   await lazy.pending;
   return { default: { template: '<div class="away-stub" />' } };
 });
-vi.mock("./settings/pages/LabsPage.vue", () => ({
+vi.mock("./settings/pages/AboutPage.vue", () => ({
   default: {
-    template: '<div id="labs-master" />',
+    template: '<div id="about-version" />',
     mounted(this: { $el: HTMLElement }) { this.$el.scrollIntoView = lazy.scroll; },
   },
 }));
+vi.mock("./settings/pages/TodoSyncPage.vue", () => ({ default: { template: '<div class="todo-sync-stub" />' } }));
 vi.mock("./settings/pages/AgentBehaviorPage.vue", () => ({ default: { template: '<div class="behavior-stub" />' } }));
 vi.mock("./settings/pages/AgentsHubPage.vue", () => ({ default: { template: '<div class="agents-stub" />' } }));
 vi.mock("./settings/SettingsSidebar.vue", () => ({ default: { template: "<nav />" } }));
@@ -194,10 +195,10 @@ describe("the bar over the page", () => {
   it("scrolls a deep link after the actual lazy page mounts", async () => {
     const w = await mountWindow();
     (w.get(".sx-scroll").element as HTMLElement).scrollTo = vi.fn() as never;
-    state.ctx.navigate({ page: "labs", child: "" });
-    await state.ctx.gotoSettingsTarget("labs-master");
+    state.ctx.navigate({ page: "about", child: "" });
+    await state.ctx.gotoSettingsTarget("about-version");
     expect(lazy.scroll).toHaveBeenCalledTimes(1);
-    expect(state.ctx.settingsTargetHighlight.value).toBe("labs-master");
+    expect(state.ctx.settingsTargetHighlight.value).toBe("about-version");
   });
 
   it("is plain while the page's own head is in view, and marked once the page has moved under it", async () => {
@@ -237,6 +238,19 @@ describe("the bar over the page", () => {
     await vi.dynamicImportSettled();
     await flushPromises();
     expect(view.find(".agents-stub").exists()).toBe(true);
+  });
+
+  it("opens Todo Sync as a sibling sub-page under General and falls back when unsupported", async () => {
+    const view = await mountWindow();
+    (view.get(".sx-scroll").element as HTMLElement).scrollTo = vi.fn() as never;
+    state.ctx.navigate({ page: "general", child: "todo-sync" });
+    await vi.dynamicImportSettled();
+    await flushPromises();
+    if (state.ctx.limits.value.supportsTodoSync) {
+      expect(view.find(".todo-sync-stub").exists()).toBe(true);
+    } else {
+      expect(view.find(".general-stub").exists()).toBe(true);
+    }
   });
 
   it("returns the page to its top, and the bar to rest, when the window goes to another place", async () => {
