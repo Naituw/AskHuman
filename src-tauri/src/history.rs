@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
 use std::time::SystemTime;
 
 /// One question's recorded answer (paths only, no base64).
@@ -246,6 +246,89 @@ pub struct ProjectInfo {
     pub last_ms: i64,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryListAttachmentSummary {
+    pub question: usize,
+    pub reply: usize,
+    pub question_exts: Vec<String>,
+    pub reply_exts: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryListRemote {
+    pub host_id: String,
+    pub host_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_icon: Option<String>,
+    pub outcome: RemoteOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+/// Desktop list metadata. The full record stays in the snapshot until selected.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryListEntry {
+    pub id: String,
+    pub timestamp_ms: i64,
+    pub project: String,
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_instance_id: Option<String>,
+    pub channel: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    pub action: ChannelAction,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub r#async: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub away_report: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_delivery: Option<NoteDelivery>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_claimed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<HistoryListRemote>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<HistoryListAttachmentSummary>,
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryListResponse {
+    pub revision: String,
+    pub projects: Vec<ProjectInfo>,
+    pub entries: Vec<HistoryListEntry>,
+    pub hits_by_word: Vec<Vec<usize>>,
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistorySearchResponse {
+    pub revision: String,
+    pub stale: bool,
+    pub hits_by_word: Vec<Vec<usize>>,
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryEntryResponse {
+    pub revision: String,
+    pub stale: bool,
+    pub entry: Option<HistoryEntry>,
+}
+
 /// Current unix time in milliseconds.
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -284,6 +367,18 @@ pub fn record(entry: HistoryEntry, limit: u32) {
 /// Load entries (optionally filtered to one project), most recent first.
 pub fn load(project: Option<&str>, all: bool) -> Vec<HistoryEntry> {
     load_at(&paths::history_file(), project, all)
+}
+
+pub fn list_projection(words: &[String]) -> HistoryListResponse {
+    list_projection_at(&paths::history_file(), words)
+}
+
+pub fn search_projection(revision: &str, words: &[String]) -> HistorySearchResponse {
+    search_projection_at(&paths::history_file(), revision, words)
+}
+
+pub fn entry_for_revision(revision: &str, id: &str) -> HistoryEntryResponse {
+    entry_for_revision_at(&paths::history_file(), revision, id)
 }
 
 /// Borrow the cached read-only history snapshot for the default history store.
@@ -994,6 +1089,182 @@ fn load_at(path: &Path, project: Option<&str>, all: bool) -> Vec<HistoryEntry> {
         .collect()
 }
 
+fn list_projection_at(path: &Path, words: &[String]) -> HistoryListResponse {
+    let snap = snapshot_for_window(path);
+    HistoryListResponse {
+        revision: snap.revision.clone(),
+        projects: snap.projects.clone(),
+        entries: snap.desktop_projection().to_vec(),
+        hits_by_word: snap.search_words(words),
+    }
+}
+
+fn search_projection_at(path: &Path, revision: &str, words: &[String]) -> HistorySearchResponse {
+    let snap = snapshot_for_window(path);
+    let stale = snap.revision != revision;
+    HistorySearchResponse {
+        revision: snap.revision.clone(),
+        stale,
+        hits_by_word: if stale {
+            Vec::new()
+        } else {
+            snap.search_words(words)
+        },
+    }
+}
+
+fn entry_for_revision_at(path: &Path, revision: &str, id: &str) -> HistoryEntryResponse {
+    let snap = snapshot_for_window(path);
+    let stale = snap.revision != revision;
+    HistoryEntryResponse {
+        revision: snap.revision.clone(),
+        stale,
+        entry: if stale { None } else { snap.entry(id).cloned() },
+    }
+}
+
+fn desktop_note_reply(entry: &HistoryEntry) -> Option<&NoteReply> {
+    entry.note_reply.as_ref().filter(|_| entry.r#async)
+}
+
+fn desktop_draft(entry: &HistoryEntry) -> Option<&HistoryDraft> {
+    entry
+        .draft
+        .as_ref()
+        .filter(|_| entry.action == ChannelAction::Cancel)
+}
+
+fn desktop_summary(entry: &HistoryEntry) -> String {
+    use crate::preview_line::{preview_line, MAX_CHARS};
+
+    for text in
+        std::iter::once(&entry.message.text).chain(entry.questions.iter().map(|q| &q.message))
+    {
+        let preview = preview_line(text, MAX_CHARS);
+        if !preview.is_empty() {
+            return preview;
+        }
+    }
+    if entry.r#async {
+        return entry
+            .message
+            .files
+            .first()
+            .map(|f| f.name.clone())
+            .unwrap_or_default();
+    }
+    String::new()
+}
+
+fn desktop_attachments(entry: &HistoryEntry) -> Option<HistoryListAttachmentSummary> {
+    fn name(file: &FileAttachment) -> &str {
+        if file.name.is_empty() {
+            &file.path
+        } else {
+            &file.name
+        }
+    }
+
+    fn summarize<'a>(paths: impl Iterator<Item = &'a str>) -> (usize, Vec<String>) {
+        let mut count = 0;
+        let mut exts = Vec::new();
+        for path in paths {
+            count += 1;
+            let name = path.rsplit(['/', '\\']).next().unwrap();
+            let ext = match name.rsplit_once('.') {
+                Some((stem, ext)) if !stem.is_empty() => ext.trim().to_lowercase(),
+                _ => String::new(),
+            };
+            if !exts.contains(&ext) {
+                exts.push(ext);
+            }
+        }
+        (count, exts)
+    }
+
+    let (question, question_exts) = summarize(entry.message.files.iter().map(name));
+    let answers = entry
+        .answers
+        .iter()
+        .flat_map(|answer| answer.images.iter().chain(&answer.files));
+    // Attachment filters count every recorded note attachment, even on a non-async entry.
+    let notes = entry.note_reply.iter().flat_map(|reply| &reply.attachments);
+    let (reply, reply_exts) = summarize(answers.map(String::as_str).chain(notes.map(name)));
+    (question + reply > 0).then_some(HistoryListAttachmentSummary {
+        question,
+        reply,
+        question_exts,
+        reply_exts,
+    })
+}
+
+impl HistoryListEntry {
+    fn from_entry(entry: &HistoryEntry) -> Self {
+        Self {
+            id: entry.id.clone(),
+            timestamp_ms: entry.timestamp_ms,
+            project: entry.project.clone(),
+            source: entry.source.clone(),
+            agent_kind: entry.agent_kind.clone(),
+            agent_session_id: entry.agent_session_id.clone(),
+            session_title: entry.session_title.clone(),
+            mcp_instance_id: entry.mcp_instance_id.clone(),
+            channel: entry.channel.clone(),
+            device_name: entry.device_name.clone(),
+            platform: entry.platform.clone(),
+            action: entry.action,
+            summary: desktop_summary(entry),
+            r#async: entry.r#async,
+            away_report: entry.away_report,
+            note_delivery: desktop_note_reply(entry).map(|reply| reply.delivery),
+            draft_claimed: desktop_draft(entry).map(|draft| draft.claimed_by.is_some()),
+            remote: entry.remote.as_ref().map(|remote| HistoryListRemote {
+                host_id: remote.host_id.clone(),
+                host_name: remote.host_name.clone(),
+                host_icon: remote.host_icon.clone(),
+                outcome: remote.outcome,
+                by: remote.by.clone(),
+            }),
+            attachments: desktop_attachments(entry),
+        }
+    }
+}
+
+/// Only the text omitted from the list. The window searches its own metadata and labels.
+fn desktop_search_body(entry: &HistoryEntry) -> String {
+    fn take_answers<'a>(parts: &mut Vec<&'a str>, answers: &'a [HistoryAnswer]) {
+        for answer in answers {
+            parts.extend(answer.selected_options.iter().map(String::as_str));
+            if let Some(text) = answer.user_input.as_deref().filter(|text| !text.is_empty()) {
+                parts.push(text);
+            }
+            for path in answer.images.iter().chain(&answer.files) {
+                parts.push(
+                    path.rsplit(['/', '\\'])
+                        .next()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(path),
+                );
+            }
+        }
+    }
+
+    let mut parts = vec![entry.message.text.as_str()];
+    parts.extend(entry.message.files.iter().map(|file| file.name.as_str()));
+    parts.extend(entry.questions.iter().map(|q| q.message.as_str()));
+    take_answers(&mut parts, &entry.answers);
+    if let Some(reply) = desktop_note_reply(entry) {
+        parts.push(&reply.text);
+        parts.extend(reply.attachments.iter().map(|file| file.name.as_str()));
+        parts.extend(reply.annotations.iter().map(|note| note.note.as_str()));
+    }
+    if let Some(draft) = desktop_draft(entry) {
+        take_answers(&mut parts, &draft.answers);
+        parts.extend(draft.annotations.iter().map(|note| note.note.as_str()));
+    }
+    parts.join("\n").to_lowercase()
+}
+
 fn find_note_at(
     path: &Path,
     note_id: &str,
@@ -1362,10 +1633,12 @@ pub(crate) struct HistorySnapshot {
     id_index: HashMap<String, usize>,
     drafts: DraftIndex<(usize, usize)>,
     attachments: HashMap<String, Vec<FileAttachment>>,
+    desktop_projection: OnceLock<Vec<HistoryListEntry>>,
+    desktop_search_bodies: OnceLock<Vec<String>>,
     /// Lazy snapshot-scoped lookup index mapping iOS picture asset ids to own entry indices.
-    pub(crate) ios_pictures: std::sync::OnceLock<HashMap<String, usize>>,
+    pub(crate) ios_pictures: OnceLock<HashMap<String, usize>>,
     /// Lazy snapshot-scoped candidate index mapping inline asset ids to own entry indices.
-    pub(crate) ios_inline_candidates: std::sync::OnceLock<HashMap<String, Vec<usize>>>,
+    pub(crate) ios_inline_candidates: OnceLock<HashMap<String, Vec<usize>>>,
 }
 
 impl HistorySnapshot {
@@ -1436,8 +1709,10 @@ impl HistorySnapshot {
             id_index,
             drafts,
             attachments,
-            ios_pictures: std::sync::OnceLock::new(),
-            ios_inline_candidates: std::sync::OnceLock::new(),
+            desktop_projection: OnceLock::new(),
+            desktop_search_bodies: OnceLock::new(),
+            ios_pictures: OnceLock::new(),
+            ios_inline_candidates: OnceLock::new(),
         }
     }
 
@@ -1451,6 +1726,33 @@ impl HistorySnapshot {
 
     fn entry(&self, id: &str) -> Option<&HistoryEntry> {
         self.id_index.get(id).map(|&i| &self.entries[i])
+    }
+
+    fn desktop_projection(&self) -> &[HistoryListEntry] {
+        self.desktop_projection.get_or_init(|| {
+            self.entries
+                .iter()
+                .map(HistoryListEntry::from_entry)
+                .collect()
+        })
+    }
+
+    fn search_words(&self, words: &[String]) -> Vec<Vec<usize>> {
+        words
+            .iter()
+            .map(|word| {
+                let word = word.trim().to_lowercase();
+                if word.is_empty() {
+                    return Vec::new();
+                }
+                self.desktop_search_bodies
+                    .get_or_init(|| self.entries.iter().map(desktop_search_body).collect())
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, body)| body.contains(&word).then_some(i))
+                    .collect()
+            })
+            .collect()
     }
 }
 
@@ -3100,6 +3402,312 @@ mod tests {
             size: 3,
             is_image: false,
         }
+    }
+
+    #[test]
+    fn desktop_summary_uses_the_first_visible_preview_then_the_async_filename() {
+        let mut e = entry("a", "/work/SampleApp", 1);
+        e.message.files = vec![
+            attachment("/work/**literal**.md"),
+            attachment("/work/second"),
+        ];
+        e.questions = ["---", "## Next\n**step**", "Later"]
+            .map(|text| Question::new(text.into(), vec![]))
+            .into();
+        e.message.text = format!("# {}", "界".repeat(101));
+        assert_eq!(desktop_summary(&e), format!("{}…", "界".repeat(100)));
+        e.message.text = "\n***".into();
+        assert_eq!(desktop_summary(&e), "Next step");
+        e.questions.clear();
+        assert_eq!(desktop_summary(&e), "");
+        e.r#async = true;
+        assert_eq!(desktop_summary(&e), "**literal**.md");
+        e.message.files[0].name.clear();
+        assert_eq!(desktop_summary(&e), "");
+    }
+
+    #[test]
+    fn desktop_attachment_counts_include_note_files_and_exclude_drafts() {
+        let mut e = cancel_entry("a", 1);
+        let mut draft = draft_of(None, "fp", "partial");
+        draft.answers[0].images.push("draft.tiff".into());
+        e.draft = Some(draft);
+        assert!(desktop_attachments(&e).is_none());
+        let mut unnamed = attachment(r"C:\dir.v1\file.TAR.Gz");
+        unnamed.name.clear();
+        let mut renamed = attachment("/work/original.txt");
+        renamed.name = "display. Md ".into();
+        e.message.files = vec![
+            renamed,
+            attachment(".gitignore"),
+            unnamed.clone(),
+            attachment("Makefile"),
+            attachment("report."),
+            attachment("readme.MD"),
+        ];
+        e.answers = vec![
+            HistoryAnswer {
+                images: vec![r"C:\dir.v1\photo.PNG".into(), "/work/a.png".into()],
+                files: vec!["/work/dir.v1/noext".into(), "archive.TAR.XZ".into()],
+                ..Default::default()
+            },
+            HistoryAnswer {
+                files: vec!["report.md".into()],
+                ..Default::default()
+            },
+        ];
+        e.note_reply = Some(NoteReply {
+            delivery: NoteDelivery::Wake,
+            text: "ignored".into(),
+            attachments: vec![unnamed, attachment("copy.xz")],
+            annotations: vec![],
+        });
+        let row = HistoryListEntry::from_entry(&e);
+        assert_eq!(row.note_delivery, None);
+        assert_eq!(row.draft_claimed, Some(false));
+        assert_eq!(
+            serde_json::to_value(row.attachments).unwrap(),
+            serde_json::json!({
+                "question": 6, "reply": 7, "questionExts": ["md", "", "gz"],
+                "replyExts": ["png", "", "xz", "md", "gz"],
+            })
+        );
+    }
+
+    #[test]
+    fn desktop_remote_projection_keeps_metadata_and_reserves_assets_for_detail() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        let remote: HistoryEntry = serde_json::from_value(serde_json::json!({
+            "id": "mac:peer:a", "timestampMs": 3, "askedAtMs": 1, "project": "mac:peer:/work/SampleApp",
+            "source": "Codex", "agentKind": "codex", "agentSessionId": "session",
+            "sessionTitle": "Review", "mcpInstanceId": "instance", "channel": "phone",
+            "deviceName": "Phone", "platform": "ios", "action": "cancel",
+            "remote": {
+                "hostId": "peer", "hostName": "Studio", "hostIcon": "desktopcomputer",
+                "outcome": "answeredElsewhere", "by": "Tablet",
+                "inlineAssets": [{"refKeys": ["diagram"], "status": "missing"}],
+                "attachmentThumbs": {"image": "thumbnail"}
+            }
+        })).unwrap();
+        record_at(&path, remote.clone(), 10);
+        let list = list_projection_at(&path, &["Studio".into(), "diagram".into()]);
+        assert!(list.hits_by_word.iter().all(Vec::is_empty));
+        assert_eq!(
+            serde_json::to_value(&list.entries[0]).unwrap(),
+            serde_json::json!({
+                "id": "mac:peer:a", "timestampMs": 3, "project": "mac:peer:/work/SampleApp",
+                "source": "Codex", "agentKind": "codex", "agentSessionId": "session",
+                "sessionTitle": "Review", "mcpInstanceId": "instance", "channel": "phone",
+                "deviceName": "Phone", "platform": "ios", "action": "cancel", "summary": "",
+                "remote": {
+                    "hostId": "peer", "hostName": "Studio", "hostIcon": "desktopcomputer",
+                    "outcome": "answeredElsewhere", "by": "Tablet"
+                }
+            })
+        );
+        let detail = entry_for_revision_at(&path, &list.revision, &remote.id);
+        assert_eq!(
+            serde_json::to_value(detail.entry).unwrap(),
+            serde_json::to_value(remote).unwrap()
+        );
+    }
+
+    #[test]
+    fn desktop_search_matches_the_omitted_text_by_word_and_row_position() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        let mut sent: HistoryEntry = serde_json::from_value(serde_json::json!({
+            "id": "sent", "timestampMs": 3, "action": "send", "project": "/work/SampleApp",
+            "message": {"text": "报告 CAFÉ", "files": [attachment("/hidden/Design.MD")]},
+            "questions": [{"message": "部署？", "predefinedOptions": ["Unselected", "Proceed"]}],
+            "answers": [{
+                "selectedOptions": ["Proceed"], "userInput": "Über",
+                "images": [r"C:\hidden\Chart.PNG"], "files": ["/hidden/Data.CSV"]
+            }, {"selectedOptions": ["Second"], "userInput": ""}],
+            "annotations": [{"quote": "quoted", "note": "ordinary"}],
+            "attachmentAnnotations": [{
+                "kind": "text", "target": {"kind": "linkedFile", "path": "/hidden/design.md"},
+                "entries": [{"quote": "quoted", "note": "attachment-only"}]
+            }]
+        }))
+        .unwrap();
+        let mut note: HistoryEntry = serde_json::from_value(serde_json::json!({
+            "id": "note", "timestampMs": 2, "action": "send", "async": true, "awayReport": true,
+            "noteReply": {
+                "delivery": "interject", "text": "收到报告",
+                "attachments": [attachment("/hidden/Receipt.PDF")],
+                "annotations": [{"quote": "quoted", "note": "Comment"}]
+            }
+        }))
+        .unwrap();
+        let mut draft: HistoryEntry = serde_json::from_value(serde_json::json!({
+            "id": "draft", "timestampMs": 1, "action": "cancel",
+            "draft": {
+                "answers": [{"selectedOptions": ["Pause"], "userInput": "Café",
+                    "images": ["/hidden/Photo.png"], "files": [r"C:\hidden\Plan.txt"]}],
+                "annotations": [{"quote": "quoted", "note": "Reminder"}],
+                "claimedBy": "new"
+            }
+        }))
+        .unwrap();
+        // A reply on an ordinary entry and a draft on a send have no searchable text.
+        sent.note_reply.clone_from(&note.note_reply);
+        sent.draft.clone_from(&draft.draft);
+        note.message.text = "Status".into();
+        draft.message.text = "Later".into();
+        for e in [note, draft, sent] {
+            record_at(&path, e, 10);
+        }
+        let bodies = [
+            "报告 café\ndesign.md\n部署？\nproceed\nüber\nchart.png\ndata.csv\nsecond",
+            "status\n收到报告\nreceipt.pdf\ncomment",
+            "later\npause\ncafé\nphoto.png\nplan.txt\nreminder",
+        ];
+        let words = [
+            " 报告 ",
+            "CAFÉ",
+            "   ",
+            "部署",
+            "design",
+            "proceed",
+            "ÜBER",
+            "chart",
+            "DATA",
+            "second",
+            "收到",
+            "receipt",
+            "comment",
+            "pause",
+            "photo",
+            "plan",
+            "reminder",
+            "quoted",
+            "ordinary",
+            "attachment-only",
+            "hidden",
+            "unselected",
+            "SampleApp",
+            "café",
+            "报",
+            "proceedüber",
+        ]
+        .map(String::from);
+        let expected: Vec<Vec<_>> = words
+            .iter()
+            .map(|word| {
+                let term = word.trim().to_lowercase();
+                (0..bodies.len())
+                    .filter(|&i| !term.is_empty() && bodies[i].contains(&term))
+                    .collect()
+            })
+            .collect();
+        let list = list_projection_at(&path, &words);
+        assert_eq!(list.hits_by_word, expected);
+        let search = search_projection_at(&path, &list.revision, &words);
+        assert!(!search.stale);
+        assert_eq!(search.revision, list.revision);
+        assert_eq!(search.hits_by_word, expected);
+        assert_eq!(
+            snapshot_for_window(&path)
+                .desktop_search_bodies
+                .get()
+                .unwrap(),
+            &bodies
+        );
+        assert_eq!(list.entries[0].note_delivery, None);
+        assert_eq!(list.entries[0].draft_claimed, None);
+        assert_eq!(list.entries[1].note_delivery, Some(NoteDelivery::Interject));
+        assert!(list.entries[1].r#async && list.entries[1].away_report);
+        assert_eq!(list.entries[2].draft_claimed, Some(true));
+    }
+
+    #[test]
+    fn desktop_caches_are_lazy_and_stale_reads_never_cross_revisions() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        let mut first = entry("first", "/work/SampleApp", 1);
+        first.message.text = "First".into();
+        record_at(&path, first, 10);
+        let snap = snapshot_for_window(&path);
+        assert!(snap.desktop_projection.get().is_none());
+        let initial = list_projection_at(&path, &[]);
+        assert_eq!(initial.revision, snap.revision);
+        assert!(initial.hits_by_word.is_empty());
+        let rows = snap.desktop_projection.get().unwrap();
+        let empty = list_projection_at(&path, &["".into(), " \n".into()]);
+        assert_eq!(empty.hits_by_word, [Vec::<usize>::new(), vec![]]);
+        assert!(std::ptr::eq(
+            rows,
+            snapshot_for_window(&path).desktop_projection.get().unwrap()
+        ));
+        assert!(snap.desktop_search_bodies.get().is_none());
+        let missing = entry_for_revision_at(&path, &initial.revision, "missing");
+        assert_eq!(
+            serde_json::to_value(missing).unwrap(),
+            serde_json::json!({
+                "revision": initial.revision, "stale": false, "entry": null,
+            })
+        );
+
+        let words = ["first".into()];
+        let matches = search_projection_at(&path, &initial.revision, &words);
+        assert_eq!(matches.hits_by_word, [vec![0]]);
+        record_at(&path, entry("second", "/work/SampleApp", 2), 10);
+        let current = snapshot_for_window(&path);
+        let stale = search_projection_at(&path, &initial.revision, &words);
+        assert_eq!(
+            serde_json::to_value(stale).unwrap(),
+            serde_json::json!({
+                "revision": current.revision, "stale": true, "hitsByWord": [],
+            })
+        );
+        let detail = entry_for_revision_at(&path, &initial.revision, "first");
+        assert!(detail.stale && detail.entry.is_none());
+        assert_eq!(detail.revision, current.revision);
+        assert!(current.desktop_search_bodies.get().is_none());
+        assert!(current.desktop_projection.get().is_none());
+        let fresh = list_projection_at(&path, &words);
+        assert_eq!(fresh.revision, current.revision);
+        assert_eq!(fresh.projects[0].count, 2);
+        assert_eq!(fresh.hits_by_word, [vec![1]]);
+        assert_eq!(snap.search_words(&words), [vec![0]]);
+    }
+
+    #[test]
+    fn desktop_duplicate_ids_keep_list_positions_and_first_line_lookup() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        std::fs::write(
+            &path,
+            concat!(
+                r#"{"id":"dup","timestampMs":1,"action":"send","message":{"text":"old"}}"#,
+                "\n",
+                r#"{"id":"dup","timestampMs":2,"action":"send","message":{"text":"new"}}"#,
+                "\n",
+                r#"{"id":"tie","timestampMs":2,"action":"send","message":{"text":"new"}}"#,
+            ),
+        )
+        .unwrap();
+        let list = list_projection_at(&path, &["old".into(), "new".into()]);
+        let full = load_at(&path, None, true);
+        assert_eq!(
+            list.entries
+                .iter()
+                .map(|e| (&e.id, e.timestamp_ms))
+                .collect::<Vec<_>>(),
+            full.iter()
+                .map(|e| (&e.id, e.timestamp_ms))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(list.hits_by_word, [vec![2], vec![0, 1]]);
+        let detail = entry_for_revision_at(&path, &list.revision, "dup");
+        assert!(!detail.stale);
+        assert_eq!(detail.entry.as_ref().unwrap().message.text, "old");
+        assert_eq!(
+            serde_json::to_value(detail.entry).unwrap(),
+            serde_json::to_value(entry_by_id_at(&path, "dup")).unwrap()
+        );
     }
 
     #[test]

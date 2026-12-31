@@ -4595,6 +4595,34 @@ pub async fn get_history_projects() -> Vec<crate::history::ProjectInfo> {
         .unwrap_or_default()
 }
 
+#[tauri::command]
+pub async fn history_list(words: Option<Vec<String>>) -> crate::history::HistoryListResponse {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::history::list_projection(words.as_deref().unwrap_or_default())
+    })
+    .await
+    .unwrap_or_default()
+}
+
+#[tauri::command]
+pub async fn history_search(
+    revision: String,
+    words: Vec<String>,
+) -> crate::history::HistorySearchResponse {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::history::search_projection(&revision, &words)
+    })
+    .await
+    .unwrap_or_default()
+}
+
+#[tauri::command]
+pub async fn history_entry(revision: String, id: String) -> crate::history::HistoryEntryResponse {
+    tauri::async_runtime::spawn_blocking(move || crate::history::entry_for_revision(&revision, &id))
+        .await
+        .unwrap_or_default()
+}
+
 /// 当前历史总条数（设置页据此判断是否超额）。
 #[tauri::command]
 pub async fn history_count() -> usize {

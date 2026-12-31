@@ -1,4 +1,4 @@
-//! Run both history_perf_bench tests with --release -- --ignored --nocapture --test-threads=1.
+//! Run the history benchmarks with --release -- --ignored --nocapture --test-threads=1.
 //! Cold means the process caches are invalidated. The OS file cache is left alone.
 
 use super::tests::{draft_of, entry};
@@ -215,6 +215,139 @@ impl Fixture {
         );
         parses
     }
+}
+
+// Match the report workload in HistoryView.performance.test.ts, including the body length.
+fn desktop_fixture(dir: &Path) -> Fixture {
+    let n = 2_000;
+    let path = dir.join("history.jsonl");
+    let mut bytes = Vec::new();
+    let body = "- **Complete** [checks](file) with results\n".repeat(78);
+    for i in 0..n {
+        let mut row = entry(
+            &i.to_string(),
+            "/work/SampleApp",
+            1_700_000_000_000 - i as i64 * 1_000,
+        );
+        row.source = "Codex".into();
+        row.agent_kind = Some("codex".into());
+        row.agent_session_id = Some((i % 50).to_string());
+        row.message.text = format!("## Report {i}\n{body}");
+        serde_json::to_writer(&mut bytes, &row).unwrap();
+        bytes.push(b'\n');
+    }
+    fs::write(&path, &bytes).unwrap();
+    Fixture {
+        n,
+        path,
+        bytes: bytes.len() as u64,
+        samples: 10,
+    }
+}
+
+fn json_bytes(value: &impl Serialize) -> u64 {
+    serde_json::to_vec(value).unwrap().len() as u64
+}
+
+#[test]
+fn desktop_ipc_reduces_initial_bytes_and_preserves_full_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = desktop_fixture(dir.path());
+    let path = &fixture.path;
+    let full = load(path);
+    let projects = projects_at(path);
+    let list = list_projection_at(path, &[]);
+    assert_eq!(list.entries.len(), fixture.n);
+    assert_eq!(full.len(), fixture.n);
+    assert_eq!(
+        serde_json::to_value(&list.projects).unwrap(),
+        serde_json::to_value(&projects).unwrap()
+    );
+    let before = json_bytes(&full) + json_bytes(&projects);
+    let first = entry_for_revision_at(path, &list.revision, &list.entries[0].id);
+    let after = json_bytes(&list) + json_bytes(&first);
+    assert!(after * 5 < before, "initial bytes: {before} -> {after}");
+
+    for (row, original) in list.entries.iter().zip(&full) {
+        assert_eq!(
+            serde_json::to_value(row).unwrap(),
+            serde_json::json!({
+                "id": original.id, "timestampMs": original.timestamp_ms, "project": original.project,
+                "source": original.source, "agentKind": original.agent_kind,
+                "agentSessionId": original.agent_session_id, "channel": original.channel,
+                "action": original.action,
+                "summary": crate::preview_line::preview_line(&original.message.text, crate::preview_line::MAX_CHARS),
+            })
+        );
+        let detail = entry_for_revision_at(path, &list.revision, &row.id);
+        assert!(!detail.stale);
+        assert_eq!(detail.revision, list.revision);
+        assert_eq!(
+            serde_json::to_vec(&detail.entry).unwrap(),
+            serde_json::to_vec(original).unwrap()
+        );
+    }
+    let words = ["1999".to_string(), "complete".to_string()];
+    let search = search_projection_at(path, &list.revision, &words);
+    let expected: Vec<Vec<_>> = words
+        .iter()
+        .map(|word| {
+            full.iter()
+                .enumerate()
+                .filter_map(|(i, entry)| {
+                    entry
+                        .message
+                        .text
+                        .to_lowercase()
+                        .contains(word)
+                        .then_some(i)
+                })
+                .collect()
+        })
+        .collect();
+    assert_eq!(search.hits_by_word, expected);
+    invalidate_snapshot(path);
+}
+
+#[test]
+#[ignore = "release desktop history IPC payloads and timings"]
+fn desktop_history_ipc_bench() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = desktop_fixture(dir.path());
+    let path = &fixture.path;
+    let list = list_projection_at(path, &[]);
+    let revision = &list.revision;
+    let words = ["1999".to_string(), "complete".to_string()];
+    let legacy = || json_bytes(&load(path)) + json_bytes(&projects_at(path));
+    let refresh = || json_bytes(&list_projection_at(path, &[]));
+    let detail = |i: usize| json_bytes(&entry_for_revision_at(path, revision, &list.entries[i].id));
+    let initial = || refresh() + detail(0);
+    let search = || json_bytes(&search_projection_at(path, revision, &words));
+    let selections = || (1..=20).map(detail).sum::<u64>();
+
+    // The old window searched and selected locally. An unchanged refresh keeps the current detail.
+    println!("operation before_B after_B");
+    println!("initial {} {}", legacy(), initial());
+    println!("unchanged_refresh {} {}", legacy(), refresh());
+    println!("search 0 {}", search());
+    println!("20_selections 0 {}", selections());
+    println!("n op samples p50_us p95_us parses/op input_B payload_B");
+    let measure = |name: &str, op: &dyn Fn() -> u64| {
+        for (mode, cold) in [("cold", true), ("warm", false)] {
+            fixture.measure(
+                &format!("{name}.{mode}"),
+                || fixture.prepare_read(cold),
+                |()| op(),
+                |size| size,
+            );
+        }
+    };
+    measure("legacy_load", &legacy);
+    measure("initial", &initial);
+    measure("unchanged_refresh", &refresh);
+    measure("search", &search);
+    measure("20_selections", &selections);
+    invalidate_snapshot(path);
 }
 
 #[test]
