@@ -73,6 +73,8 @@ fn check(s: &mut State, cfg: &mut Value) {
 #[cfg(target_os = "macos")]
 fn cloud_preview_does_not_create_a_folder_or_replace_an_incomplete_profile() {
     let _lock = process_env_lock();
+    let home = tempfile::tempdir().unwrap();
+    let _target = pin_isolated_target(home.path());
     let tmp = tempfile::tempdir().unwrap();
     let folder = tmp.path().join("AskHuman");
     let unexpected = |_: &str| panic!("local fixtures must not request iCloud downloads");
@@ -125,6 +127,8 @@ fn allowlist_only_roundtrips_known_units() {
 #[test]
 fn preview_is_read_only_and_optional_text_never_leaks() {
     let _lock = process_env_lock();
+    let home = tempfile::tempdir().unwrap();
+    let _target = pin_isolated_target(home.path());
     let folder = tempfile::tempdir().unwrap();
     let mut cfg = json!({"sessionTitle":{"enabled":false},"channels":{"telegram":{"botToken":"PRIVATE"}},"general":{"quickReplies":["PRIVATE"],"collaborationStyleCustomText":"PRIVATE"}});
     let mut s = store::connect(folder.path()).unwrap();
@@ -150,6 +154,8 @@ fn preview_is_read_only_and_optional_text_never_leaks() {
 #[test]
 fn different_keys_merge_and_same_key_conflicts_resolve_once() {
     let _lock = process_env_lock();
+    let home = tempfile::tempdir().unwrap();
+    let _target = pin_isolated_target(home.path());
     let f = tempfile::tempdir().unwrap();
     let (mut x, mut y) = (json!({}), json!({}));
     let (mut a, mut b) = (join(f.path(), &mut x), join(f.path(), &mut y));
@@ -178,6 +184,8 @@ fn different_keys_merge_and_same_key_conflicts_resolve_once() {
 #[test]
 fn a_protection_downgrade_needs_fresh_confirmation_and_pins_stay_local() {
     let _lock = process_env_lock();
+    let home = tempfile::tempdir().unwrap();
+    let _target = pin_isolated_target(home.path());
     let f = tempfile::tempdir().unwrap();
     let mut x = json!({"cursorDesktop":{"suppressBackgroundCompletionFollowUp":true}});
     let mut y = json!({});
@@ -238,6 +246,8 @@ fn concurrent_heads_survive_in_any_order_and_ignore_obsolete_copies() {
 #[test]
 fn styles_require_opt_in_and_never_cross_agent_boundaries() {
     let _lock = process_env_lock();
+    let home = tempfile::tempdir().unwrap();
+    let _target = pin_isolated_target(home.path());
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = json!({"general":{
         "collaborationStyle":"custom","collaborationStyleCustomText":"global PRIVATE",
@@ -296,6 +306,8 @@ fn only_supported_popup_shortcuts_and_safe_values_roundtrip() {
 #[test]
 fn a_new_revision_on_one_key_does_not_discard_other_reviewed_choices() {
     let _lock = process_env_lock();
+    let home = tempfile::tempdir().unwrap();
+    let _target = pin_isolated_target(home.path());
     let dir = tempfile::tempdir().unwrap();
     let mut first = json!({"general":{"theme":"dark"},"sessionTitle":{"enabled":true}});
     let mut a = join(dir.path(), &mut first);
@@ -411,6 +423,8 @@ fn history_limit_reset_impact_handles_null_without_panicking() {
 #[test]
 fn retiring_experimental_enabled_cleans_binding_without_weakening_unknown_key_validation() {
     let _lock = process_env_lock();
+    let home = tempfile::tempdir().unwrap();
+    let _target = pin_isolated_target(home.path());
     let dir = tempfile::tempdir().unwrap();
     let mut s = store::candidate(dir.path().to_path_buf()).unwrap();
     let retired = "experimental.enabled".to_string();
