@@ -211,7 +211,12 @@ export function createCore(initialSecretsReady = true, saveScope?: () => string[
       if (!includes(path)) continue;
       failedOps.delete(path);
       if (seen.has(path)) continue;
-      if (!carried.force && !carried.explicit && valuesEqual(configValue(draft, path), configValue(before, path))) {
+      const current = configValue(draft, path);
+      if (
+        !carried.explicit
+        && valuesEqual(current, configValue(before, path))
+        && (!carried.force || !valuesEqual(current, carried.value))
+      ) {
         continue;
       }
       if (!inFlightPaths.has(path)) {

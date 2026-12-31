@@ -1,5 +1,37 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ConsoleHost, DesktopV7Client, DesktopV7Event } from "./desktopV7";
 import type { AgentRefStateEntry, RemoteAgentRef } from "./types";
+
+const connect = vi.hoisted(() => vi.fn<() => Promise<DesktopV7Client | null>>());
+vi.mock("./desktopV7", () => ({ connectDesktopV7: connect }));
+
+function stream() {
+  let emit!: (event: DesktopV7Event) => void;
+  const client = {
+    send: vi.fn(async () => {}),
+    close: vi.fn(),
+    uploadFiles: vi.fn(),
+    onEvent(handler: typeof emit) {
+      emit = handler;
+      return vi.fn();
+    },
+  };
+  connect.mockResolvedValueOnce(client);
+  return {
+    ...client,
+    snapshot: (...hosts: ConsoleHost[]) => emit({ event: "consoleState", hosts }),
+    disconnect: () => emit({
+      event: "operationError", hostId: "__daemon__", opId: "__disconnected__", error: "closed",
+    }),
+  };
+}
+
+function host(hostId: string, agents: unknown[] = []): ConsoleHost {
+  return {
+    hostId, hostName: hostId, online: true, agents,
+    receivePaused: false, brokerConnected: true, recentProjects: [],
+  };
+}
 
 const listeners = new Map<string, Array<{ handler: () => void; off: ReturnType<typeof vi.fn> }>>();
 const lookups: Array<{ ids: string[]; hostId: string | null }> = [];
@@ -52,12 +84,89 @@ async function load() {
 describe("agentRefStates", () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    connect.mockReset().mockResolvedValue(null);
     listeners.clear();
     lookups.length = 0;
     answer = (ids) => ids.map((id) => entry(id, "working"));
   });
 
   afterEach(() => vi.useRealTimers());
+
+  it("shares a stream only while remote hosts are watched and refreshes just the changed host", async () => {
+    const { watchAgentRefs } = await load();
+    const client = stream();
+    const ids = ["codex:abcd"];
+    const offLocal = watchAgentRefs(ids);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(connect).not.toHaveBeenCalled();
+
+    const offA = watchAgentRefs(ids, "mac-a");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(client.send).toHaveBeenCalledWith({ op: "consoleSubscribeV7" });
+    const agent = { key: "a", kind: "codex", sessionId: "abcd", title: "First", state: "working" };
+    const other = { ...agent, key: "b", sessionId: "efgh" };
+    const a = host("mac-a", [agent, other]);
+    const b = host("mac-b", [agent]);
+    client.snapshot(a, b);
+    const offB = watchAgentRefs(ids, "mac-b");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(connect).toHaveBeenCalledOnce();
+    expect(lookups).toHaveLength(3);
+    lookups.length = 0;
+
+    client.snapshot(host("local", [agent]), host("mac-a", [other, agent]), b);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(lookups).toEqual([]);
+    client.snapshot(a, host("mac-b", [{ ...agent, state: "idle" }]));
+    client.snapshot(a, host("mac-b", [{ ...agent, state: "ended" }]));
+    await vi.advanceTimersByTimeAsync(200);
+    expect(lookups).toEqual([{ ids, hostId: "mac-b" }]);
+
+    offB();
+    expect(client.close).not.toHaveBeenCalled();
+    const renamed = host("mac-a", [{ ...agent, title: "Second" }, other]);
+    for (const hosts of [[renamed], [{ ...renamed, online: false }], [], [renamed]]) {
+      lookups.length = 0;
+      client.snapshot(...hosts);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(lookups).toEqual([{ ids, hostId: "mac-a" }]);
+    }
+    offA();
+    expect(client.close).toHaveBeenCalledOnce();
+    offLocal();
+  });
+
+  it("refreshes the recovered snapshot and cancels further retries on release", async () => {
+    const { watchAgentRefs } = await load();
+    const first = stream();
+    const next = stream();
+    const ids = ["codex:abcd"];
+    const off = watchAgentRefs(ids, "mac-a");
+    await vi.advanceTimersByTimeAsync(0);
+    first.snapshot(host("mac-a"));
+    first.disconnect();
+    expect(first.close).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(next.send).toHaveBeenCalledWith({ op: "consoleSubscribeV7" });
+    expect(lookups).toHaveLength(1);
+    next.snapshot(host("mac-a"));
+    await vi.advanceTimersByTimeAsync(200);
+    expect(lookups).toHaveLength(2);
+    next.disconnect();
+    off();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(connect).toHaveBeenCalledTimes(2);
+  });
+
+  it("preserves origin ambiguity when a partial live snapshot resolves one match", async () => {
+    const { resolveEffectiveAgentRef } = await load();
+    const pinned: RemoteAgentRef = {
+      kind: "agent", id: "codex:abcd", ambiguous: true, state: "gone",
+    };
+    expect(resolveEffectiveAgentRef(entry(pinned.id, "working"), pinned)).toMatchObject({
+      ambiguous: true, state: "gone", resolvedId: null, title: null,
+    });
+  });
 
   it("batches simultaneous local watches into one IPC lookup and isolates keys per hostId", async () => {
     const { watchAgentRefs, getAgentRefState } = await load();

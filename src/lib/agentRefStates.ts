@@ -3,6 +3,7 @@
 // Refresh is strictly event-driven (zero polling): listens to daemon/file-watch and popup lifecycle events.
 import { shallowRef } from "vue";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { connectDesktopV7, type ConsoleHost, type RemoteAgentView } from "./desktopV7";
 import { agentRefStates as fetchAgentRefStates } from "./ipc";
 import type { AgentRefStateEntry, RemoteAgentRef } from "./types";
 
@@ -42,14 +43,14 @@ export function getAgentRefState(
 
 /**
  * Merge live `agent_ref_states(ids, hostId)` over an origin's pinned `RemoteAgentRef` (`RequestView.refs`).
- * Prefers the live entry whenever `state !== "gone"`; falls back to the pinned remote sidecar when the live
+ * Preserves origin ambiguity. Otherwise prefers the live entry when `state !== "gone"`; falls back to the pinned remote sidecar when the live
  * lookup reports `"gone"` (evicted or peer offline) or has not landed yet.
  */
 export function resolveEffectiveAgentRef(
   live: AgentRefStateEntry | undefined,
   pinned: RemoteAgentRef | undefined,
 ): AgentRefStateEntry | null {
-  if (live && live.state !== "gone") return live;
+  if (!pinned?.ambiguous && live && live.state !== "gone") return live;
   if (pinned) {
     return {
       id: pinned.id,
@@ -122,6 +123,86 @@ function scheduleHost(host: string, delayMs: number): void {
   );
 }
 
+const remoteSignatures = new Map<string, string | undefined>();
+let latestHosts: ConsoleHost[] | undefined;
+let stopRemote: (() => void) | undefined;
+
+function remoteSignature(host: ConsoleHost | undefined): string {
+  if (!host) return "";
+  const agents: RemoteAgentView[] = Array.isArray(host.agents) ? host.agents : [];
+  const refs = agents.map(({ key, kind, sessionId, title, spawnLabel, state, waitingRequestId }) =>
+    [key, kind, sessionId, title, spawnLabel, state, waitingRequestId] as const,
+  );
+  refs.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  return JSON.stringify([host.online, refs]);
+}
+
+function listenRemote(): () => void {
+  let disposed = false;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let delay = 1000;
+  let disconnect: (() => void) | undefined;
+
+  function scheduleRetry() {
+    retry = setTimeout(() => void connect(true), delay);
+    delay = Math.min(delay * 2, 5000);
+  }
+
+  async function connect(recovering = false) {
+    const client = await connectDesktopV7();
+    if (disposed) return client?.close();
+    if (!client) {
+      if (recovering) scheduleRetry();
+      return;
+    }
+
+    function reconnect() {
+      if (disconnect !== close) return;
+      close();
+      latestHosts = undefined;
+      for (const host of remoteSignatures.keys()) remoteSignatures.set(host, undefined);
+      scheduleRetry();
+    }
+
+    const unsubscribe = client.onEvent(event => {
+      if (event.event === "consoleState") {
+        latestHosts = event.hosts;
+        for (const [host, previous] of remoteSignatures) {
+          const signature = remoteSignature(event.hosts.find(h => h.hostId === host));
+          // The initial lookup covers the first snapshot. Recovery must catch missed changes.
+          if (recovering || (previous !== undefined && previous !== signature)) {
+            scheduleHost(host, BURST_MS);
+          }
+          remoteSignatures.set(host, signature);
+        }
+        recovering = false;
+        delay = 1000;
+      } else if (event.event === "operationError" && event.hostId === "__daemon__" && event.opId === "__disconnected__") {
+        reconnect();
+      }
+    });
+    const close = () => {
+      disconnect = undefined;
+      unsubscribe();
+      client.close();
+    };
+    disconnect = close;
+    try {
+      await client.send({ op: "consoleSubscribeV7" });
+    } catch {
+      reconnect();
+    }
+  }
+
+  void connect();
+  return () => {
+    disposed = true;
+    latestHosts = undefined;
+    clearTimeout(retry);
+    disconnect?.();
+  };
+}
+
 function scheduleAllHosts(delayMs: number): void {
   for (const host of watchedByHost.keys()) scheduleHost(host, delayMs);
 }
@@ -165,6 +246,10 @@ export function watchAgentRefs(ids: Iterable<string>, hostId?: string | null): (
   if (!hostMap) {
     hostMap = new Map();
     watchedByHost.set(host, hostMap);
+    if (host !== "local") {
+      remoteSignatures.set(host, latestHosts && remoteSignature(latestHosts.find(h => h.hostId === host)));
+      stopRemote ??= listenRemote();
+    }
   }
   for (const id of mine) hostMap.set(id, (hostMap.get(id) ?? 0) + 1);
   startListening();
@@ -183,6 +268,10 @@ export function watchAgentRefs(ids: Iterable<string>, hostId?: string | null): (
       }
       if (map.size === 0) {
         watchedByHost.delete(host);
+        if (remoteSignatures.delete(host) && !remoteSignatures.size) {
+          stopRemote?.();
+          stopRemote = undefined;
+        }
         const timer = burstByHost.get(host);
         if (timer !== undefined) {
           clearTimeout(timer);

@@ -194,6 +194,24 @@ describe("createCore: saving", () => {
     );
   });
 
+  it("drops a failed forced broker host when the user restores the baseline", async () => {
+    const core = createCore();
+    const original = "broker-a.example.invalid";
+    core.config.value = settings({ iosHost: original }).config;
+    core.config.value.channels.ios.host = "broker-b.example.invalid";
+    saveSettings.mockRejectedValueOnce(new Error("keychain locked"));
+    await expect(core.clearSecret("iosBroker", {
+      strict: true, forcePaths: ["channels.ios.host"],
+    })).rejects.toThrow("keychain locked");
+
+    core.config.value.channels.ios.host = original;
+    await core.persist();
+    expect(saveSettings.mock.calls.map(([ops]) => ops)).toEqual([
+      [{ op: "set", path: "channels.ios.host", value: "broker-b.example.invalid" }],
+      [],
+    ]);
+  });
+
   it.each(["set", "clear"])("forces the complete unchanged broker on password %s and retry", async kind => {
     const core = createCore();
     const draft = settings().config;
