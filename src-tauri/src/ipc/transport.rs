@@ -527,6 +527,9 @@ mod tests {
 
     #[test]
     fn endpoint_is_partitioned_by_config_dir() {
+        let _lock = crate::development::testkit::process_env_lock();
+        let home = tempfile::tempdir().unwrap();
+        let _target = crate::development::testkit::pin_isolated_target(home.path());
         let path = super::socket_path();
         assert!(!path.as_os_str().is_empty());
         assert!(path.to_string_lossy().contains("daemon"));
@@ -549,11 +552,123 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn windows_pipe_server_pid_identifies_live_owner() {
-        let endpoint = super::windows_endpoint(&format!("test-server-pid-{}", std::process::id()));
+        let home = tempfile::tempdir().unwrap();
+        let endpoint = super::windows_endpoint_in("test-server-pid", home.path());
         let _server = super::create_windows_server(&endpoint, true).unwrap();
         assert_eq!(
             super::pipe_server_pid(&endpoint).unwrap(),
             std::process::id()
         );
+    }
+
+    #[cfg(any(unix, windows))]
+    async fn exchange(listener: &super::Listener, client: super::Stream, byte: u8) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (server, ()) = listener.accept().await.unwrap();
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        assert_eq!(server.peer_pid().unwrap(), std::process::id());
+        #[cfg(windows)]
+        assert_eq!(
+            client.peer_pid().unwrap_err().kind(),
+            std::io::ErrorKind::Unsupported
+        );
+        let (mut cr, mut cw) = client.into_split();
+        let (mut sr, mut sw) = server.into_split();
+        cw.write_u8(byte).await.unwrap();
+        assert_eq!(sr.read_u8().await.unwrap(), byte);
+        sw.write_u8(!byte).await.unwrap();
+        assert_eq!(cr.read_u8().await.unwrap(), !byte);
+        drop((cr, cw));
+        #[cfg(unix)]
+        assert_eq!(sr.read(&mut [0]).await.unwrap(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_roles_and_homes_keep_private_socket_traffic_separate() {
+        use crate::development::testkit::{pin_isolated_target, process_env_lock};
+        use std::os::unix::fs::PermissionsExt;
+        let _lock = process_env_lock();
+        let a = tempfile::tempdir_in("/tmp").unwrap();
+        let b = tempfile::tempdir_in("/tmp").unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut endpoints = Vec::new();
+        for (home, role) in [
+            (a.path(), "daemon"),
+            (b.path(), "daemon"),
+            (a.path(), "gui-host"),
+        ] {
+            let _target = pin_isolated_target(home);
+            let path = super::endpoint_path_for(home, role);
+            assert_eq!(path, super::endpoint_path(role));
+            assert!(endpoints.iter().all(|(other, _, _)| other != &path));
+            let listener = runtime.block_on(async { super::bind_role(role).unwrap() });
+            assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+            let client = runtime.block_on(super::connect_role(role)).unwrap();
+            endpoints.push((path, listener, client));
+        }
+        for (index, (_, listener, client)) in endpoints.into_iter().enumerate() {
+            runtime.block_on(exchange(&listener, client, index as u8));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_listener_reconnects_and_replaces_a_stale_socket() {
+        use crate::development::testkit::{pin_isolated_target, process_env_lock};
+        let _lock = process_env_lock();
+        let home = tempfile::tempdir_in("/tmp").unwrap();
+        let _target = pin_isolated_target(home.path());
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let listener = super::bind_role("daemon").unwrap();
+                for n in 1..=2 {
+                    exchange(&listener, super::connect_role("daemon").await.unwrap(), n).await;
+                }
+                drop(listener);
+                let path = super::socket_path();
+                assert!(path.exists());
+                let listener = super::bind_role("daemon").unwrap();
+                exchange(&listener, super::connect_role("daemon").await.unwrap(), 3).await;
+                let socket = std::os::unix::net::UnixStream::connect(path).unwrap();
+                exchange(&listener, super::Stream::from_std_unix(socket).unwrap(), 4).await;
+            });
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_pipe_survives_cancelled_accept_and_client_reconnect() {
+        use tokio::net::windows::named_pipe::ClientOptions;
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let endpoint = super::windows_endpoint_in("daemon", a.path());
+        let other = super::windows_endpoint_in("daemon", b.path());
+        let gui = super::windows_endpoint_in("gui-host", a.path());
+        assert_ne!(endpoint, other);
+        assert_ne!(endpoint, gui);
+        assert_ne!(other, gui);
+        let first = super::create_windows_server(&endpoint, true).unwrap();
+        let listener = super::Listener {
+            endpoint: endpoint.clone(),
+            next: tokio::sync::Mutex::new(Some(first)),
+        };
+        tokio::select! {
+            biased;
+            _ = listener.accept() => panic!("no client yet"),
+            _ = std::future::ready(()) => {}
+        }
+        for n in 1..=2 {
+            let pipe = ClientOptions::new().open(&endpoint).unwrap();
+            let client = super::Stream {
+                inner: super::StreamInner::Client(pipe),
+            };
+            exchange(&listener, client, n).await;
+        }
     }
 }
