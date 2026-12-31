@@ -254,6 +254,24 @@ internal data class MarkdownInput(
     val chinese: Boolean,
     val fontScale: Float = 1f,
 ) {
+    fun sameDocumentAs(other: MarkdownInput): Boolean =
+        if (options.agentRefs == other.options.agentRefs) this == other
+        else copy(options = options.copy(agentRefs = other.options.agentRefs)) == other
+
+    fun updateAgentRefsScript(): String = "AH.updateAgentRefs(${agentRefsJson()})"
+
+    private fun agentRefsJson(): JsonObject = buildJsonObject {
+        for ((key, entry) in options.agentRefs) {
+            put(key, buildJsonObject {
+                put("agentKind", entry.agentKind)
+                put("title", entry.title?.let(::JsonPrimitive) ?: JsonNull)
+                put("state", entry.state)
+                put("resolvedId", entry.resolvedId?.let(::JsonPrimitive) ?: JsonNull)
+                put("ambiguous", entry.ambiguous)
+            })
+        }
+    }
+
     fun renderScript(render: RenderId, viewport: ImageViewport, annotations: MarkdownAnnotations): String {
         val args = buildJsonObject {
             put("lease", render.lease)
@@ -268,17 +286,7 @@ internal data class MarkdownInput(
             put("attachmentLinks", options.attachmentLinks)
             put("projectFileLinks", options.projectFileLinks)
             put("todoRefs", JsonObject(options.todoRefs.mapValues { JsonPrimitive(it.value) }))
-            put("agentRefs", buildJsonObject {
-                for ((key, entry) in options.agentRefs) {
-                    put(key, buildJsonObject {
-                        put("agentKind", entry.agentKind)
-                        put("title", entry.title?.let(::JsonPrimitive) ?: JsonNull)
-                        put("state", entry.state)
-                        put("resolvedId", entry.resolvedId?.let(::JsonPrimitive) ?: JsonNull)
-                        put("ambiguous", entry.ambiguous)
-                    })
-                }
-            })
+            put("agentRefs", agentRefsJson())
             put("tableSurface", options.tableSurface)
             put("notes", annotations.noteList())
             put("pending", annotations.anchor())

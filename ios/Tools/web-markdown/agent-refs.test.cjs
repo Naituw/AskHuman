@@ -230,3 +230,108 @@ test('non-agent links stay unaffected and link-icons.css embeds all 7 official a
     assert.ok(css.includes(`--agent-dot-${state}:`), `missing --agent-dot-${state}`);
   }
 });
+
+const key = 'codex:abcd1234-0000-4000-8000-000000000001';
+const href = 'askhuman://agent/' + key;
+const refs = (state, title = 'Live', extra = {}) => ({ [key]: { state, title, ...extra } });
+
+test('updates state, localized tooltips, resolution and navigation on the same chip', t => {
+  const { window, render, chips } = page(t);
+  render(`[author](${href})`, refs('working'), { agentIdle: '空闲', agentGone: '找不到会话' });
+  const [chip] = chips();
+  const text = chip.firstChild;
+  for (const [state, tooltip] of [['idle', '空闲'], ['ended', 'Ended'], ['gone', '找不到会话'], ['working', 'Working']]) {
+    const extra = state === 'idle' ? { resolvedId: key, agentKind: 'pi' } : {};
+    assert.equal(window.AH.updateAgentRefs(refs(state, ' Live\n', extra)), 1);
+    assert.equal(chips()[0], chip);
+    assert.equal(chip.firstChild, text);
+    assert.equal(chip.title, tooltip);
+    assert.equal(chip.dataset.agentResolved, extra.resolvedId);
+    assert.equal(chip.dataset.agentKind, extra.agentKind || 'codex');
+    assert.equal(chip.className, 'md-agent-ref is-' + state + (state === 'gone' ? ' is-unavailable' : ''));
+    assert.equal(chip.getAttribute('aria-disabled'), state === 'gone' ? 'true' : null);
+    assert.equal(chip.getAttribute('href'), state === 'gone' ? null : href);
+  }
+  assert.equal(window.AH.updateAgentRefs(refs('working')), 0);
+});
+
+test('restores each authored label or short ID on ambiguity, blank titles and removal', t => {
+  const { window, render, chips } = page(t);
+  render(`[author](${href}) [author **bold**](${href}) [](${href})`, refs('working'), { agentAmbiguous: '会话不唯一' });
+  const found = chips();
+  const labels = () => found.map(chip => chip.innerHTML);
+  const original = ['author', 'author <strong>bold</strong>', 'abcd1234'];
+  assert.deepEqual(labels(), ['Live', 'Live', 'Live']);
+  window.AH.updateAgentRefs(refs('working', 'Other', { ambiguous: true, resolvedId: key }));
+  assert.deepEqual(labels(), original);
+  for (const chip of found) {
+    assert.equal(chip.title, '会话不唯一');
+    assert.ok(chip.classList.contains('is-ambiguous'));
+    assert.ok(!chip.hasAttribute('href'));
+    assert.equal(chip.dataset.agentResolved, undefined);
+  }
+  for (const fallback of [refs('idle', null), refs('idle', ' \n '), {}, null]) {
+    window.AH.updateAgentRefs(refs('waiting', ' <img src=x>\r\n\n& Test '));
+    for (const chip of found) {
+      assert.equal(chip.textContent, '<img src=x> & Test');
+      assert.equal(chip.children.length, 0);
+      assert.equal(chip.getAttribute('href'), href);
+      assert.equal(chip.title, 'Waiting for your reply');
+      assert.ok(!chip.classList.contains('is-ambiguous'));
+    }
+    window.AH.updateAgentRefs(fallback);
+    assert.deepEqual(labels(), original);
+    if (!fallback?.[key]) assert.ok(found[0].classList.contains('is-gone'));
+  }
+});
+
+test('keeps active selections outside the chip and inside an unchanged title', t => {
+  const { window, root, render, chips } = page(t);
+  render(`Outside [author](${href})`, refs('working'));
+  const selection = window.getSelection();
+  function selected(node, next) {
+    selection.setBaseAndExtent(node, 1, node, 4);
+    const range = selection.getRangeAt(0);
+    const text = selection.toString();
+    window.AH.updateAgentRefs(next);
+    assert.equal(selection.getRangeAt(0), range);
+    assert.equal(selection.anchorNode, node);
+    assert.equal(selection.toString(), text);
+  }
+  selected(root.firstChild.firstChild, refs('working', 'Changed'));
+  selected(chips()[0].firstChild, refs('idle', 'Changed'));
+});
+
+test('keeps automatic and manually opened HTML preview frames mounted', t => {
+  const { window, root, render } = page(t);
+  render([`[author](${href})`, '```html preview\n<p>auto</p>\n```', '```html\n<p>manual</p>\n```'].join('\n\n'), {});
+  const toggle = root.querySelector('[aria-label="Preview HTML"]');
+  toggle.click();
+  const frames = () => [...root.querySelectorAll('iframe.html-preview-frame')];
+  const before = frames();
+  assert.equal(before.length, 2);
+  window.AH.updateAgentRefs(refs('working'));
+  assert.equal(frames()[0], before[0]);
+  assert.equal(frames()[1], before[1]);
+  assert.equal(toggle.getAttribute('aria-pressed'), 'true');
+  assert.ok(root.querySelector('.html-code-block.is-html-previewing'));
+  toggle.click();
+  assert.equal(toggle.getAttribute('aria-pressed'), 'false');
+});
+
+test('reports a changed height and retains live refs on theme redraw', async t => {
+  const { window, root, messages, render, chips } = page(t);
+  const media = new window.EventTarget();
+  window.matchMedia = () => media;
+  await new Promise(resolve => window.addEventListener('DOMContentLoaded', resolve, { once: true }));
+  root.getBoundingClientRect = () => ({ height: root.textContent.length > 5 ? 54 : 27 });
+  render(`[old](${href})`, refs('working'));
+  await new Promise(resolve => window.requestAnimationFrame(resolve));
+  window.AH.updateAgentRefs(refs('idle', 'Longer title'));
+  assert.deepEqual(messages.filter(m => m.name === 'height').map(m => m.body), [27, 54]);
+  const [before] = chips();
+  media.dispatchEvent(new window.Event('change'));
+  assert.notEqual(chips()[0], before);
+  assert.equal(chips()[0].textContent, 'Longer title');
+  assert.equal(chips()[0].title, 'Idle');
+});

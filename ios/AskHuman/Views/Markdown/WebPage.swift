@@ -395,7 +395,12 @@ struct WebPage: UIViewRepresentable {
             let projectFileLinks = page.inlineFiles?.projectFileLinks == true
             let dark = page.colorScheme == .dark
             if let drawn, drawn.dark == dark, drawn.projectFileLinks == projectFileLinks, drawn.text == page.text, drawn.typeSize == page.typeSize, drawn.files == page.inlineFiles?.refs,
-               drawn.todoRefs == page.todoRefs, drawn.agentRefs == page.agentRefs, drawn.tableSurface == page.tableSurface {
+               drawn.todoRefs == page.todoRefs, drawn.tableSurface == page.tableSurface {
+                if drawn.agentRefs != page.agentRefs {
+                    self.drawn?.agentRefs = page.agentRefs
+                    let agentRefsJSON = WebStrings.jsonLiteral(page.agentRefs, fallback: "{}")
+                    webView.evaluateJavaScript("AH.updateAgentRefs(\(agentRefsJSON))", completionHandler: nil)
+                }
                 if projectFileLinks && page.imageViewport != sentImageViewport {
                     sentImageViewport = page.imageViewport
                     webView.evaluateJavaScript("AH.imageViewport(\(page.imageViewport.minY), \(page.imageViewport.maxY))")

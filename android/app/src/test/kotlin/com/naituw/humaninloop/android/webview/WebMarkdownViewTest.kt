@@ -19,6 +19,32 @@ import org.junit.Test
 
 class WebMarkdownViewTest {
     @Test
+    fun onlyAgentRefsCanChangeWithoutRedrawingTheDocument() {
+        val original = MarkdownInput("text", WebMarkdownOptions(), 360, dark = false, chinese = false)
+        val entry = AgentRefRenderEntry("codex", null, "working", null)
+        val next = original.copy(options = original.options.copy(agentRefs = mapOf("codex:abcd" to entry)))
+        assertTrue(original.sameDocumentAs(next))
+        assertTrue(next.sameDocumentAs(original))
+        for (changed in listOf(
+            next.copy(source = "other"), next.copy(width = 320), next.copy(dark = true),
+            next.copy(chinese = true), next.copy(fontScale = 1.2f),
+            next.copy(options = next.options.copy(todoRefs = mapOf("task" to "done"))),
+            next.copy(options = next.options.copy(tableSurface = "card")),
+        )) assertTrue(!original.sameDocumentAs(changed))
+    }
+
+    @Test
+    fun agentRefUpdatesUseTheSameJsonAsRender() {
+        val entry = AgentRefRenderEntry("codex", "A \"title\"\n", "idle", null)
+        val input = MarkdownInput("text", WebMarkdownOptions(), 360, dark = false, chinese = false)
+        assertEquals("AH.updateAgentRefs({})", input.updateAgentRefsScript())
+        val next = input.copy(options = input.options.copy(agentRefs = mapOf("codex:abcd" to entry)))
+        val json = """{"codex:abcd":{"agentKind":"codex","title":"A \"title\"\n","state":"idle","resolvedId":null,"ambiguous":false}}"""
+        assertEquals("AH.updateAgentRefs($json)", next.updateAgentRefsScript())
+        assertTrue(next.renderScript(RenderId(1, 1), ImageViewport(), MarkdownAnnotations()).contains("\"agentRefs\":$json"))
+    }
+
+    @Test
     fun cachedHeightUsesWidthAndRoundedFontScalePercent() {
         val source = "Sized text"
         WebHeights.put(90, source, 360, 1f)
