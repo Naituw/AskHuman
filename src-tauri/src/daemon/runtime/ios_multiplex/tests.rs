@@ -323,3 +323,123 @@ async fn unpairing_a_mac_ends_the_waiting_of_the_edits_sent_to_it_only() {
         Err(tokio::sync::oneshot::error::TryRecvError::Empty)
     ));
 }
+
+type DesktopStream = ipc::MessageReader<tokio::io::BufReader<tokio::io::DuplexStream>>;
+
+async fn next_event(stream: &mut DesktopStream) -> DesktopEvent {
+    let Some(ServerMsg::DesktopV7(event)) = stream.read::<ServerMsg>().await.unwrap() else {
+        panic!("expected desktop event");
+    };
+    *event
+}
+
+async fn open_stream(state: &Arc<ServerState>) -> (DesktopStream, tokio::task::JoinHandle<()>) {
+    let (client, server) = tokio::io::duplex(8192);
+    let (read, write) = tokio::io::split(server);
+    let state = state.clone();
+    let task = tokio::spawn(async move {
+        // The direct offline error acknowledges subscription before any broadcasts.
+        let first = DesktopOp::TargetUploadCancel {
+            target_host: "offline".into(),
+            upload_id: "unused".into(),
+        };
+        desktop_connection(
+            &state,
+            first,
+            Box::new(tokio::io::BufReader::new(read)),
+            Box::new(write),
+        )
+        .await;
+    });
+    let mut stream = ipc::MessageReader::new(tokio::io::BufReader::new(client));
+    assert!(
+        matches!(next_event(&mut stream).await, DesktopEvent::OperationError { host_id, .. } if host_id == "offline")
+    );
+    (stream, task)
+}
+
+#[tokio::test(start_paused = true)]
+async fn form_retry_survives_disposal_and_receives_one_terminal_launch() {
+    for timed_out in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let state = new_state(dir.path());
+        let (mut agents, parent) = open_stream(&state).await;
+        let (form, first) = open_stream(&state).await;
+        expect(&state, "mac", "msg", "first", 1);
+        expect(&state, "mac", "task.options/old", "options", 1);
+        expect(&state, "mac", "skills-id", "skills", 1);
+        drop(form);
+        first.await.unwrap();
+        if timed_out {
+            error(&state, "mac", "msg", "timeout");
+            assert!(
+                matches!(next_event(&mut agents).await, DesktopEvent::OperationError { op_id, error, .. } if op_id == "first" && error == "timeout")
+            );
+            assert_eq!(waiting(&state, "mac", "msg"), None);
+        }
+        let (mut retry, second) = open_stream(&state).await;
+        expect(&state, "mac", "msg", "retry", 2);
+        state
+            .remote
+            .inner
+            .lock()
+            .unwrap()
+            .forget_task("mac", "msg", "first");
+        let reply = |message_type, body| {
+            RemoteBridge::reply(
+                &state,
+                RemoteReply {
+                    origin: "mac",
+                    message_type,
+                    body: &body,
+                },
+            )
+        };
+        let options = if timed_out {
+            json!({"reqId":"old"})
+        } else {
+            json!({})
+        };
+        for (kind, body, op) in [
+            (wire::t::TASK_OPTIONS, options, "options"),
+            (wire::t::TASK_SKILLS, json!({"reqId":"skills-id"}), "skills"),
+        ] {
+            reply(kind, body);
+            for stream in [&mut agents, &mut retry] {
+                assert!(
+                    matches!(next_event(stream).await, DesktopEvent::TargetTaskResult { op_id, generation: 1, .. } if op_id == op)
+                );
+            }
+        }
+        for stage in ["accepted", "launching", "launched"] {
+            reply(
+                wire::t::TASK_STATUS,
+                json!({"clientMsgId":"msg","stage":stage}),
+            );
+            assert_eq!(waiting(&state, "mac", "msg"), Some(("retry".into(), 2)));
+            for stream in [&mut agents, &mut retry] {
+                assert!(
+                    matches!(next_event(stream).await, DesktopEvent::TargetTaskResult { op_id, generation: 2, body, .. } if op_id == "retry" && body["stage"] == stage && body.get("agentKey").is_none())
+                );
+            }
+        }
+        reply(wire::t::TASK_STATUS, launched("msg"));
+        assert_eq!(waiting(&state, "mac", "msg"), None);
+        reply(wire::t::TASK_STATUS, launched("msg"));
+        // A marker behind the duplicate proves neither stream received a second launch.
+        error(&state, "mac", "marker", "done");
+        for mut stream in [agents, retry] {
+            assert!(
+                matches!(next_event(&mut stream).await, DesktopEvent::TargetTaskResult { op_id, generation: 2, body, .. } if op_id == "retry" && body == launched("msg"))
+            );
+            assert!(
+                matches!(next_event(&mut stream).await, DesktopEvent::OperationError { op_id, .. } if op_id == "marker")
+            );
+        }
+        parent.await.unwrap();
+        second.await.unwrap();
+        let inner = state.remote.inner.lock().unwrap();
+        assert!(inner.task.is_empty());
+        assert_eq!(inner.active_control_writes, 0);
+    }
+}
