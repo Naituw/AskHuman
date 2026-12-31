@@ -1971,4 +1971,187 @@ mod tests {
             .unwrap();
         assert_eq!(preserved_after, 1);
     }
+
+    #[test]
+    fn corrupt_database_copies_isolate_json_errors_and_preserve_the_source() {
+        use crate::ios::store::{JournalLookup, JournalResult};
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("requests.sqlite3");
+        let healthy = make_request();
+        let corrupt = make_request();
+        let healthy_call = Call::new();
+        let corrupt_call = Call::new();
+        let entries = [
+            (&healthy, &healthy_call, "healthy"),
+            (&corrupt, &corrupt_call, "corrupt"),
+        ];
+        let result = |name: &str| JournalResult {
+            msg_type: "answer.ack".into(),
+            body: json!({"message": name}),
+        };
+        let routing = json!({"ids":["ios"]});
+        {
+            let store = Store::open(&source).unwrap();
+            for (request, call, name) in entries {
+                store.accept(request, call, name).unwrap();
+                store.checkpoint(&request.id, "routing", &routing).unwrap();
+                store
+                    .checkpoint(&request.id, "ios", &json!({"card":name}))
+                    .unwrap();
+                store.set_metadata(name, &json!({"key":name})).unwrap();
+                let receipt = Receipt {
+                    winner_device: None,
+                    phone_id: "phone".into(),
+                    client_msg_id: name.into(),
+                    hash: "hash".into(),
+                    result: result(name),
+                    at_ms: 100,
+                };
+                assert!(store
+                    .decide_with_receipt(&request.id, &json!({"answer":name}), Some(&receipt))
+                    .unwrap());
+                store.finish(&request.id, &outcome(name)).unwrap();
+            }
+        }
+        let verify = |store: &Store, request: &Request, call: &Call, name: &str| {
+            let saved = store.request(&request.id).unwrap().unwrap();
+            assert_eq!(json!(saved.request), json!(request));
+            assert_eq!(saved.decision, Some(json!({"answer":name})));
+            assert_eq!(json!(saved.outcome), json!(outcome(name)));
+            let resumed = store.resume(call, Some(name)).unwrap().unwrap();
+            assert_eq!(resumed.request_id, request.id);
+            assert!(resumed.decided && !resumed.cancelled && !resumed.delivered);
+            assert_eq!(json!(resumed.outcome), json!(outcome(name)));
+            assert_eq!(
+                store.load_checkpoint(&request.id, "ios").unwrap(),
+                Some(json!({"card":name}))
+            );
+            assert_eq!(
+                store
+                    .load_checkpoint(&request.id, "routing")
+                    .unwrap()
+                    .as_ref(),
+                Some(&routing)
+            );
+            assert_eq!(
+                store.metadata::<Value>(name).unwrap(),
+                Some(json!({"key":name}))
+            );
+            assert_eq!(
+                store.receipt(name, "phone", "hash").unwrap(),
+                JournalLookup::Replay(Some(result(name)))
+            );
+        };
+        let copy = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::copy(&source, &path).unwrap();
+            path
+        };
+        for column in ["payload", "decision", "outcome"] {
+            let store = Store::open(&copy(column)).unwrap();
+            store
+                .connection
+                .lock()
+                .unwrap()
+                .execute(
+                    &format!("UPDATE requests SET {column}='{{' WHERE id=?1"),
+                    [&corrupt.id],
+                )
+                .unwrap();
+            assert!(store.requests().is_err());
+            assert!(store.request(&corrupt.id).is_err());
+            if column == "outcome" {
+                assert!(store.resume(&corrupt_call, None).is_err());
+            }
+            verify(&store, &healthy, &healthy_call, "healthy");
+        }
+        {
+            let store = Arc::new(Store::open(&copy("routing")).unwrap());
+            // Only unanswered requests participate in awaiting_channel.
+            let sql = store.connection.lock().unwrap();
+            sql.execute(
+                "UPDATE requests SET decision=NULL,outcome=NULL WHERE id=?1",
+                [&corrupt.id],
+            )
+            .unwrap();
+            sql.execute(
+                "UPDATE checkpoints SET payload='{' WHERE request_id=?1 AND channel='routing'",
+                [&corrupt.id],
+            )
+            .unwrap();
+            drop(sql);
+            assert!(store.load_checkpoint(&corrupt.id, "routing").is_err());
+            assert!(store.awaiting_channel("ios").is_err());
+            let context = RequestContext::new(store.clone(), corrupt.id.clone(), true);
+            assert!(context.save("routing", &routing).is_err());
+            let raw: String = store
+                .connection
+                .lock()
+                .unwrap()
+                .query_row(
+                    "SELECT payload FROM checkpoints WHERE request_id=?1 AND channel='routing'",
+                    [&corrupt.id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(raw, "{");
+            verify(&store, &healthy, &healthy_call, "healthy");
+        }
+        for (name, sql) in [
+            (
+                "receipt",
+                "UPDATE receipts SET result='{' WHERE id='corrupt'",
+            ),
+            (
+                "metadata",
+                "UPDATE metadata SET payload='{' WHERE key='corrupt'",
+            ),
+        ] {
+            let store = Store::open(&copy(name)).unwrap();
+            store.connection.lock().unwrap().execute(sql, []).unwrap();
+            if name == "receipt" {
+                assert!(store.receipt("corrupt", "phone", "hash").is_err());
+            } else {
+                assert!(store.metadata::<Value>("corrupt").is_err());
+            }
+            verify(&store, &healthy, &healthy_call, "healthy");
+        }
+        let damaged = copy("damaged");
+        std::fs::write(&damaged, b"invalid SQLite header").unwrap();
+        assert!(Store::open(&damaged).is_err());
+        let truncated = copy("truncated");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&truncated)
+            .unwrap()
+            .set_len(128)
+            .unwrap();
+        assert!(Store::open(&truncated).is_err());
+        let original = Store::open(&source).unwrap();
+        assert_eq!(original.requests().unwrap().len(), 2);
+        for (request, call, name) in entries {
+            verify(&original, request, call, name);
+        }
+    }
+
+    #[test]
+    fn invalid_cancellation_files_leave_calls_active() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("requests.sqlite3")).unwrap();
+        let call = Call::new();
+        let other = Call::new();
+        for waiter in [&call, &other] {
+            store.accept(&make_request(), waiter, "task").unwrap();
+        }
+        let file = dir.path().join(format!("{}.json", call.id));
+        let mut oversized = serde_json::to_vec(&call).unwrap();
+        oversized.resize(4097, b' ');
+        for data in [vec![b'{'], serde_json::to_vec(&other).unwrap(), oversized] {
+            std::fs::write(&file, data).unwrap();
+            assert!(store.consume_cancellations_at(dir.path()).is_err());
+            for waiter in [&call, &other] {
+                assert!(!store.resume(waiter, None).unwrap().unwrap().cancelled);
+            }
+        }
+    }
 }
