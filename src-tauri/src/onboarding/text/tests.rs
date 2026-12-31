@@ -81,6 +81,8 @@ struct FakeDeps {
     /// The platform can start Agent tasks from the phone or IM (off by default: most scripts are
     /// about something else, and this is what Linux looks like).
     tasks_supported: bool,
+    /// Rex CLI is installed on this Mac.
+    rex_available: bool,
     /// Installing the daemon's login item fails with this.
     daemon_login_item_error: Option<&'static str>,
     /// Every side effect, in order.
@@ -186,6 +188,7 @@ impl FakeDeps {
             ios_stays_off: false,
             pair_error: None,
             tasks_supported: false,
+            rex_available: false,
             daemon_login_item_error: None,
             calls: Vec::new(),
             applied: Vec::new(),
@@ -370,6 +373,10 @@ impl TextDeps for FakeDeps {
 
     fn agent_tasks_supported(&mut self) -> bool {
         self.tasks_supported
+    }
+
+    fn rex_available(&mut self) -> bool {
+        self.rex_available
     }
 
     fn install_daemon_login_item(&mut self) -> Result<(), String> {
@@ -1537,6 +1544,7 @@ fn keep_alive_can_be_turned_off_again() {
 
 const TASKS_HEADING: &str = "Allow Agent tasks to be created from your phone or IM?";
 const TASKS_PROMPT: &str = "Allow it?";
+const REX_PROMPT: &str = "Use Rex to run terminal Agent tasks?";
 const KEEP_RUNNING_PROMPT: &str = "Keep AskHuman running in the background";
 
 #[test]
@@ -1874,6 +1882,98 @@ fn the_agent_task_question_speaks_chinese_when_asked_to() {
         "{said}"
     );
     assert!(said.contains("已允许从手机 / IM 创建 Agent 任务"), "{said}");
+}
+
+#[test]
+fn enabling_agent_tasks_with_rex_available_prompts_and_persists_rex_by_default() {
+    let mut deps = FakeDeps::with_tasks_and_slack();
+    deps.rex_available = true;
+    // apply, style | leave remote | icon, allow tasks (y), use Rex (Enter = default Y)
+    let (code, io) = run_en(&mut deps, &["", "", "s", "", "y", ""]);
+    assert_eq!(code, 0, "{:?}", io.noted);
+    assert!(deps.config.agent_tasks.enabled);
+    assert_eq!(deps.config.agent_tasks.terminal, AgentTaskTerminal::Rex);
+    let question = io
+        .prompts
+        .iter()
+        .find(|prompt| prompt.starts_with(REX_PROMPT))
+        .expect("the Rex prompt");
+    assert!(question.ends_with("[Y/n]: "), "{question}");
+    assert!(
+        deps.position("save_config") < deps.position("ensure_daemon"),
+        "terminal must be saved before starting the daemon: {:?}",
+        deps.calls
+    );
+    let said = squeezed(&io.said());
+    assert!(
+        said.contains("Agent tasks allowed from phone or IM (terminal: Rex)"),
+        "{said}"
+    );
+
+    // Chinese wording
+    let mut deps = FakeDeps::with_tasks_and_slack();
+    deps.rex_available = true;
+    let mut io = FakeIo::new(&["", "", "s", "", "y", ""]);
+    assert_eq!(run(Lang::Zh, &mut io, &mut deps), 0);
+    assert!(io.prompted("使用 Rex 运行终端类 Agent 任务？ [Y/n]: "));
+    assert!(
+        squeezed(&io.said()).contains("已允许从手机 / IM 创建 Agent 任务（终端：Rex）"),
+        "{}",
+        io.said()
+    );
+}
+
+#[test]
+fn declining_rex_keeps_system_terminal_when_enabling_agent_tasks() {
+    let mut deps = FakeDeps::with_tasks_and_slack();
+    deps.rex_available = true;
+    let (code, io) = run_en(&mut deps, &["", "", "s", "", "y", "n"]);
+    assert_eq!(code, 0, "{:?}", io.noted);
+    assert!(deps.config.agent_tasks.enabled);
+    assert_eq!(deps.config.agent_tasks.terminal, AgentTaskTerminal::System);
+    let said = squeezed(&io.said());
+    assert!(
+        said.contains("Agent tasks allowed from phone or IM"),
+        "{said}"
+    );
+    assert!(!said.contains("terminal: Rex"), "{said}");
+}
+
+#[test]
+fn rex_prompt_is_skipped_on_rerun_decline_unavailable_or_login_item_failure() {
+    // Already enabled on rerun: keep saved terminal without prompting again.
+    let mut deps = FakeDeps::with_tasks_and_slack();
+    deps.rex_available = true;
+    deps.config.agent_tasks.enabled = true;
+    deps.config.general.daemon_lifecycle = DaemonLifecycleMode::KeepAlive;
+    let (code, io) = run_en(&mut deps, &["", "", "s", "", ""]);
+    assert_eq!(code, 0, "{:?}", io.noted);
+    assert!(!io.prompted(REX_PROMPT));
+    assert_eq!(deps.config.agent_tasks.terminal, AgentTaskTerminal::System);
+
+    // Declined Agent tasks: no Rex prompt.
+    let mut deps = FakeDeps::with_tasks_and_slack();
+    deps.rex_available = true;
+    let (code, io) = run_en(&mut deps, &["", "", "s", "", "n", "n"]);
+    assert_eq!(code, 0, "{:?}", io.noted);
+    assert!(!io.prompted(REX_PROMPT));
+
+    // Rex unavailable: no Rex prompt.
+    let mut deps = FakeDeps::with_tasks_and_slack();
+    deps.rex_available = false;
+    let (code, io) = run_en(&mut deps, &["", "", "s", "", "y"]);
+    assert_eq!(code, 0, "{:?}", io.noted);
+    assert!(!io.prompted(REX_PROMPT));
+
+    // Login item installation fails: feature stays off and no Rex prompt.
+    let mut deps = FakeDeps::with_tasks_and_slack();
+    deps.rex_available = true;
+    deps.daemon_login_item_error = Some("launchctl refused");
+    let (code, io) = run_en(&mut deps, &["", "", "s", "", "y", "n"]);
+    assert_eq!(code, 0, "{:?}", io.noted);
+    assert!(!io.prompted(REX_PROMPT));
+    assert!(!deps.config.agent_tasks.enabled);
+    assert_eq!(deps.config.agent_tasks.terminal, AgentTaskTerminal::System);
 }
 
 #[test]

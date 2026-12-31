@@ -10,7 +10,9 @@
 
 use crate::agents::AgentKind;
 use crate::cli::{cfgio, channel_cmd, ios_cmd, ios_guide};
-use crate::config::{AppConfig, CollaborationStyle, DaemonLifecycleMode, MenuBarIconMode};
+use crate::config::{
+    AgentTaskTerminal, AppConfig, CollaborationStyle, DaemonLifecycleMode, MenuBarIconMode,
+};
 use crate::i18n::Lang;
 use crate::integrations::agent_mode::Mode;
 use crate::integrations::{agent_launch, login_item};
@@ -85,6 +87,8 @@ pub trait TextDeps {
     fn login_item(&mut self, install: bool) -> Result<(), String>;
     /// Whether this platform can start Agent tasks from the phone or IM (a supported terminal).
     fn agent_tasks_supported(&mut self) -> bool;
+    /// Whether Rex CLI is available on this machine (macOS only).
+    fn rex_available(&mut self) -> bool;
     /// Install the daemon's own login item. Settings does this before it saves the Agent-task
     /// switch, and a failure there leaves the feature off.
     fn install_daemon_login_item(&mut self) -> Result<(), String>;
@@ -1195,6 +1199,18 @@ impl Flow<'_> {
                                 "  尚未配置远程渠道。请在「设置」中添加 IM 渠道或启用多设备互联。",
                             );
                         }
+                        if self.deps.rex_available() {
+                            let use_rex = self.yes_no(
+                                "Use Rex to run terminal Agent tasks?",
+                                "使用 Rex 运行终端类 Agent 任务？",
+                                true,
+                            )?;
+                            config.agent_tasks.terminal = if use_rex {
+                                AgentTaskTerminal::Rex
+                            } else {
+                                AgentTaskTerminal::System
+                            };
+                        }
                     }
                     Err(error) => self.say(
                         &format!("  ✗ Could not set up the background login item: {error}. Agent tasks stay off."),
@@ -1308,10 +1324,17 @@ impl Flow<'_> {
             background.push(self.t("kept running in the background", "后台常驻"));
         }
         if config.agent_tasks.enabled {
-            background.push(self.t(
-                "Agent tasks allowed from phone or IM",
-                "已允许从手机 / IM 创建 Agent 任务",
-            ));
+            let entry = match config.agent_tasks.terminal {
+                AgentTaskTerminal::Rex => self.t(
+                    "Agent tasks allowed from phone or IM (terminal: Rex)",
+                    "已允许从手机 / IM 创建 Agent 任务（终端：Rex）",
+                ),
+                AgentTaskTerminal::System => self.t(
+                    "Agent tasks allowed from phone or IM",
+                    "已允许从手机 / IM 创建 Agent 任务",
+                ),
+            };
+            background.push(entry);
         }
         let none = self.t("none", "无");
         self.blank();
@@ -1499,6 +1522,10 @@ impl TextDeps for RealDeps {
             target_os = "windows",
             target_os = "linux"
         ))
+    }
+
+    fn rex_available(&mut self) -> bool {
+        crate::integrations::rex::is_available()
     }
 
     fn install_daemon_login_item(&mut self) -> Result<(), String> {

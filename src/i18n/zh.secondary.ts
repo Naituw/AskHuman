@@ -1294,6 +1294,9 @@ export default {
       dimNote: "灰色项尚未配置或接入，完成配置后即可使用。",
       later: "暂不允许",
       enable: "允许",
+      rexTitle: "使用 Rex 运行终端任务",
+      rexDetected: "已检测到 Rex",
+      rexDesc: "检测到本机已安装 Rex。开启后，终端类 Agent 任务将优先在 Rex 中运行，替代系统默认终端；之后可在设置中随时切换。",
       reasons: {
         binary: "未找到 {command} 命令，请先安装 {label} 的命令行工具",
         lifecycle: "AskHuman 的生命周期追踪尚未安装或需要更新（请在「设置 → Agents」中处理）",
@@ -1361,6 +1364,7 @@ export default {
       tasksOn: "已允许",
       tasksOnNoChannel: "已允许 · 配置手机 App 或 IM 渠道后即可使用",
       tasksOff: "未允许",
+      tasksTerminalRex: "终端：Rex",
       tasksEnable: "允许",
       tasksChange: "更改",
       nextTitle: "使用方式",

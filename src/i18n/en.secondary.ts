@@ -1305,6 +1305,9 @@ export default {
       dimNote: "Greyed-out items are not set up yet; they become available once they are set up.",
       later: "Not now",
       enable: "Allow",
+      rexTitle: "Use Rex for terminal tasks",
+      rexDetected: "Rex detected",
+      rexDesc: "Rex is installed on this Mac. Run CLI Agent tasks in Rex instead of the default system terminal. You can change this anytime in Settings.",
       reasons: {
         binary: "The {command} command was not found; install {label}'s command-line tool first",
         lifecycle: "AskHuman's lifecycle tracking is not installed or needs updating (see Settings → Agents)",
@@ -1372,6 +1375,7 @@ export default {
       tasksOn: "Allowed",
       tasksOnNoChannel: "Allowed · works once you set up the phone app or an IM channel",
       tasksOff: "Not allowed",
+      tasksTerminalRex: "Terminal: Rex",
       tasksEnable: "Allow",
       tasksChange: "Change",
       nextTitle: "Using AskHuman",

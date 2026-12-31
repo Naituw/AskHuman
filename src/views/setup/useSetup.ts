@@ -7,6 +7,7 @@ import { computed, inject, provide, reactive, ref, type InjectionKey } from "vue
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
   agentModeStatus,
+  agentTaskTerminalStatus,
   saveCollaborationStyle,
   getSettings,
   iosOp,
@@ -20,6 +21,7 @@ import {
 } from "../../lib/ipc";
 import type {
   AgentId,
+  AgentTaskTerminal,
   CollaborationStyle,
   IosPhone,
   SettingsPayload,
@@ -29,7 +31,7 @@ import type {
   SetupEnvReport,
   SetupStatus,
 } from "../../lib/types";
-import { supportsAgentTasks } from "../../lib/platform";
+import { isMac, supportsAgentTasks } from "../../lib/platform";
 import { createCore } from "../settings/context";
 import { useChannels } from "../settings/useChannels";
 import {
@@ -84,6 +86,7 @@ export function createSetup(initialPage: SetupPage = "agents") {
   const probes = createProbes();
 
   function goto(next: SetupPage) {
+    if (next === "tasks") syncTasksTerminalDraft();
     page.value = next;
     // A page change always lands on that page's list, never inside a channel's detail form.
     detail.value = null;
@@ -392,6 +395,22 @@ export function createSetup(initialPage: SetupPage = "agents") {
   const choiceA = ref<boolean | null>(null);
   const choiceB = ref<boolean | null>(null);
   const choiceTasks = ref<boolean | null>(null);
+  const rexAvailable = ref(false);
+  const choiceTerminal = ref<AgentTaskTerminal | null>(null);
+  const useRexForTasks = ref(true);
+
+  async function loadTerminalStatus() {
+    if (!isMac) {
+      rexAvailable.value = false;
+      return;
+    }
+    try {
+      const result = await agentTaskTerminalStatus();
+      rexAvailable.value = result.rexAvailable === true;
+    } catch {
+      rexAvailable.value = false;
+    }
+  }
   /** A: the menu-bar icon stays and starts at login. */
   const backgroundA = computed({
     get: () => choiceA.value ?? config.value?.general.menuBarIcon === "always",
@@ -489,18 +508,42 @@ export function createSetup(initialPage: SetupPage = "agents") {
       backgroundB.value = value;
     },
   });
+  const showRexOption = computed(() => isMac && rexAvailable.value);
+  const effectiveTasksTerminal = computed<AgentTaskTerminal>(
+    () => choiceTerminal.value ?? config.value?.agentTasks?.terminal ?? "system",
+  );
+
+  /**
+   * Sync the Tasks screen's Rex toggle when opening it: preserve an in-wizard choice, else follow
+   * saved config if Agent tasks are already on (so reopening never silently flips System to Rex),
+   * else default to Rex when freshly enabling.
+   */
+  function syncTasksTerminalDraft() {
+    if (choiceTerminal.value !== null) {
+      useRexForTasks.value = choiceTerminal.value === "rex";
+    } else if (tasksSavedOn.value) {
+      useRexForTasks.value = config.value?.agentTasks?.terminal === "rex";
+    } else {
+      useRexForTasks.value = true;
+    }
+  }
+
   /** "Allow": recorded here, saved with the rest of the settings when the wizard finishes. */
   function wantTasks() {
     tasksWanted.value = true;
+    if (showRexOption.value) {
+      choiceTerminal.value = useRexForTasks.value ? "rex" : "system";
+    }
     goto("done");
   }
 
   /**
    * "Not now": the feature stays off, and a rerun of the wizard does not ask again (Settings →
-   * Advanced still has it).
+   * Remote control still has it).
    */
   async function declineTasks() {
     tasksWanted.value = false;
+    choiceTerminal.value = null;
     // Move on first: the screen must not flip back to the question while the answer is stored.
     goto("done");
     try {
@@ -557,6 +600,9 @@ export function createSetup(initialPage: SetupPage = "agents") {
       // person answered on the offer screen is written; otherwise the saved value stays.
       const keepRunning = backgroundBLocked.value || backgroundB.value;
       if (choiceTasks.value !== null) cfg.agentTasks.enabled = choiceTasks.value;
+      if (choiceTasks.value === true && choiceTerminal.value !== null) {
+        cfg.agentTasks.terminal = choiceTerminal.value;
+      }
       if (showBackgroundB.value) {
         cfg.general.daemonLifecycle = keepRunning ? "keepalive" : "activity";
       }
@@ -588,6 +634,7 @@ export function createSetup(initialPage: SetupPage = "agents") {
     void scanAgents();
     void loadEnv();
     void refreshChannelStatus();
+    void loadTerminalStatus();
     return payload;
   }
 
@@ -654,6 +701,11 @@ export function createSetup(initialPage: SetupPage = "agents") {
     showTasksRow,
     showTasksOffer,
     phoneTasksDeclined,
+    rexAvailable,
+    showRexOption,
+    useRexForTasks,
+    effectiveTasksTerminal,
+    syncTasksTerminalDraft,
     wantTasks,
     declineTasks,
     // Done

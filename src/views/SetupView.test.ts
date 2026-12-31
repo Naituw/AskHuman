@@ -43,6 +43,7 @@ const ipc = vi.hoisted(() => ({
   telegramTest: vi.fn(),
   agentTaskWorkspaces: vi.fn(),
   agentTaskReadiness: vi.fn(),
+  agentTaskTerminalStatus: vi.fn(),
 }));
 const events = vi.hoisted(() => ({
   handlers: new Map<string, (event: { payload: unknown }) => void>(),
@@ -139,6 +140,7 @@ describe("setup wizard", () => {
   let probeStarts: { id: string; kind: string; channel?: string }[];
   // What the daemon's iOS gateway answers; `null` is "not running".
   let gatewayValue: IosGatewayState | null;
+  let rexAvailableValue: boolean;
 
   beforeEach(() => {
     vi.resetAllMocks();
@@ -149,6 +151,7 @@ describe("setup wizard", () => {
     // jsdom has no layout, so it does not implement scrolling an element into view.
     window.HTMLElement.prototype.scrollIntoView = vi.fn();
     gatewayValue = null;
+    rexAvailableValue = false;
     payload = settings();
     statusValue = status();
     rowsValue = [row({ id: "claude", mode: "cli" })];
@@ -202,6 +205,7 @@ describe("setup wizard", () => {
     ipc.openPath.mockImplementation(async () => {});
     ipc.iosOp.mockImplementation(async () => ({ kind: "state", state: gatewayValue }));
     ipc.telegramTest.mockImplementation(async () => "Message delivered");
+    ipc.agentTaskTerminalStatus.mockImplementation(async () => ({ rexAvailable: rexAvailableValue }));
     win.close.mockImplementation(async () => {
       order.push("close");
     });
@@ -1663,6 +1667,95 @@ describe("setup wizard", () => {
         expect(find(w, "tasks-page").exists()).toBe(true);
         await click(w, "step-remote");
         expect(find(w, "remote-list").exists()).toBe(true);
+      });
+    });
+
+    describe("Rex terminal option", () => {
+      it("is hidden off macOS or when Rex is not installed", async () => {
+        rexAvailableValue = true;
+        platform.isMac = false;
+        const nonMac = await openScreen();
+        expect(find(nonMac, "tasks-rex").exists()).toBe(false);
+        expect(ipc.agentTaskTerminalStatus).not.toHaveBeenCalled();
+        nonMac.unmount();
+        wrappers.length = 0;
+
+        platform.isMac = true;
+        rexAvailableValue = false;
+        const noRex = await openScreen();
+        expect(find(noRex, "tasks-rex").exists()).toBe(false);
+      });
+
+      it("pre-selects Rex on macOS when available, shows it on Done, and saves it on top of adopted config", async () => {
+        platform.isMac = true;
+        rexAvailableValue = true;
+        const w = await openScreen();
+        expect(find(w, "tasks-rex").exists()).toBe(true);
+        expect(isChecked(w, "tasks-rex-switch")).toBe(true);
+
+        await click(w, "tasks-enable");
+        expect(text(w, "summary-tasks-state")).toBe(message("setup.done.tasksOn"));
+        expect(text(w, "summary-tasks-terminal")).toBe(message("setup.done.tasksTerminalRex"));
+
+        // Another window saves iOS settings while Done is open; finish adopts it and still applies Rex.
+        payload = settings({ ios: true, agentTasksTerminal: "system" });
+        await click(w, "finish");
+        expect(saves).toHaveLength(1);
+        expect(saves[0].config.channels.ios).toMatchObject({ enabled: true });
+        expect(saves[0].config.agentTasks).toMatchObject({ enabled: true, terminal: "rex" });
+      });
+
+      it("keeps the no-channel guidance alongside the Rex chip on Done", async () => {
+        platform.isMac = true;
+        rexAvailableValue = true;
+        const w = await mountWizard("remote");
+        await click(w, "remote-skip");
+        await click(w, "tasks-enable");
+        expect(text(w, "summary-tasks-state")).toBe(message("setup.done.tasksOnNoChannel"));
+        expect(text(w, "summary-tasks-terminal")).toBe(message("setup.done.tasksTerminalRex"));
+      });
+
+      it("persists system terminal and hides the Rex chip when toggled off before Allow", async () => {
+        platform.isMac = true;
+        rexAvailableValue = true;
+        const w = await openScreen();
+        await get(w, "tasks-rex-switch").setValue(false);
+        await click(w, "tasks-enable");
+        expect(find(w, "summary-tasks-terminal").exists()).toBe(false);
+        await click(w, "finish");
+        expect(saves[0].config.agentTasks).toMatchObject({ enabled: true, terminal: "system" });
+      });
+
+      it("clears staged terminal on Not now without touching saved terminal", async () => {
+        platform.isMac = true;
+        rexAvailableValue = true;
+        payload = settings({ agentTasks: false, agentTasksTerminal: "rex" });
+        const w = await openScreen();
+        await get(w, "tasks-rex-switch").setValue(false);
+        await click(w, "tasks-later");
+        expect(find(w, "summary-tasks-terminal").exists()).toBe(false);
+        await click(w, "finish");
+        expect(saves[0].config.agentTasks).toMatchObject({ enabled: false, terminal: "rex" });
+      });
+
+      it("initializes from saved system terminal when reopened via Done's Change link", async () => {
+        platform.isMac = true;
+        rexAvailableValue = true;
+        enabledSlack();
+        payload = settings({
+          agentTasks: true,
+          agentTasksTerminal: "system",
+          daemonLifecycle: "keepalive",
+        });
+        const w = await mountWizard("done");
+        expect(find(w, "summary-tasks-terminal").exists()).toBe(false);
+
+        await click(w, "summary-tasks-link");
+        expect(isChecked(w, "tasks-rex-switch")).toBe(false);
+        await click(w, "tasks-enable");
+        expect(find(w, "summary-tasks-terminal").exists()).toBe(false);
+        await click(w, "finish");
+        expect(saves[0].config.agentTasks).toMatchObject({ enabled: true, terminal: "system" });
       });
     });
   });

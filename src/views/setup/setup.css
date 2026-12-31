@@ -1096,6 +1096,9 @@
   font-style: normal;
   color: var(--text-secondary);
 }
+.check-chip.plain {
+  padding-left: 9px;
+}
 .check-adjust {
   margin: var(--space-2) 0 0;
   text-align: right;
@@ -1207,6 +1210,20 @@
   font-size: 13px;
   font-weight: 500;
   color: var(--text-primary);
+}
+.setup-rex-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.setup-rex-badge {
+  padding: 1px 7px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--rec-badge-fg) 14%, transparent);
+  color: var(--rec-badge-fg);
+  font-size: 10.5px;
+  font-weight: 600;
 }
 .setup-switch-desc {
   margin: 3px 0 0;

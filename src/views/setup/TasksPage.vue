@@ -5,7 +5,7 @@
 // not there yet, because the switch is global and easy to miss when a channel or an Agent is added
 // later. Whether a task could start right now is deliberately not checked here: allowing is a
 // permission, not a promise, and Settings → Remote control → Agent tasks shows what an Agent still needs.
-import { computed } from "vue";
+import { computed, onMounted } from "vue";
 import { useI18n } from "vue-i18n";
 import BrandBadge from "./BrandBadge.vue";
 import SetupHeader from "./SetupHeader.vue";
@@ -25,7 +25,18 @@ const FLOW_AGENTS: readonly { id: string; label: string }[] = [
 ];
 
 const { t } = useI18n();
-const { rows, iosEnabled, enabledChannelIds, wantTasks, declineTasks } = useSetupContext();
+const {
+  rows,
+  iosEnabled,
+  enabledChannelIds,
+  showRexOption,
+  useRexForTasks,
+  syncTasksTerminalDraft,
+  wantTasks,
+  declineTasks,
+} = useSetupContext();
+
+onMounted(() => syncTasksTerminalDraft());
 
 /** The phone app first (it is the one with a "New task" button), then the IM channels. */
 const channels = computed(() => [
@@ -115,6 +126,22 @@ const anyOff = computed(
         <p v-if="anyOff" class="setup-fine tasks-note" data-testid="tasks-dim-note">
           {{ t("setup.tasks.dimNote") }}
         </p>
+      </section>
+
+      <section v-if="showRexOption" class="setup-panel" data-testid="tasks-rex">
+        <div class="setup-switch-row">
+          <div class="setup-switch-text">
+            <p class="setup-switch-label setup-rex-label">
+              <span>{{ t("setup.tasks.rexTitle") }}</span>
+              <span class="setup-rex-badge">{{ t("setup.tasks.rexDetected") }}</span>
+            </p>
+            <p class="setup-switch-desc">{{ t("setup.tasks.rexDesc") }}</p>
+          </div>
+          <label class="switch">
+            <input v-model="useRexForTasks" type="checkbox" data-testid="tasks-rex-switch" />
+            <span class="track"></span>
+          </label>
+        </div>
       </section>
     </div>
   </div>

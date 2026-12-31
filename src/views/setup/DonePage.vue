@@ -33,6 +33,7 @@ const {
   backgroundBLocked,
   tasksWanted,
   showTasksRow,
+  effectiveTasksTerminal,
   goto,
   adoptSavedConfig,
   finishing,
@@ -170,6 +171,11 @@ onMounted(async () => {
               <span v-else class="check-none" data-testid="summary-tasks-state">{{
                 t("setup.done.tasksOff")
               }}</span>
+              <span
+                v-if="tasksWanted && effectiveTasksTerminal === 'rex'"
+                class="check-chip plain"
+                data-testid="summary-tasks-terminal"
+              >{{ t("setup.done.tasksTerminalRex") }}</span>
               <a
                 class="link"
                 href="#"
