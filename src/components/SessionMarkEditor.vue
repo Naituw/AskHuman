@@ -296,8 +296,8 @@ onBeforeUnmount(() => {
 .sme-x:hover { background: var(--bg-elevated); color: var(--text-primary); }
 .sme-x svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .sme-field { margin-top: 12px; }
-.sme-field > label, .sme-lab { display: flex; align-items: center; justify-content: space-between; margin-bottom: 5px; font-size: 11px; font-weight: 600; color: var(--text-secondary); }
-.sme-field > label em, .sme-lab em { font-style: normal; font-weight: 400; color: var(--text-tertiary); }
+.sme-field > label { display: flex; align-items: center; justify-content: space-between; margin-bottom: 5px; font-size: 11px; font-weight: 600; color: var(--text-secondary); }
+.sme-field > label em { font-style: normal; font-weight: 400; color: var(--text-tertiary); }
 .sme input[type="text"] {
   box-sizing: border-box; width: 100%; height: 30px; padding: 0 9px; border: var(--hairline) solid var(--control-border); border-radius: 7px;
   background: var(--control-bg); color: inherit; font: 13px var(--font-sans); outline: none;

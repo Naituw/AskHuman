@@ -1133,13 +1133,11 @@
   font-weight: 500;
 }
 .sx-card .card-desc,
-.sx-card .agent-hint,
 .sx-card .agent-path {
   margin: 0;
   padding: 0 14px 10px;
 }
-.sx-card .row + .card-desc,
-.sx-card .row + .agent-hint {
+.sx-card .row + .card-desc {
   margin-top: -4px;
 }
 .sx-card .card-title {
@@ -1206,8 +1204,7 @@
 
 /* ===== Jump targets ===== */
 
-.sx .settings-target-highlight,
-.sx .search-hit-highlight {
+.sx .settings-target-highlight {
   animation: sx-flash 2.2s ease-out;
 }
 @keyframes sx-flash {

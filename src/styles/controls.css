@@ -1,12 +1,6 @@
 /* Markdown renderers bring their own markdown-link-icons.css. */
 /* 通用控件：按钮、文本框、复选项、缩略图、Markdown 正文 */
 
-/* macOS 透明标题栏（毛玻璃统一外观）：tab 直接放进标题栏行，
-   红绿灯在左侧、tab 居中互不遮挡；空白处经 data-tauri-drag-region 拖拽。 */
-.macos .tabbar {
-  padding-top: 12px;
-}
-
 .btn {
   font-family: inherit;
   font-size: 13px;
@@ -56,12 +50,6 @@
 }
 .btn-primary .sc {
   opacity: 0.85;
-}
-.btn-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
 }
 
 .textarea {
@@ -1479,26 +1467,4 @@ a.md-inline-unavailable {
   background: var(--bg-elevated);
   color: var(--text-primary);
   margin: 0;
-}
-
-/* 设置页布局 */
-.tabbar {
-  display: flex;
-  justify-content: center;
-  gap: 2px;
-  padding: var(--space-3) var(--space-4) var(--space-3);
-}
-.tabbar button {
-  font-family: inherit;
-  font-size: 13px;
-  padding: 6px 16px;
-  border: none;
-  background: transparent;
-  color: var(--text-secondary);
-  border-radius: var(--radius-sm);
-  cursor: default;
-}
-.tabbar button.active {
-  background: var(--bg-elevated);
-  color: var(--text-primary);
 }

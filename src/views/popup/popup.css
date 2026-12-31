@@ -864,12 +864,6 @@
   height: 10px;
   opacity: 0.65;
 }
-.brand-counter {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
-}
 .nav-actions {
   position: relative;
   margin-left: auto;
@@ -886,11 +880,6 @@
   align-items: center;
   gap: 2px;
   transition: opacity 0.2s ease, transform 0.2s ease;
-}
-.nav-actions.find-open .nav-actions-btns {
-  opacity: 0;
-  transform: translateY(-4px);
-  pointer-events: none;
 }
 .nav-btn {
   pointer-events: auto;
@@ -1071,12 +1060,6 @@
   .popup-find-input { grid-column: span 4; }
   .popup-find-count { grid-column: span 2; }
   .popup-find-btn { justify-self: end; }
-}
-.popup-find-icon {
-  width: 13px;
-  height: 13px;
-  flex: 0 0 auto;
-  color: var(--text-tertiary);
 }
 .popup-find-input {
   flex: 1 1 auto;
@@ -4348,28 +4331,6 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
 .sh-reply-text.is-away {
   border-color: color-mix(in srgb, var(--away) 26%, transparent);
   background: color-mix(in srgb, var(--away) 9%, var(--ws-group, var(--control-bg)));
-}
-.sh-note-received {
-  align-self: flex-start;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  margin: 0;
-  padding: 3px 10px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--note-ink);
-  background: color-mix(in srgb, var(--note) 14%, transparent);
-}
-.sh-note-received svg {
-  width: 12px;
-  height: 12px;
-  stroke: currentColor;
-  fill: none;
-  stroke-width: 2.5;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 .sh-unanswered {
   margin: 0;
