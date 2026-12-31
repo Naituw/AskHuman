@@ -279,7 +279,7 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
-    use crate::history::{HistoryEntry, RemoteOutcome, RemoteRecord};
+    use crate::history::{bench, HistoryEntry, RemoteOutcome, RemoteRecord};
     use crate::ios::history_view::{inline_asset_id, picture_id, PictureSlot};
     use crate::models::{ChannelAction, FileAttachment, MessagePrompt, Question};
 
@@ -859,18 +859,8 @@ mod tests {
         // Switched off: even a good id is not served, and the history is not read.
         let good = picture_id("req-7", PictureSlot::Message(2));
         assert!(resolve(&good, true).is_some());
-        let read = RefCell::new(false);
-        assert!(picture_source(
-            &good,
-            false,
-            || {
-                *read.borrow_mut() = true;
-                vec![recorded.clone()]
-            },
-            &disk
-        )
-        .is_none());
-        assert!(!read.into_inner());
+        assert!(picture_source(&good, false, || panic!("history disabled"), &PanicProbe).is_none());
+        assert!(picture_source(&good, true, Vec::new, &PanicProbe).is_none());
     }
 
     fn remote_record() -> RemoteRecord {
@@ -1129,6 +1119,215 @@ mod tests {
                 ("plan.md", "text/markdown", doc_size)
             );
         }
+    }
+
+    #[test]
+    fn picture_source_skips_remote_matches_even_with_identical_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let make = |folder: &str| {
+            let root = dir.path().join(folder);
+            std::fs::create_dir(&root).unwrap();
+            let path = root.join("a.png");
+            png(&path, 2, 2);
+            let mut e = entry_with_files("same");
+            e.project = root.display().to_string();
+            e.message.files[0].path = path.display().to_string();
+            e.is_markdown = true;
+            e.message.text = "![diagram](a.png)".into();
+            e
+        };
+        let peer = as_remote(make("peer"));
+        let own = make("own");
+        for id in [
+            picture_id("same", PictureSlot::Message(0)),
+            inline_id("same", "a.png"),
+        ] {
+            assert!(picture_source(&id, true, || vec![peer.clone()], &PanicProbe).is_none());
+            let found =
+                picture_source(&id, true, || vec![peer.clone(), own.clone()], &DiskPictures)
+                    .unwrap();
+            assert_eq!(found.path, dir.path().join("own/a.png"));
+        }
+    }
+
+    #[test]
+    fn picture_source_reads_original_slots_and_markdown_links_from_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        let lookup = |id: &str| picture_source(id, true, || bench::load(&path), &DiskPictures);
+        let image = picture_id("item", PictureSlot::Message(2));
+        assert!(lookup(&image).is_none());
+
+        let mut e = entry_with_files("item");
+        e.project = dir.path().display().to_string();
+        e.message.text = "[spec](spec.md) ![shot](a.png)".into();
+        e.message.files[1].name = "spec.md".into();
+        for file in &mut e.message.files {
+            file.path = dir.path().join(&file.name).display().to_string();
+        }
+        std::fs::write(dir.path().join("spec.md"), "# Spec").unwrap();
+        png(&dir.path().join("b.png"), 2, 2);
+        std::fs::create_dir(dir.path().join("a.png")).unwrap();
+        e.questions.push(Question::new("Next?".into(), vec![]));
+        e.answers[0].images = vec![e.message.files[2].path.clone()];
+        let reply = dir.path().join("reply.png");
+        png(&reply, 3, 3);
+        e.answers.push(crate::history::HistoryAnswer {
+            images: vec![e.message.files[2].path.clone(), reply.display().to_string()],
+            ..Default::default()
+        });
+        let inline = inline_id("item", "spec.md");
+        std::fs::write(&path, serde_json::to_vec(&e).unwrap()).unwrap();
+        assert!(lookup(&inline).is_none(), "plain text has no inline assets");
+        e.is_markdown = true;
+        std::fs::write(&path, serde_json::to_vec(&e).unwrap()).unwrap();
+        assert_eq!(lookup(&image).unwrap().path, dir.path().join("b.png"));
+        assert!(
+            lookup(&picture_id("item", PictureSlot::Message(0))).is_none(),
+            "directory"
+        );
+        assert!(
+            lookup(&picture_id("item", PictureSlot::Message(1))).is_none(),
+            "non-image"
+        );
+        assert_eq!(lookup(&inline).unwrap().path, dir.path().join("spec.md"));
+        let second = picture_id(
+            "item",
+            PictureSlot::Reply {
+                question: 1,
+                index: 1,
+            },
+        );
+        assert_eq!(lookup(&second).unwrap().path, reply);
+        std::fs::remove_file(reply).unwrap();
+        assert!(lookup(&second).is_none());
+    }
+
+    #[test]
+    fn picture_source_caps_message_reply_and_unique_inline_slots() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut e = entry_with_files("limits");
+        e.is_markdown = true;
+        e.project = dir.path().display().to_string();
+        e.message.text = "[duplicate](0.md) ".into();
+        for i in 0..=32 {
+            std::fs::write(dir.path().join(format!("{i}.md")), "text").unwrap();
+            e.message.text.push_str(&format!("[{i}]({i}.md) "));
+        }
+        let path = dir.path().join("shot.png");
+        png(&path, 2, 2);
+        let mut file = e.message.files[0].clone();
+        file.path = path.display().to_string();
+        e.message.files = vec![file.clone(); 13];
+        e.answers[0].images = vec![file.path; 13];
+        let lookup = |id: &str| picture_source(id, true, || vec![e.clone()], &DiskPictures);
+        for (index, allowed) in [(11, true), (12, false)] {
+            for slot in [
+                PictureSlot::Message(index),
+                PictureSlot::Reply { question: 0, index },
+            ] {
+                assert_eq!(
+                    lookup(&picture_id(&e.id, slot)).is_some(),
+                    allowed,
+                    "{slot:?}"
+                );
+            }
+        }
+        assert_eq!(
+            lookup(&inline_id(&e.id, "31.md")).unwrap().path,
+            dir.path().join("31.md")
+        );
+        assert!(lookup(&inline_id(&e.id, "32.md")).is_none());
+    }
+
+    #[test]
+    fn picture_source_and_exchange_distinguish_inline_and_picture_size_limits() {
+        use wire::MAX_ASSET_BYTES;
+        let dir = tempfile::tempdir().unwrap();
+        let mut e = entry_with_files("sizes");
+        e.is_markdown = true;
+        e.project = dir.path().display().to_string();
+        e.message.text = "![exact](a.png) ![over](b.png)".into();
+        e.message.files.retain(|file| file.is_image);
+        e.answers[0].images.clear();
+        let mut disk = Disk::default();
+        for (i, file) in e.message.files.iter_mut().enumerate() {
+            let path = dir.path().join(&file.name);
+            let size = MAX_ASSET_BYTES + i as u64;
+            std::fs::File::create(&path).unwrap().set_len(size).unwrap();
+            file.path = path.display().to_string();
+            disk.files.insert(file.path.clone(), size);
+            e.answers[0].images.push(file.path.clone());
+        }
+        let lookup = |id: &str| picture_source(id, true, || vec![e.clone()], &DiskPictures);
+        assert_eq!(
+            lookup(&inline_id(&e.id, "a.png")).unwrap().size,
+            MAX_ASSET_BYTES
+        );
+        assert!(lookup(&inline_id(&e.id, "b.png")).is_none());
+        for index in 0..=1 {
+            for slot in [
+                PictureSlot::Message(index),
+                PictureSlot::Reply { question: 0, index },
+            ] {
+                assert_eq!(
+                    lookup(&picture_id(&e.id, slot)).unwrap().size,
+                    MAX_ASSET_BYTES + index as u64
+                );
+            }
+        }
+        let mut get = exchange_get(&e.id);
+        get.inline_assets = true;
+        let item = exchange_with(&get, true, |_| Some(e.clone()), &disk, &|_| vec![])
+            .item
+            .unwrap();
+        assert_eq!(
+            item.inline_assets[1].status,
+            wire::InlineAssetStatus::TooLarge
+        );
+        for pictures in [&item.pictures, &item.qs[0].pictures] {
+            assert!(!pictures[0].too_large);
+            assert!(pictures[1].too_large);
+        }
+        assert_eq!(
+            disk.thumbnails.into_inner(),
+            vec![e.message.files[0].path.clone(); 3]
+        );
+    }
+
+    #[test]
+    #[ignore = "release history baseline"]
+    fn history_perf_bench() {
+        bench::scales(|fixture| {
+            // Target the oldest burst so hits exercise the scan as the store grows.
+            let picture = picture_id("e1", PictureSlot::Message(0));
+            let inline = inline_id("e0", "spec.md");
+            let missing = picture_id("missing", PictureSlot::Message(0));
+            for (kind, id, expected) in [
+                ("picture", picture, Some("shot.png")),
+                ("inline", inline, Some("spec.md")),
+                ("asset_miss", missing, None),
+            ] {
+                for (mode, cold) in [("cold", true), ("warm", false)] {
+                    let name = format!("{kind}.{mode}");
+                    if fixture.n == 0 && expected.is_some() {
+                        fixture.skip(&name);
+                        continue;
+                    }
+                    fixture.measure(
+                        &name,
+                        || fixture.prepare_read(cold),
+                        |()| {
+                            picture_source(&id, true, || bench::load(&fixture.path), &DiskPictures)
+                        },
+                        |source| {
+                            assert_eq!(source.as_ref().map(|s| s.name.as_str()), expected);
+                            fixture.bytes
+                        },
+                    );
+                }
+            }
+        });
     }
 
     // ------------------------------------------------------------ the disk

@@ -1381,6 +1381,10 @@ fn lock_strict() -> io::Result<crate::file_lock::FileLock> {
 }
 
 #[cfg(test)]
+#[path = "history_bench.rs"]
+pub(crate) mod bench;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use tempfile::tempdir;
@@ -1397,7 +1401,7 @@ mod tests {
             .collect()
     }
 
-    fn entry(id: &str, project: &str, ts: i64) -> HistoryEntry {
+    pub(super) fn entry(id: &str, project: &str, ts: i64) -> HistoryEntry {
         HistoryEntry {
             winner_device: None,
             device_name: None,
@@ -1681,7 +1685,7 @@ mod tests {
         cancelled
     }
 
-    fn draft_of(session: Option<&str>, fingerprint: &str, text: &str) -> HistoryDraft {
+    pub(super) fn draft_of(session: Option<&str>, fingerprint: &str, text: &str) -> HistoryDraft {
         HistoryDraft {
             key: Some(DraftKey {
                 session_key: session.map(str::to_string),
@@ -1849,10 +1853,11 @@ mod tests {
 
     /// Spec popup-draft-on-cancel D6: the newest draft of the same session and question, once.
     #[test]
-    fn a_draft_is_claimed_newest_first_and_only_once() {
+    fn a_draft_is_claimed_in_reverse_append_order_and_only_once() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("history.jsonl");
-        for (id, ts, text) in [("older", 1, "first try"), ("newer", 2, "second try")] {
+        // The clock went backwards between appends.
+        for (id, ts, text) in [("older", 2, "first try"), ("newer", 1, "second try")] {
             record_at(&path, cancel_entry(id, ts), 200);
             assert!(attach_draft_at(
                 &path,
@@ -1877,6 +1882,77 @@ mod tests {
         let older = stored_draft(&path, "older").unwrap();
         assert_eq!(newer.claimed_by.as_deref(), Some("r1"));
         assert_eq!(older.claimed_by.as_deref(), Some("r2"));
+    }
+
+    fn with_draft(id: &str, ts: i64) -> HistoryEntry {
+        let mut cancelled = cancel_entry(id, ts);
+        cancelled.draft = Some(draft_of(Some("sid:a"), "f", id));
+        cancelled
+    }
+
+    #[test]
+    fn claim_replays_the_original_without_consuming_a_later_draft_or_writing() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        record_at(&path, with_draft("d1", 1), 200);
+        let original = claim_draft_at(&path, "sid:a", "f", "r1").unwrap();
+        record_at(&path, with_draft("d2", 2), 200);
+        let before = std::fs::read(&path).unwrap();
+        let generation = lock_cache(&CACHE).generation(&path);
+        let replay = claim_draft_at(&path, "sid:a", "f", "r1").unwrap();
+        assert_eq!(replay.answers[0].user_input, original.answers[0].user_input);
+        assert_eq!(replay.claimed_by.as_deref(), Some("r1"));
+        assert_eq!(stored_draft(&path, "d2").unwrap().claimed_by, None);
+        assert_eq!(lock_cache(&CACHE).generation(&path), generation);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn claim_skips_inexact_keys_and_preserves_the_entire_draft() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        let mut expected = draft_of(Some("sid:a"), "f", "typed");
+        expected.answers[0].selected_options.push("yes".into());
+        expected.answers[0].images.push("/p/shot.png".into());
+        expected.answers[0].files.push("/p/spec.md".into());
+        expected
+            .annotations
+            .push(crate::annotations::UserAnnotation {
+                quote: "scope".into(),
+                note: "clarify".into(),
+            });
+        expected.attachment_annotations.push(
+            serde_json::from_value(serde_json::json!({
+                "kind": "text", "target": {"kind": "linkedFile", "path": "/p/spec.md"},
+                "entries": [{"quote": "deadline", "note": "extend"}]
+            }))
+            .unwrap(),
+        );
+        let mut exact = cancel_entry("match", 1);
+        exact.draft = Some(expected.clone());
+        record_at(&path, exact, 200);
+        let mut keyless = draft_of(Some("sid:a"), "f", "missing key");
+        keyless.key = None;
+        for (id, draft) in [
+            ("missing", keyless),
+            ("anonymous", draft_of(None, "f", "no session")),
+            ("session", draft_of(Some("sid:ab"), "f", "wrong session")),
+            ("question", draft_of(Some("sid:a"), "ff", "wrong question")),
+        ] {
+            let mut other = cancel_entry(id, 2);
+            other.draft = Some(draft);
+            record_at(&path, other, 200);
+        }
+
+        let claimed = claim_draft_at(&path, "sid:a", "f", "r").unwrap();
+        expected.claimed_by = Some("r".into());
+        for draft in [claimed, stored_draft(&path, "match").unwrap()] {
+            assert_eq!(
+                serde_json::to_value(draft).unwrap(),
+                serde_json::to_value(&expected).unwrap()
+            );
+        }
+        assert!(claim_draft_at(&path, "sid:a", "f", "next").is_none());
     }
 
     #[test]
@@ -1930,7 +2006,69 @@ mod tests {
         ));
 
         assert!(claim_draft_at(&path, "sid:a", "f", "r").is_none());
-        assert!(claim_draft_at(&path, "sid:a", "f", "other").is_some());
+        record_at(&path, with_draft("other", 2), 200);
+        let older = claim_draft_at(&path, "sid:a", "f", "other").unwrap();
+        assert_eq!(older.answers[0].user_input.as_deref(), Some("x"));
+        assert_eq!(stored_draft(&path, "other").unwrap().claimed_by, None);
+    }
+
+    #[test]
+    fn claim_invalidates_both_caches_and_a_miss_sees_the_next_external_append() {
+        use std::io::Write;
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        record_at(&path, with_draft("d", 1), 200);
+        let before = snapshot_for_window(&path);
+        assert!(lock_writer_index().contains_key(&path));
+        let generation = lock_cache(&CACHE).generation(&path);
+        claim_draft_at(&path, "sid:a", "f", "r").unwrap();
+        assert_eq!(lock_cache(&CACHE).generation(&path), generation + 1);
+        assert!(!lock_writer_index().contains_key(&path));
+        assert!(!lock_cache(&CACHE).snapshots.contains_key(&path));
+        let after = snapshot_for_window(&path);
+        assert_ne!(before.revision, after.revision);
+        assert_eq!(before.entries[0].draft.as_ref().unwrap().claimed_by, None);
+        assert_eq!(
+            after.entries[0]
+                .draft
+                .as_ref()
+                .unwrap()
+                .claimed_by
+                .as_deref(),
+            Some("r")
+        );
+        assert_eq!(
+            entry_by_id_at(&path, "d")
+                .unwrap()
+                .draft
+                .unwrap()
+                .claimed_by
+                .as_deref(),
+            Some("r")
+        );
+
+        record_at(&path, entry("later", "/p", 2), 200);
+        assert_eq!(count_at(&path), 2);
+        let bytes = std::fs::read(&path).unwrap();
+        let generation = lock_cache(&CACHE).generation(&path);
+        assert!(claim_draft_at(&path, "sid:a", "f", "next").is_none());
+        assert_eq!(lock_cache(&CACHE).generation(&path), generation);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        writeln!(
+            file,
+            "{}",
+            serde_json::to_string(&with_draft("external", 3)).unwrap()
+        )
+        .unwrap();
+        drop(file);
+        let next = claim_draft_at(&path, "sid:a", "f", "next").unwrap();
+        assert_eq!(next.answers[0].user_input.as_deref(), Some("external"));
+        assert_eq!(count_at(&path), 3);
     }
 
     /// Drafts follow the history's own capacity and deletion rules (spec D8): no second store.
@@ -2090,14 +2228,24 @@ mod tests {
     fn failed_reads_never_rewrite_a_store_from_the_cache() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("history.jsonl");
-        record_at(&path, entry("original", "/p", 30), 10);
-        assert_eq!(count_at(&path), 1);
-        std::fs::write(&path, [0xff]).unwrap();
+        record_at(&path, cancel_entry("original", 30), 10);
+        record_at(&path, with_draft("available", 31), 10);
+        assert_eq!(count_at(&path), 2);
+        assert!(lock_writer_index().contains_key(&path));
+        let mut invalid = std::fs::read(&path).unwrap();
+        invalid.push(0xff);
+        std::fs::write(&path, &invalid).unwrap();
+        assert!(claim_draft_at(&path, "sid:a", "f", "r").is_none());
+        assert!(!attach_draft_at(
+            &path,
+            "original",
+            draft_of(Some("sid:a"), "f", "x")
+        ));
         assert!(super::record_at(&path, entry("new", "/p", 40), 10).is_err());
         assert!(trim_at(&path, 0).is_err());
         assert!(delete_ids_at(&path, &["original".to_string()]).is_err());
         assert!(clear_all_at(&path).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), [0xff]);
+        assert_eq!(std::fs::read(&path).unwrap(), invalid);
     }
 
     #[test]
@@ -2795,6 +2943,112 @@ mod tests {
         assert_eq!(loaded.len(), 2);
         assert_eq!(loaded[0].id, "second");
         assert_eq!(loaded[1].id, "first");
+    }
+
+    #[test]
+    fn a_truncated_tail_survives_claim_and_append_in_either_order_then_slack_compaction() {
+        const HEAD: &str = "bad head\r\n";
+        const MIDDLE: &str = "not json\n";
+        const TAIL: &str = "{\"id\":\"unfinished";
+        let row = |i: usize| entry(&i.to_string(), "/p", i as i64);
+        for claim_first in [true, false] {
+            let dir = tempdir().unwrap();
+            let path = dir.path().join("history.jsonl");
+            let mut seed = HEAD.to_owned();
+            for i in 0..100 {
+                if i == 50 {
+                    seed.push_str(MIDDLE);
+                }
+                let item = if i == 11 {
+                    with_draft("11", 11)
+                } else {
+                    row(i)
+                };
+                seed.push_str(&serde_json::to_string(&item).unwrap());
+                seed.push('\n');
+            }
+            seed.push_str(TAIL);
+            std::fs::write(&path, seed).unwrap();
+
+            let check = |first: usize, end: usize, claimed: bool| {
+                let raw = read_for_update(&path).unwrap();
+                let tail = if end == 100 {
+                    TAIL.to_owned()
+                } else {
+                    format!("{TAIL}\n")
+                };
+                assert_eq!(
+                    raw.iter()
+                        .filter_map(|line| line.as_ref().err().map(String::as_str))
+                        .collect::<Vec<_>>(),
+                    [HEAD, MIDDLE, tail.as_str()]
+                );
+                let loaded = load_at(&path, None, true);
+                assert_eq!(
+                    loaded.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+                    (first..end)
+                        .rev()
+                        .map(|i| i.to_string())
+                        .collect::<Vec<_>>()
+                );
+                if first <= 11 {
+                    let draft = loaded[end - 1 - 11].draft.as_ref().unwrap();
+                    assert_eq!(draft.claimed_by.as_deref(), claimed.then_some("r"));
+                }
+            };
+
+            if !claim_first {
+                record_at(&path, row(100), 100);
+                check(0, 101, false);
+            }
+            claim_draft_at(&path, "sid:a", "f", "r").unwrap();
+            let start = if claim_first { 100 } else { 101 };
+            check(0, start, true);
+            // A duplicate primes the writer without changing the incomplete tail.
+            record_at(&path, row(99), 100);
+            let before = PARSES.get();
+            for i in start..110 {
+                record_at(&path, row(i), 100);
+            }
+            assert_eq!(PARSES.get() - before, 0);
+            check(0, 110, true);
+            record_at(&path, row(110), 100);
+            check(11, 111, true);
+            for i in 111..122 {
+                record_at(&path, row(i), 100);
+            }
+            check(22, 122, true);
+        }
+    }
+
+    #[test]
+    fn compaction_separates_a_new_entry_from_an_unterminated_truncated_tail() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        let mut seed = String::new();
+        for i in 0..5 {
+            seed.push_str(&serde_json::to_string(&entry(&format!("e{i}"), "/p", i)).unwrap());
+            seed.push('\n');
+        }
+        seed.push_str("{\"id\":\"unfinished");
+        std::fs::write(&path, seed).unwrap();
+
+        // limit = 5 (slack = 0): the 6th entry compacts directly through write_lines_at
+        // while the truncated tail still has no trailing newline.
+        record_at(&path, entry("e5", "/p", 5), 5);
+
+        let raw = read_for_update(&path).unwrap();
+        assert_eq!(
+            raw.iter()
+                .filter_map(|line| line.as_ref().err().map(String::as_str))
+                .collect::<Vec<_>>(),
+            ["{\"id\":\"unfinished\n"]
+        );
+        let loaded = load_at(&path, None, true);
+        assert_eq!(
+            loaded.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["e5", "e4", "e3", "e2", "e1"]
+        );
     }
 
     #[test]
