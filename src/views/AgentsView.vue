@@ -556,7 +556,7 @@ watch([selectedId, () => sel.value?.kind, () => sel.value?.pendingInboxCount, in
 
 function selectChild(kind: AgentKind, sessionId: string) {
   const child = agents.value.find(a => a.kind === kind && a.sessionId === sessionId);
-  if (child) selectSession(recordSelectionKey(child));
+  if (child) onUserSelect(recordSelectionKey(child));
 }
 
 async function editSupervision(edit: (a: AgentRecord) => Promise<unknown>) {
@@ -756,6 +756,16 @@ function selectSession(id: string): void {
   viewMode.value = "latest";
 }
 
+function onUserSelect(id: string): void {
+  clearPendingSessionJump();
+  selectSession(id);
+}
+
+function onManualHostFilter(next: string): void {
+  clearPendingSessionJump();
+  hostFilter.value = next;
+}
+
 let activeRemoteFocus: { hostId: string; agentKey: string; generation: number } | null = null;
 watch(() => isRemoteSel.value ? null : sel.value?.cwd, resetWrites);
 watch(selectedId, (key) => {
@@ -837,7 +847,7 @@ function navigate(delta: number): void {
   if (list.length === 0) return;
   const idx = list.indexOf(selectedId.value ?? "");
   const next = idx < 0 ? 0 : Math.min(list.length - 1, Math.max(0, idx + delta));
-  selectSession(list[next]);
+  onUserSelect(list[next]);
 }
 
 function onKeydown(e: KeyboardEvent): void {
@@ -1278,8 +1288,10 @@ watch(paneMode, (mode) => {
 });
 
 function clearPendingSessionJump(): void {
-  pendingSelect = null;
+  pendingSelect.value = null;
   pendingLocate = false;
+  pendingHost.value = null;
+  pendingHostUnfolded = false;
 }
 
 function clearPendingNavigation(): void {
@@ -1523,10 +1535,18 @@ function trySelectLaunched(): void {
 }
 
 // ===== 生命周期 =====
+// Local and remote snapshots arrive separately. Wait for the requested session or a candidate on the chosen host.
+const pendingSelect = ref<string | null>(null);
+const pendingHost = ref<string | null>(null);
+let pendingLocate = false;
+let pendingHostUnfolded = false;
+const waitingRemoteTarget = computed(() =>
+  (pendingHost.value !== null && pendingHost.value !== "local") || Boolean(pendingSelect.value?.includes("::"))
+);
 // Local sessions can render immediately. An empty list or a remote target needs the host snapshot too.
 const isLoading = computed(() =>
   !loaded.value || (!hostsSettled.value && hostFilter.value !== "local" &&
-    (hostFilter.value !== "all" || !agents.value.length))
+    (hostFilter.value !== "all" || waitingRemoteTarget.value || !agents.value.length))
 );
 const sidebarLoading = computed(() => isLoading.value && (!loaded.value || !recent.value.length));
 const isEmpty = computed(
@@ -1534,35 +1554,71 @@ const isEmpty = computed(
 );
 
 const { subscribe, followAppearance } = useWindowListeners();
-// Local and remote snapshots arrive separately. Wait for the requested session or a candidate on the chosen host.
-let pendingSelect: string | null = null;
-let pendingLocate = false;
-const locateRequest = ref<{ key: string; seq: number } | null>(null);
+const locateRequest = ref<{ key?: string; hostId?: string; seq: number } | null>(null);
 let locateSeq = 0;
 
 function requestLocate(key: string) {
   locateRequest.value = { key, seq: ++locateSeq };
 }
 
-function firstVisibleSessionKey(): string | null {
+function requestUnfoldHost(hostId: string) {
+  locateRequest.value = { hostId, seq: ++locateSeq };
+}
+
+function firstVisibleSessionKey(hostId?: string): string | null {
   for (const group of groups.value) {
+    if (hostId && (group.hostId || "local") !== hostId) continue;
     const entry = buildSessionTreeEntries(group.items, new Set(), undefined, { foldInactive: filter.value !== "idle" })
-      .find(item => item.kind === "session");
+      .find(item => item.kind === "session" && passFilter(item.row.record));
     if (entry) return entry.key;
   }
   return null;
 }
 
+function isHostSnapshotReady(hostId: string): boolean {
+  return hostId === "local" ? loaded.value : hostsSettled.value;
+}
+
 function selectTargetOrDefault() {
-  if (pendingSelect) {
-    const found = allAgents.value.find(a => recordSelectionKey(a) === pendingSelect);
+  if (pendingSelect.value) {
+    const key = pendingSelect.value;
+    const found = allAgents.value.find(a => recordSelectionKey(a) === key);
     if (found) {
-      if (!inHostFilter(found)) hostFilter.value = found.hostId && found.hostId !== "local" ? found.hostId : "all";
+      if (!inHostFilter(found)) hostFilter.value = "all";
       if (!passFilter(found)) filter.value = "all";
-      selectSession(pendingSelect);
-      if (pendingLocate) requestLocate(pendingSelect);
-      pendingSelect = null;
+      const shouldLocate = pendingLocate;
+      pendingSelect.value = null;
       pendingLocate = false;
+      selectSession(key);
+      if (shouldLocate) requestLocate(key);
+    }
+  } else if (pendingHost.value) {
+    if (paneMode.value !== "detail") {
+      pendingHost.value = null;
+      pendingHostUnfolded = false;
+      return;
+    }
+    const host = pendingHost.value;
+    if (!isHostSnapshotReady(host)) return;
+    const current = sel.value;
+    if (current && (current.hostId ?? "local") === host && passFilter(current)) {
+      pendingHost.value = null;
+      pendingHostUnfolded = false;
+      requestLocate(recordSelectionKey(current));
+      return;
+    }
+    const first = firstVisibleSessionKey(host);
+    if (first) {
+      pendingHost.value = null;
+      pendingHostUnfolded = false;
+      selectSession(first);
+      requestLocate(first);
+    } else {
+      selectedId.value = null;
+      if (!pendingHostUnfolded) {
+        pendingHostUnfolded = true;
+        requestUnfoldHost(host);
+      }
     }
   } else if (!selectedId.value && paneMode.value === "detail") {
     const first = firstVisibleSessionKey();
@@ -1571,20 +1627,33 @@ function selectTargetOrDefault() {
 }
 
 function gotoAgents(targetHost?: string | null, session?: string | null) {
-  if (session) {
-    if (targetHost && targetHost !== "local") hostFilter.value = targetHost;
-    else if (hostFilter.value !== "all" && hostFilter.value !== "local") hostFilter.value = "all";
+  const host = targetHost?.trim() || null;
+  const sid = session?.trim() || null;
+  if (sid) {
+    const resolvedHost = host ?? "local";
+    if (hostFilter.value !== "all" && hostFilter.value !== resolvedHost) hostFilter.value = "all";
     sidebarOpen.value = true;
-    pendingSelect = sessionSelectionKey(targetHost ?? "local", session);
+    pendingHost.value = null;
+    pendingHostUnfolded = false;
+    pendingSelect.value = sessionSelectionKey(resolvedHost, sid);
     pendingLocate = true;
-  } else if (targetHost) {
-    pendingSelect = null;
+  } else if (host) {
+    pendingSelect.value = null;
     pendingLocate = false;
-    hostFilter.value = targetHost;
+    hostFilter.value = "all";
     sidebarOpen.value = true;
-    if (paneMode.value !== "detail") return;
-    if (!sel.value || !inHostFilter(sel.value) || !passFilter(sel.value)) selectedId.value = null;
-  } else return;
+    if (paneMode.value !== "detail") {
+      pendingHost.value = null;
+      pendingHostUnfolded = false;
+      requestUnfoldHost(host);
+      return;
+    }
+    pendingHost.value = host;
+    pendingHostUnfolded = false;
+  } else {
+    clearPendingSessionJump();
+    hostFilter.value = "all";
+  }
   selectTargetOrDefault();
 }
 
@@ -1609,7 +1678,7 @@ function handleDesktopV7Event(ev: DesktopV7Event): void {
       }
       trySelectLaunched();
       // A v7 host list can precede the local snapshot. Only an explicit target needs early selection.
-      if (loaded.value || pendingSelect || hostFilter.value !== "all") selectTargetOrDefault();
+      if (loaded.value || pendingSelect.value || (pendingHost.value && pendingHost.value !== "local") || hostFilter.value !== "all") selectTargetOrDefault();
       break;
     }
     case "consoleDetail": {
@@ -1861,11 +1930,12 @@ onBeforeUnmount(() => {
     >
       <SidebarHead
         v-model:filter="filter"
-        v-model:host-filter="hostFilter"
+        :host-filter="hostFilter"
         :counts="filterCounts"
         :macs="macOptions"
         :new-task-supported="!!sidebarTaskHost"
         :new-task-active="paneMode === 'newtask'"
+        @update:host-filter="onManualHostFilter"
         @new-task="onNewTask"
         @toggle="sidebarOpen = false"
         @away-scope="toggleModeMenu"
@@ -1909,7 +1979,7 @@ onBeforeUnmount(() => {
           :remote-hosts="remoteHosts"
           :macs="macOptions"
           :show-host-headers="hasRemoteHosts"
-          @select="selectSession"
+          @select="onUserSelect"
           @plus="onPlus"
           @plus-host="onPlusHost"
           @todos="onOpenTodosPath"

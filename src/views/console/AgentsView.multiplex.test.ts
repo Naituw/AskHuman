@@ -434,6 +434,7 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
       mocks.emitTauri("agents-updated", []);
       await flushPromises();
       expect(w.get(".ws-head-title").text()).toBe("Studio work");
+      expect(w.getComponent(SidebarHead).props("hostFilter")).toBe("all");
       expect(w.find('[data-testid="remote-host-offline-banner"]').exists()).toBe(false);
     } finally {
       history.replaceState(null, "", previous);
@@ -757,7 +758,7 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     mocks.emitTauri("agents-updated", [localSession]);
     await flushPromises();
     expect(w.find('[data-testid="sidebar-reveal"]').exists()).toBe(false);
-    expect(w.getComponent(SidebarHead).props("hostFilter")).toBe(targetHost);
+    expect(w.getComponent(SidebarHead).props("hostFilter")).toBe("all");
     expect(w.get<HTMLTextAreaElement>("#nt-input").element.value).toBe("Keep this draft");
     await w.get('[data-testid="new-task-close"]').trigger("click");
     if (selected) expect(w.get(".ws-head-title").text()).toBe("Local work");
@@ -768,11 +769,15 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     wrappers.push(w);
     await flushPromises();
     mocks.emitV7({ event: "consoleState", hosts: sampleHosts() });
-    mocks.emitTauri("agents-updated", [localSession, { ...localSession, sessionId: "idle", title: "Idle work", state: "idle" }]);
+    mocks.emitTauri("agents-updated", [
+      localSession,
+      { ...localSession, sessionId: "idle", title: "Idle work", state: "idle", parentSessionId: localSession.sessionId, supervisorSessionId: localSession.sessionId },
+    ]);
     await w.get('[data-testid="console-filter"]').trigger("click");
     document.querySelector<HTMLButtonElement>('[data-filter="idle"]')!.click();
     mocks.emitTauri("agents-goto", { targetHost: "local" });
     await flushPromises();
+    expect(w.getComponent(SidebarHead).props("hostFilter")).toBe("all");
     expect(w.get(".sess.selected").text()).toContain("Idle work");
     expect(w.get(".ws-head-title").text()).toBe("Idle work");
   });
@@ -793,13 +798,16 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     mocks.emitTauri("agents-goto", { targetHost: "mac-a" });
     await flushPromises();
     expect(w.find('[data-testid="sidebar-reveal"]').exists()).toBe(false);
-    expect(w.get(".sess.selected").text()).toContain("Studio work");
+    expect(w.getComponent(SidebarHead).props("hostFilter")).toBe("all");
+    expect(w.findAll(".sess")).toHaveLength(3);
+    expect(w.get(".sess.selected.located").text()).toContain("Studio work");
     expect(w.get(".ws-head-title").text()).toBe("Studio work");
 
     mocks.emitTauri("agents-goto", { targetHost: "local" });
     await flushPromises();
-    expect(w.getComponent(SidebarHead).props("hostFilter")).toBe("local");
-    expect(w.findAll(".sess")).toHaveLength(1);
+    expect(w.getComponent(SidebarHead).props("hostFilter")).toBe("all");
+    expect(w.findAll(".sess")).toHaveLength(3);
+    expect(w.get(".sess.selected").text()).toContain("Local work");
     expect(w.get(".ws-head-title").text()).toBe("Local work");
 
     const hosts = sampleHosts();
@@ -807,31 +815,67 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     mocks.emitV7({ event: "consoleState", hosts });
     mocks.emitTauri("agents-goto", { targetHost: "mac-a" });
     await flushPromises();
+    expect(w.getComponent(SidebarHead).props("hostFilter")).toBe("all");
     expect(w.find(".ws-head-title").exists()).toBe(false);
+    expect(w.findAll(".sess")).toHaveLength(2);
+
+    // Subsequent refreshes while mac-a stays empty must not fall back to another device.
+    mocks.emitTauri("agents-updated", [localSession]);
+    mocks.emitV7({ event: "consoleState", hosts });
+    await flushPromises();
+    expect(w.find(".ws-head-title").exists()).toBe(false);
+
+    // Once a session appears on mac-a, the pending host jump selects and locates it.
+    mocks.emitV7({ event: "consoleState", hosts: sampleHosts() });
+    await flushPromises();
+    expect(w.get(".ws-head-title").text()).toBe("Studio work");
+    expect(w.get(".sess.selected.located").text()).toContain("Studio work");
+  });
+
+  it("does not fall back to remote sessions when opening an empty local host target", async () => {
+    const previous = window.location.href;
+    try {
+      history.replaceState(null, "", "?targetHost=local");
+      const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
+      wrappers.push(w);
+      await flushPromises();
+      mocks.emitTauri("agents-updated", []);
+      mocks.emitV7({ event: "consoleState", hosts: sampleHosts() });
+      await flushPromises();
+      expect(w.getComponent(SidebarHead).props("hostFilter")).toBe("all");
+      expect(w.find(".ws-head-title").exists()).toBe(false);
+      expect(w.findAll(".sess")).toHaveLength(2);
+    } finally {
+      history.replaceState(null, "", previous);
+    }
   });
 
   it.each([
     ["?targetHost=local", "local", "Local work"],
-    ["?targetHost=local&session=s-same", "all", "Local work"],
+    ["?targetHost=local&session=s-same", "local", "Local work"],
     ["?targetHost=mac-a", "mac-a", "Studio work"],
+    ["?targetHost=mac-a&session=s-same", "mac-a", "Studio work"],
   ])(
-    "waits for the targeted snapshot on opening %s", async (search, expected, title) => {
+    "waits for the targeted snapshot on opening %s", async (search, target, title) => {
       const previous = window.location.href;
       try {
         history.replaceState(null, "", search);
         const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
         wrappers.push(w);
         await flushPromises();
-        expect(w.getComponent(SidebarHead).props("hostFilter")).toBe(expected);
+        expect(w.getComponent(SidebarHead).props("hostFilter")).toBe("all");
         const local = () => mocks.emitTauri("agents-updated", [localSession]);
         const remote = () => mocks.emitV7({ event: "consoleState", hosts: sampleHosts() });
-        const [first, second] = expected === "mac-a" ? [local, remote] : [remote, local];
+        const [first, second] = target === "mac-a" ? [local, remote] : [remote, local];
         first();
         await flushPromises();
         expect(w.find(".ws-head-title").exists()).toBe(false);
+        expect(w.find(".ws-main .ws-spinner").exists()).toBe(true);
         second();
         await flushPromises();
         expect(w.get(".ws-head-title").text()).toBe(title);
+        expect(w.getComponent(SidebarHead).props("hostFilter")).toBe("all");
+        expect(w.findAll(".sess")).toHaveLength(3);
       } finally {
         history.replaceState(null, "", previous);
       }

@@ -30,7 +30,7 @@ const props = defineProps<{
   /** 无活跃会话的最近项目（workspace 索引）。 */
   recent: { path: string; label: string }[];
   selectedId: string | null;
-  locateRequest?: { key: string; seq: number } | null;
+  locateRequest?: { key?: string; hostId?: string; seq: number } | null;
   /** Whether this computer has a local task launcher. */
   newTaskSupported: boolean;
   /** 项目 key（git 根）→ 待办数。 */
@@ -146,7 +146,19 @@ onBeforeUnmount(() => window.clearTimeout(locateTimer));
 watch(() => props.locateRequest?.seq, async () => {
   const seq = props.locateRequest?.seq;
   const key = props.locateRequest?.key;
-  if (!key || seq == null) return;
+  const hostId = props.locateRequest?.hostId;
+  if (seq == null || (!key && !hostId)) return;
+  window.clearTimeout(locateTimer);
+  locatedKey.value = null;
+  if (!key) {
+    const hostKey = `host:${hostId}`;
+    if (collapsed.value.has(hostKey)) {
+      const next = new Set(collapsed.value);
+      next.delete(hostKey);
+      saveCollapsed(next);
+    }
+    return;
+  }
   const group = props.groups.find(g => g.items.some(item => recordSelectionKey(item) === key));
   if (!group) return;
   const next = new Set(collapsed.value);
@@ -177,8 +189,6 @@ watch(() => props.locateRequest?.seq, async () => {
     }
   }
 
-  window.clearTimeout(locateTimer);
-  locatedKey.value = null;
   await nextTick();
   if (props.locateRequest?.seq !== seq) return;
   const row = Array.from(nav.value?.querySelectorAll<HTMLElement>(".sess") ?? [])

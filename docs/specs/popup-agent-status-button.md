@@ -63,7 +63,7 @@ Aligned 1:1 with D13 of `docs/specs/agent-collaboration-api.md` and `src/views/c
 - Clicking any row in the popover (including `等待回答`, local or remote) calls `openConsoleTarget(hostId, sessionId)` (passing `"local"` for local sessions or remote `hostId` for remote sessions).
 - In `AgentsView.vue` + `Sidebar.vue`, targeting a specific session via `agents-goto` or initial URL query:
   1. Switches `paneMode` from `"newtask"` back to `"detail"` (host-only jumps still preserve an active New Task draft).
-  2. Relaxes `hostFilter` if the current host filter excludes the target host (preserving `"all"` when already `"all"` and targeting `"local"`).
+  2. Never auto-narrows `hostFilter` to a single device; widens an incompatible manual `hostFilter` back to `"all"` so all devices stay visible.
   3. Relaxes state `filter` to `"all"` if the current state filter hides the target session.
   4. Expands any collapsed Mac host section (`host:<id>`) and collapsed project group (`group.key`) in `Sidebar.vue` (with hook ready for collapsed ancestor branches).
   5. Smoothly scrolls the target row to vertical center (`scrollIntoView({ block: "center" })`) and triggers a brief subtle locate highlight (disabled under `prefers-reduced-motion`).
