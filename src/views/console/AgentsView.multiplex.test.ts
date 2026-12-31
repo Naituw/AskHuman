@@ -850,6 +850,38 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     }
   });
 
+  it.each(["disabled", "subscribe failed"] as const)(
+    "clears a prior local selection when v7 %s during a pending remote host-only jump",
+    async (failure) => {
+      let finishV7!: (value: DesktopV7Client | null) => void;
+      let rejectSubscribe!: (reason: Error) => void;
+      if (failure === "disabled") {
+        vi.mocked(connectDesktopV7).mockReturnValueOnce(new Promise(resolve => { finishV7 = resolve; }));
+      } else {
+        mocks.sendV7.mockImplementationOnce(() => new Promise((_, reject) => { rejectSubscribe = reject; }));
+      }
+      const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
+      wrappers.push(w);
+      await flushPromises();
+      mocks.emitTauri("agents-updated", [localSession]);
+      await flushPromises();
+      expect(w.get(".ws-head-title").text()).toBe("Local work");
+
+      // Trigger a remote host-only jump before hosts settle; loading spinner appears.
+      mocks.emitTauri("agents-goto", { targetHost: "mac-a" });
+      await flushPromises();
+      expect(w.find(".ws-main .ws-spinner").exists()).toBe(true);
+
+      // v7 fails or schedules reconnect -> hosts settle, clearing the stale local selection.
+      if (failure === "disabled") finishV7(null);
+      else rejectSubscribe(new Error("subscription failed"));
+      await flushPromises();
+      expect(w.find(".ws-main .ws-spinner").exists()).toBe(false);
+      expect(w.getComponent(SidebarHead).props("hostFilter")).toBe("all");
+      expect(w.find(".ws-head-title").exists()).toBe(false);
+    },
+  );
+
   it.each([
     ["?targetHost=local", "local", "Local work"],
     ["?targetHost=local&session=s-same", "local", "Local work"],

@@ -464,6 +464,12 @@ describe("Agent console Sidebar", () => {
       expect(folded(wrapper, "air")).toBe(true);
       expect(JSON.parse(localStorage.getItem(storage)!)).toEqual(["host:air", "studio::/p/gamma"]);
       expect(wrapper.find(".located").exists()).toBe(false);
+
+      await wrapper.setProps({ locateRequest: { key: "l1", seq: 3 } });
+      await flushPromises();
+      expect(wrapper.find(".located").exists()).toBe(true);
+      await wrapper.setProps({ locateRequest: null });
+      expect(wrapper.find(".located").exists()).toBe(false);
     });
 
     it("folds a Mac from the control at the end of its head too, which only the pointer needs", async () => {

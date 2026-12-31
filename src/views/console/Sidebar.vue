@@ -147,9 +147,9 @@ watch(() => props.locateRequest?.seq, async () => {
   const seq = props.locateRequest?.seq;
   const key = props.locateRequest?.key;
   const hostId = props.locateRequest?.hostId;
-  if (seq == null || (!key && !hostId)) return;
   window.clearTimeout(locateTimer);
   locatedKey.value = null;
+  if (seq == null || (!key && !hostId)) return;
   if (!key) {
     const hostKey = `host:${hostId}`;
     if (collapsed.value.has(hostKey)) {

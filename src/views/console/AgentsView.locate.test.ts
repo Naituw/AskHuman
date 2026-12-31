@@ -339,6 +339,30 @@ describe("Agents Console session location", () => {
     },
   );
 
+  it("does not replay an expired locate request when Sidebar mounts after a newer pending jump", async () => {
+    localStorage.setItem(storage, JSON.stringify(["host:mac-a", "mac-a::/work/app"]));
+    const previous = window.location.href;
+    try {
+      history.replaceState(null, "", "?targetHost=mac-a&session=s-a");
+      const w = mount(AgentsView, { attachTo: document.body, global: { plugins: [i18n()] } });
+      wrappers.push(w);
+      await flushPromises();
+      // Remote snapshot resolves s-a while loaded is still false (Sidebar not yet mounted).
+      mocks.emitV7({ event: "consoleState", hosts: sampleHosts() });
+      await flushPromises();
+      // A newer pending jump supersedes s-a before the initial local snapshot mounts Sidebar.
+      mocks.emitTauri("agents-goto", { targetHost: "mac-a", session: "s-late" });
+      mocks.emitTauri("agents-updated", [
+        { kind: "claude", sessionId: target.session, title: "Local work", cwd: "/work/app", startedAt: 1, lastActivity: 2, state: "working" },
+      ]);
+      await flushPromises();
+      expect(w.find(".located").exists()).toBe(false);
+      expect(JSON.parse(localStorage.getItem(storage)!)).toEqual(["host:mac-a", "mac-a::/work/app"]);
+    } finally {
+      history.replaceState(null, "", previous);
+    }
+  });
+
   it("clears a persisted host:local collapse even when local arrives before remote hosts", async () => {
     localStorage.setItem(storage, JSON.stringify(["host:local"]));
     const previous = window.location.href;

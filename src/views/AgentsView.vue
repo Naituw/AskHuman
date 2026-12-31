@@ -1289,9 +1289,9 @@ watch(paneMode, (mode) => {
 
 function clearPendingSessionJump(): void {
   pendingSelect.value = null;
-  pendingLocate = false;
   pendingHost.value = null;
   pendingHostUnfolded = false;
+  locateRequest.value = null;
 }
 
 function clearPendingNavigation(): void {
@@ -1538,7 +1538,6 @@ function trySelectLaunched(): void {
 // Local and remote snapshots arrive separately. Wait for the requested session or a candidate on the chosen host.
 const pendingSelect = ref<string | null>(null);
 const pendingHost = ref<string | null>(null);
-let pendingLocate = false;
 let pendingHostUnfolded = false;
 const waitingRemoteTarget = computed(() =>
   (pendingHost.value !== null && pendingHost.value !== "local") || Boolean(pendingSelect.value?.includes("::"))
@@ -1586,11 +1585,9 @@ function selectTargetOrDefault() {
     if (found) {
       if (!inHostFilter(found)) hostFilter.value = "all";
       if (!passFilter(found)) filter.value = "all";
-      const shouldLocate = pendingLocate;
       pendingSelect.value = null;
-      pendingLocate = false;
       selectSession(key);
-      if (shouldLocate) requestLocate(key);
+      requestLocate(key);
     }
   } else if (pendingHost.value) {
     if (paneMode.value !== "detail") {
@@ -1629,6 +1626,7 @@ function selectTargetOrDefault() {
 function gotoAgents(targetHost?: string | null, session?: string | null) {
   const host = targetHost?.trim() || null;
   const sid = session?.trim() || null;
+  locateRequest.value = null;
   if (sid) {
     const resolvedHost = host ?? "local";
     if (hostFilter.value !== "all" && hostFilter.value !== resolvedHost) hostFilter.value = "all";
@@ -1636,10 +1634,8 @@ function gotoAgents(targetHost?: string | null, session?: string | null) {
     pendingHost.value = null;
     pendingHostUnfolded = false;
     pendingSelect.value = sessionSelectionKey(resolvedHost, sid);
-    pendingLocate = true;
   } else if (host) {
     pendingSelect.value = null;
-    pendingLocate = false;
     hostFilter.value = "all";
     sidebarOpen.value = true;
     if (paneMode.value !== "detail") {
@@ -1796,7 +1792,7 @@ async function connectV7(): Promise<void> {
   v7Client = client;
   v7Off = client.onEvent(handleDesktopV7Event);
   client.send({ op: "consoleSubscribeV7" }).catch(() => {
-    if (client === v7Client) hostsSettled.value = true;
+    if (client === v7Client) settleRemoteHosts();
   });
   if (activeRemoteFocus) {
     const gen = ++focusGeneration;
@@ -1812,9 +1808,14 @@ async function connectV7(): Promise<void> {
   }
 }
 
+function settleRemoteHosts(): void {
+  hostsSettled.value = true;
+  if (pendingHost.value && pendingHost.value !== "local") selectTargetOrDefault();
+}
+
 function scheduleV7Reconnect(): void {
   if (unmounted || v7ReconnectTimer !== null) return;
-  hostsSettled.value = true;
+  settleRemoteHosts();
   const delay = Math.min(5000, 1000 * Math.pow(2, v7ReconnectAttempt));
   v7ReconnectAttempt = Math.min(v7ReconnectAttempt + 1, 3);
   v7ReconnectTimer = window.setTimeout(() => {
