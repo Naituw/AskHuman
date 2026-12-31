@@ -2,7 +2,7 @@
 // Embedded New Task composer inside the Agents Console (Scheme C).
 // Neutral openings float ProjectPalette over the blurred, inert composer; explicit targets open
 // directly in Compose mode. The host handles post-launch navigation and cancel.
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useWindowListeners } from "../console/useWindowListeners";
 import {
@@ -28,7 +28,6 @@ import type {
   NewTaskInit,
   NewTaskOptions,
   PopupSubmitKey,
-  TaskSkillsResult,
   TodoEntry,
 } from "../../lib/types";
 import {
@@ -59,7 +58,6 @@ import TaskLaunchProgress, {
   type LaunchProgressOutcome,
   type LaunchProgressStep,
 } from "./TaskLaunchProgress.vue";
-import { extractSlashQuery, removeSlashQuery, type SlashQuery } from "./slashQuery";
 import { useInterjectAttachments, type AttachmentDraft } from "../interject/useInterjectAttachments";
 import { useFileDropZone } from "../../lib/useFileDropZone";
 import {
@@ -76,7 +74,7 @@ import { useSessionMarks } from "../../lib/useSessionMarks";
 import "../../styles/workspace-shared.css";
 import "./newtask.css";
 import { useTaskSettings } from "./useTaskSettings";
-import { useTaskSkills } from "./useTaskSkills";
+import { useNewTaskSkills } from "./useNewTaskSkills";
 import {
   RemoteOutcomeUnknown,
   useNewTaskRemoteWaiters,
@@ -1050,117 +1048,56 @@ function onDocumentKeydown(event: KeyboardEvent): void {
 }
 
 // ===== Skills =====
-async function fetchRemoteSkills(
-  workspaceId: string,
-  agentKind: AgentKind,
-  forceReload?: boolean,
-): Promise<TaskSkillsResult> {
-  const gen = hostGeneration;
-  const reqId = crypto.randomUUID();
-  const res = (await sendRemoteTaskOp(
-    {
-      kind: "skills",
-      body: { reqId, workspaceId, agentKind, ...(forceReload ? { forceReload: true } : {}) },
-    },
-    gen,
-  )) as unknown as RemoteTaskSkills;
-  if (res.status !== "ok") {
-    throw new Error(res.reason || res.status);
-  }
-  return {
-    deliveryMode: res.deliveryMode,
-    skills: res.skills ?? [],
-    truncated: !!res.truncated,
-  };
-}
-
-const {
-  catalog, loading: skillsLoading, failed: skillsFailed, deliveryMode, truncated,
-  selectedSkills, chipItems, hasUnavailable, addSkill, removeSkill, clearSkills, reload: reloadSkills,
-} = useTaskSkills(selectedProject, selectedKind, {
-  hostId: targetHost,
-  fetchRemote: fetchRemoteSkills,
-});
-const skillListId = useId();
 const taskInput = ref<HTMLTextAreaElement>();
 const skillButton = ref<HTMLButtonElement>();
 const skillPicker = ref<InstanceType<typeof SkillPickerPopover>>();
-const browseSkills = ref(false);
-const slashQuery = ref<SlashQuery | null>(null);
-const pickerAnchor = computed(() => browseSkills.value ? skillButton.value : slashQuery.value ? taskInput.value : undefined);
-const deliveryHint = computed(() => {
-  if (deliveryMode.value === "firstNativeRestGuided" && selectedSkills.value.length >= 2) {
-    const agent = launchableReadiness.value?.find((item) => item.kind === selectedKind.value)?.label;
-    return t("newTask.skills.firstNative", { agent });
-  }
-  if (deliveryMode.value === "guidedAll" && selectedSkills.value.length) return t("newTask.skills.guided");
-  return "";
+const selectedAgentLabel = computed(
+  () => launchableReadiness.value?.find((item) => item.kind === selectedKind.value)?.label,
+);
+const {
+  catalog,
+  skillsLoading,
+  skillsFailed,
+  truncated,
+  selectedSkills,
+  chipItems,
+  hasUnavailable,
+  removeSkill,
+  clearSkills,
+  reloadSkills,
+  skillListId,
+  browseSkills,
+  slashQuery,
+  pickerAnchor,
+  deliveryHint,
+  dismissSkillPicker,
+  syncSlashQuery,
+  onCompositionStart,
+  onCompositionEnd,
+  onInputKeyup,
+  toggleSkillPicker,
+  pickSkill,
+  handleSkillInputKeydown,
+  resetSkillsForPreselect,
+} = useNewTaskSkills({
+  selectedProject,
+  selectedKind,
+  targetHost,
+  inputText,
+  taskInput,
+  skillButton,
+  skillPicker,
+  selectedAgentLabel,
+  closeMenu: () => {
+    openMenu.value = null;
+  },
+  sendRemoteSkillsOp: (body) =>
+    sendRemoteTaskOp({ kind: "skills", body }, hostGeneration) as unknown as Promise<RemoteTaskSkills>,
+  t,
 });
 const hasContextChips = computed(
   () => !!selectedTodo.value || chipItems.value.length > 0 || !!activeMark.value,
 );
-
-let dismissedSlashQuery: SlashQuery | null = null;
-let composing = false;
-let imeKeydown = false;
-
-function dismissSkillPicker(restoreFocus = false) {
-  const anchor = pickerAnchor.value;
-  if (slashQuery.value) dismissedSlashQuery = slashQuery.value;
-  browseSkills.value = false;
-  slashQuery.value = null;
-  if (restoreFocus) anchor?.focus({ preventScroll: true });
-}
-
-watch([selectedProject, selectedKind], () => dismissSkillPicker());
-
-function syncSlashQuery(event?: Event) {
-  const input = taskInput.value;
-  if (!input || !selectedKind.value || browseSkills.value || composing || imeKeydown || (event as InputEvent | undefined)?.isComposing) return;
-  const match = extractSlashQuery(input.value, input.selectionStart, input.selectionEnd);
-  if (match && dismissedSlashQuery?.start === match.start && dismissedSlashQuery.end === match.end && dismissedSlashQuery.query === match.query) return;
-  dismissedSlashQuery = null;
-  if (match) openMenu.value = null;
-  slashQuery.value = match;
-}
-
-function onCompositionStart() {
-  composing = true;
-  slashQuery.value = null;
-}
-
-function onCompositionEnd() {
-  composing = false;
-  imeKeydown = false;
-  syncSlashQuery();
-}
-
-function onInputKeyup(event: KeyboardEvent) {
-  imeKeydown = false;
-  if (event.isComposing || event.keyCode === 229) return;
-  if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key)) syncSlashQuery();
-}
-
-function toggleSkillPicker() {
-  const open = !browseSkills.value;
-  openMenu.value = null;
-  dismissSkillPicker();
-  browseSkills.value = open;
-}
-
-async function pickSkill(name: string) {
-  if (!addSkill(name) && !selectedSkills.value.includes(name)) return;
-  const match = slashQuery.value;
-  const input = taskInput.value;
-  if (!match || !input) return;
-
-  const next = removeSlashQuery(input.value, match);
-  dismissSkillPicker();
-  inputText.value = next.text;
-  await nextTick();
-  input.focus({ preventScroll: true });
-  input.setSelectionRange(next.caret, next.caret);
-}
 
 // ===== Task assembly & validation =====
 const MAX_TASK_CHARS = 3000;
@@ -1845,9 +1782,7 @@ async function launch(): Promise<void> {
 }
 
 function onInputKeydown(e: KeyboardEvent): void {
-  imeKeydown = e.isComposing || e.keyCode === 229;
-  if (composing || imeKeydown) return;
-  if (slashQuery.value && skillPicker.value?.handleKeydown(e)) return;
+  if (handleSkillInputKeydown(e)) return;
   if (e.key !== "Enter") return;
   const mod = primaryModifierPressed(e);
   const anyMod = e.metaKey || e.ctrlKey || e.shiftKey || e.altKey;
@@ -1892,9 +1827,7 @@ async function applyPreselect(
   inputText.value = "";
   openMenu.value = null;
   inspectedUnreadyKind.value = null;
-  clearSkills();
-  dismissSkillPicker();
-  dismissedSlashQuery = null;
+  resetSkillsForPreselect();
   resetTaskChoices();
   resetMark();
   attachments.reset();
