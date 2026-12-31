@@ -212,6 +212,43 @@ describe("createCore: saving", () => {
     ]);
   });
 
+  it("keeps a failed forced broker host paired with its queued credential even after restoring baseline", async () => {
+    const core = createCore();
+    const original = "broker-a.example.invalid";
+    core.config.value = settings({ iosHost: original }).config;
+    let rejectFirst!: (error: Error) => void;
+    saveSettings.mockImplementationOnce(() => new Promise<void>((_, reject) => { rejectFirst = reject; }));
+
+    core.config.value.channels.ios.host = "broker-b.example.invalid";
+    core.config.value.channels.ios.password = "pw-b";
+    const first = core.persistWith({ forcePaths: ["channels.ios.host"] });
+    core.config.value.general.language = "zh";
+    const second = core.persist();
+    core.config.value.channels.ios.host = original;
+    const third = core.persist();
+
+    rejectFirst(new Error("transient"));
+    await expect(first).rejects.toThrow("transient");
+    await Promise.all([second, third]);
+    expect(saveSettings.mock.calls.map(([ops, actions]) => [ops, actions.iosBrokerPassword])).toEqual([
+      [
+        [{ op: "set", path: "channels.ios.host", value: "broker-b.example.invalid" }],
+        { kind: "set", value: "pw-b" },
+      ],
+      [
+        [
+          { op: "set", path: "channels.ios.host", value: "broker-b.example.invalid" },
+          { op: "set", path: "general.language", value: "zh" },
+        ],
+        { kind: "set", value: "pw-b" },
+      ],
+      [
+        [{ op: "set", path: "channels.ios.host", value: original }],
+        { kind: "unchanged" },
+      ],
+    ]);
+  });
+
   it.each(["set", "clear"])("forces the complete unchanged broker on password %s and retry", async kind => {
     const core = createCore();
     const draft = settings().config;

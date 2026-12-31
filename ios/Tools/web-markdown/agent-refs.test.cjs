@@ -335,3 +335,78 @@ test('reports a changed height and retains live refs on theme redraw', async t =
   assert.equal(chips()[0].textContent, 'Longer title');
   assert.equal(chips()[0].title, 'Idle');
 });
+
+test('keeps the text node and selection when a plain authored label already equals liveTitle', t => {
+  const { window, render, chips } = page(t);
+  render(`[Same](${href}) [**Same**](${href})`, {});
+  const [plain, formatted] = chips();
+  const textNode = plain.firstChild;
+  const selection = window.getSelection();
+  selection.setBaseAndExtent(textNode, 1, textNode, 3);
+  const range = selection.getRangeAt(0);
+
+  window.AH.updateAgentRefs(refs('working', 'Same'));
+  assert.equal(plain.firstChild, textNode);
+  assert.equal(selection.getRangeAt(0), range);
+  assert.equal(selection.anchorNode, textNode);
+  assert.equal(selection.toString(), 'am');
+  assert.equal(formatted.innerHTML, 'Same');
+
+  // Reverting from identical liveTitle back to plain authored label also preserves the text node and selection.
+  window.AH.updateAgentRefs(refs('idle', null));
+  assert.equal(plain.firstChild, textNode);
+  assert.equal(selection.getRangeAt(0), range);
+  assert.equal(selection.anchorNode, textNode);
+  assert.equal(selection.toString(), 'am');
+  assert.equal(formatted.innerHTML, '<strong>Same</strong>');
+});
+
+test('relocates notes.js highlights and overlapId when a chip title changes length', async t => {
+  const dom = new JSDOM('<div id="content"></div>', { runScripts: 'outside-only', pretendToBeVisual: true });
+  t.after(() => dom.window.close());
+  const { window } = dom;
+  const messages = [];
+  window.webkit = {
+    messageHandlers: new Proxy({}, {
+      get: (_, name) => ({ postMessage: body => messages.push({ name, body }) }),
+    }),
+  };
+  window.ResizeObserver = class { observe() {} disconnect() {} };
+  for (const file of ['markdown-it.min.js', 'markdownHtml.js', 'render.js', 'annotations.js', 'notes.js']) {
+    window.eval(fs.readFileSync(path.join(resources, file), 'utf8'));
+  }
+  const root = window.document.getElementById('content');
+  const quote = 'target words';
+  window.AH.render(`See [old](${href}) then ${quote}.`, {
+    agentRefs: refs('working', 'Hi'),
+    notes: [{ id: 7, quote, start: 12, end: 24 }],
+  });
+  const initialNotes = messages.filter(m => m.name === 'notes');
+  assert.equal(initialNotes.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(initialNotes[0].body)), [{ id: 7, start: 12, end: 24, located: true }]);
+
+  // State-only update without text change does not redraw notes.
+  window.AH.updateAgentRefs(refs('idle', 'Hi'));
+  assert.equal(messages.filter(m => m.name === 'notes').length, 1);
+
+  // Expanding the chip title shifts "target words" and must re-sync placed offsets for overlapId.
+  window.AH.updateAgentRefs(refs('idle', 'Much longer live title'));
+  const updatedNotes = messages.filter(m => m.name === 'notes');
+  assert.equal(updatedNotes.length, 2);
+  const expectedStart = root.textContent.indexOf(quote);
+  assert.deepEqual(JSON.parse(JSON.stringify(updatedNotes[1].body)), [{ id: 7, start: expectedStart, end: expectedStart + quote.length, located: true }]);
+
+  const mark = root.querySelector('mark[data-annotation-id="7"]');
+  assert.ok(mark);
+  const selection = window.getSelection();
+  selection.setBaseAndExtent(mark.firstChild, 0, mark.firstChild, 6);
+  window.document.dispatchEvent(new window.Event('selectionchange'));
+  await new Promise(resolve => window.requestAnimationFrame(resolve));
+  const lastSelection = messages.filter(m => m.name === 'selection').at(-1)?.body;
+  assert.deepEqual(JSON.parse(JSON.stringify(lastSelection)), {
+    quote: 'target',
+    start: expectedStart,
+    end: expectedStart + 6,
+    overlapId: 7,
+  });
+});

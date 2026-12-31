@@ -10,7 +10,7 @@ import { applyLanguage, widenLocaleToFull } from "../i18n";
 import { getSettingsFast, getSettingsSecretPresence } from "../lib/ipc";
 import { isMac } from "../lib/platform";
 import { applyTheme } from "../lib/theme";
-import type { AgentId, ThemeMode, UiLanguage } from "../lib/types";
+import type { AgentId, DaemonLifecycleMode, ThemeMode, UiLanguage } from "../lib/types";
 import { createSettingsContext } from "./settings/context";
 import { resolveSettingsTarget, routeAddress, type SettingsRoute } from "./settings/nav";
 import { mountLoads } from "./settings/pageData";
@@ -243,11 +243,17 @@ onMounted(async () => {
     ctx.acceptPreferences(e.payload);
   });
   if (disposed) { unlistenPreferences(); return; }
-  unlistenSettings = await listen<{ theme?: ThemeMode; language?: UiLanguage; newWindowDesign?: boolean }>("settings-updated", (e) => {
-    const { newWindowDesign, language, theme } = e.payload;
+  unlistenSettings = await listen<{
+    theme?: ThemeMode;
+    language?: UiLanguage;
+    newWindowDesign?: boolean;
+    daemonLifecycle?: DaemonLifecycleMode;
+  }>("settings-updated", (e) => {
+    const { newWindowDesign, language, theme, daemonLifecycle } = e.payload;
     if (typeof newWindowDesign === "boolean") ctx.acceptWindowDesign(newWindowDesign);
     if (language) ctx.acceptPreferences({ "general.language": language });
     if (theme) ctx.acceptPreferences({ "general.theme": theme });
+    if (daemonLifecycle) ctx.acceptPreferences({ "general.daemonLifecycle": daemonLifecycle });
     if (!initial && config.value) {
       if (language) applyLanguage(config.value.general.language);
       if (theme) applyTheme(config.value.general.theme);

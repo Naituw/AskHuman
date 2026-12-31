@@ -2033,10 +2033,11 @@
           content.innerHTML = md.render(String(source), env);
           content.querySelectorAll('a.md-agent-ref').forEach(el => {
             const liveTitle = el.getAttribute('data-live-title') || '';
-            agentLabels.set(el, { fallback: el.innerHTML, liveTitle });
+            const plainFallback = el.childNodes.length === 1 && el.firstChild.nodeType === 3 ? el.firstChild.nodeValue : null;
+            agentLabels.set(el, { fallback: el.innerHTML, plainFallback, liveTitle });
             if (liveTitle) {
               el.removeAttribute('data-live-title');
-              el.textContent = liveTitle;
+              if (plainFallback !== liveTitle) el.textContent = liveTitle;
             }
           });
         } finally {
@@ -2126,6 +2127,7 @@
       if (lastOptions) lastOptions.agentRefs = agentRefs;
       if (!content) return 0;
       let changed = 0;
+      let textChanged = false;
       content.querySelectorAll('a.md-agent-ref[data-agent-ref]').forEach(el => {
         const target = agentRefTarget(AGENT_REF_PREFIX + el.getAttribute('data-agent-ref'));
         const { attrs, liveTitle } = agentChip(target);
@@ -2138,13 +2140,23 @@
           dirty = true;
         }
         if (label.liveTitle !== liveTitle) {
-          if (liveTitle) el.textContent = liveTitle;
-          else el.innerHTML = label.fallback;
+          const currentPlain = el.childNodes.length === 1 && el.firstChild.nodeType === 3 ? el.firstChild.nodeValue : null;
+          if (liveTitle) {
+            if (currentPlain !== liveTitle) {
+              el.textContent = liveTitle;
+              textChanged = true;
+              dirty = true;
+            }
+          } else if (label.plainFallback === null || currentPlain !== label.plainFallback) {
+            el.innerHTML = label.fallback;
+            textChanged = true;
+            dirty = true;
+          }
           label.liveTitle = liveTitle;
-          dirty = true;
         }
         if (dirty) changed++;
       });
+      if (textChanged && typeof window.AH._syncNotes === 'function') window.AH._syncNotes();
       if (changed) reportHeight();
       return changed;
     },

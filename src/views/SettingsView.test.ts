@@ -440,3 +440,13 @@ describe("the floating tip of an \"i\"", () => {
     expect(tipBubble().attributes("aria-hidden")).toBe("true");
   });
 });
+
+it("syncs auto-repaired daemonLifecycle from settings-updated without dirtying the draft", async () => {
+  await mountWindow();
+  expect(state.ctx.config.value.general.daemonLifecycle).toBe("activity");
+  state.listeners.get("settings-updated")?.({ payload: { daemonLifecycle: "keepalive" } });
+  await nextTick();
+  expect(state.ctx.config.value.general.daemonLifecycle).toBe("keepalive");
+  await state.ctx.persist();
+  expect(ipc.saveSettings).not.toHaveBeenCalled();
+});

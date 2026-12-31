@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConsoleHost, DesktopV7Client, DesktopV7Event } from "./desktopV7";
 import type { AgentRefStateEntry, RemoteAgentRef } from "./types";
 
+const tauriRuntime = vi.hoisted(() => ({ active: false }));
 const connect = vi.hoisted(() => vi.fn<() => Promise<DesktopV7Client | null>>());
+vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => tauriRuntime.active }));
 vi.mock("./desktopV7", () => ({ connectDesktopV7: connect }));
 
 function stream() {
@@ -84,6 +86,7 @@ async function load() {
 describe("agentRefStates", () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    tauriRuntime.active = false;
     connect.mockReset().mockResolvedValue(null);
     listeners.clear();
     lookups.length = 0;
@@ -111,7 +114,7 @@ describe("agentRefStates", () => {
     const offB = watchAgentRefs(ids, "mac-b");
     await vi.advanceTimersByTimeAsync(200);
     expect(connect).toHaveBeenCalledOnce();
-    expect(lookups).toHaveLength(3);
+    expect(lookups).toHaveLength(4);
     lookups.length = 0;
 
     client.snapshot(host("local", [agent]), host("mac-a", [other, agent]), b);
@@ -148,14 +151,60 @@ describe("agentRefStates", () => {
     expect(first.close).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(1000);
     expect(next.send).toHaveBeenCalledWith({ op: "consoleSubscribeV7" });
-    expect(lookups).toHaveLength(1);
+    expect(lookups).toHaveLength(2);
     next.snapshot(host("mac-a"));
     await vi.advanceTimersByTimeAsync(200);
-    expect(lookups).toHaveLength(2);
+    expect(lookups).toHaveLength(3);
     next.disconnect();
     off();
     await vi.advanceTimersByTimeAsync(5000);
     expect(connect).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries an initial connectDesktopV7 failure in Tauri without spinning outside Tauri", async () => {
+    const { watchAgentRefs, getAgentRefState } = await load();
+    const ids = ["codex:abcd"];
+
+    // Outside Tauri (browser preview), a null connection must not spin retries.
+    const offPreview = watchAgentRefs(ids, "mac-a");
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(connect).toHaveBeenCalledTimes(1);
+    offPreview();
+
+    // Inside Tauri (e.g. daemon restarting), an initial null connection retries with backoff.
+    tauriRuntime.active = true;
+    connect.mockReset().mockResolvedValueOnce(null);
+    const recovered = stream();
+    answer = () => [entry("codex:abcd", "working", { title: "Before restart" })];
+    const offTauri = watchAgentRefs(ids, "mac-a");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(connect).toHaveBeenCalledTimes(1);
+    expect(getAgentRefState("mac-a", "codex:abcd")?.state).toBe("working");
+
+    answer = () => [entry("codex:abcd", "idle", { title: "After restart" })];
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(recovered.send).toHaveBeenCalledWith({ op: "consoleSubscribeV7" });
+    recovered.snapshot(host("mac-a", [{ key: "codex:abcd", kind: "codex", sessionId: "abcd", title: "After restart", state: "idle" }]));
+    await vi.advanceTimersByTimeAsync(200);
+    expect(getAgentRefState("mac-a", "codex:abcd")).toMatchObject({ state: "idle", title: "After restart" });
+    offTauri();
+  });
+
+  it("reconciles a stale initial lookup when the first consoleState already holds a newer state", async () => {
+    const { watchAgentRefs, getAgentRefState } = await load();
+    const client = stream();
+    const ids = ["codex:abcd"];
+    answer = () => [entry("codex:abcd", "working", { title: "Working" })];
+    const off = watchAgentRefs(ids, "mac-a");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getAgentRefState("mac-a", "codex:abcd")?.state).toBe("working");
+
+    answer = () => [entry("codex:abcd", "ended", { title: "Finished" })];
+    client.snapshot(host("mac-a", [{ key: "codex:abcd", kind: "codex", sessionId: "abcd", title: "Finished", state: "ended" }]));
+    await vi.advanceTimersByTimeAsync(200);
+    expect(getAgentRefState("mac-a", "codex:abcd")).toMatchObject({ state: "ended", title: "Finished" });
+    off();
   });
 
   it("preserves origin ambiguity when a partial live snapshot resolves one match", async () => {

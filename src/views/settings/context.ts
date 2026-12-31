@@ -173,7 +173,8 @@ export function createCore(initialSecretsReady = true, saveScope?: () => string[
       failedOps.delete(op.path);
       intended.push({ op, value, explicit: pendingRemovals.delete(op.path), force });
     }
-    const writeCaptured = () => save(draft, captured, intended, includes);
+    const capturedDraft = snapshot(draft);
+    const writeCaptured = () => save(draft, capturedDraft, captured, intended, includes);
     const write = pending ? pending.then(writeCaptured, writeCaptured) : writeCaptured();
     pending = write;
     void write.then(() => settle(""), error => settle(String(error)));
@@ -198,6 +199,7 @@ export function createCore(initialSecretsReady = true, saveScope?: () => string[
 
   async function save(
     draft: AppConfig,
+    capturedDraft: AppConfig,
     captured: Edits,
     intended: IntendedEdit[],
     includes: (path: string) => boolean,
@@ -211,7 +213,7 @@ export function createCore(initialSecretsReady = true, saveScope?: () => string[
       if (!includes(path)) continue;
       failedOps.delete(path);
       if (seen.has(path)) continue;
-      const current = configValue(draft, path);
+      const current = configValue(capturedDraft, path);
       if (
         !carried.explicit
         && valuesEqual(current, configValue(before, path))
