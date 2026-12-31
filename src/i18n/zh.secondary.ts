@@ -37,7 +37,6 @@ export default {
         agents: "Agents",
         behavior: "行为",
         remote: "远程控制",
-        labs: "实验室",
         about: "关于与更新",
         ios: "多设备互联",
         tasks: "Agent 任务",
@@ -55,9 +54,6 @@ export default {
       breadcrumb: "当前位置",
       saved: "已自动保存",
       advanced: "高级选项",
-      common: {
-        experimental: "实验",
-      },
       overview: {
         pending: "待处理",
         allGood: "一切正常",
@@ -150,9 +146,6 @@ export default {
       brief: {
         daemonLocked: "Agent 任务开启期间固定为常驻",
       },
-      labs: {
-        features: "可试用的功能",
-      },
       about: {
         tagline: "版本 {version}",
         update: "版本与更新",
@@ -160,7 +153,6 @@ export default {
       },
     },
     experimental: {
-      enableLabel: "实验性功能",
       todoSync: {
         title: "待办存储",
         desc: "默认仅保存在这台 Mac。选择「iCloud 同步」后，同一 Apple ID 下的 Mac 共享所有项目的待办与执行历史；本机文件仍是工作副本，离线时不受影响。每台 Mac 需要单独开启。",

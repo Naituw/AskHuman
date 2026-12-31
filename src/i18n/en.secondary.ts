@@ -37,7 +37,6 @@ export default {
         agents: "Agents",
         behavior: "Behavior",
         remote: "Remote control",
-        labs: "Labs",
         about: "About & updates",
         ios: "Multi-Device",
         tasks: "Agent tasks",
@@ -55,9 +54,6 @@ export default {
       breadcrumb: "Current location",
       saved: "Saved",
       advanced: "Advanced options",
-      common: {
-        experimental: "Experimental",
-      },
       overview: {
         pending: "Needs attention",
         allGood: "No issues",
@@ -150,9 +146,6 @@ export default {
       brief: {
         daemonLocked: "Fixed to Always running while Agent tasks are on",
       },
-      labs: {
-        features: "Features to try",
-      },
       about: {
         tagline: "Version {version}",
         update: "Version & updates",
@@ -160,7 +153,6 @@ export default {
       },
     },
     experimental: {
-      enableLabel: "Experimental features",
       todoSync: {
         title: "Todo storage",
         desc: "Todos stay on this Mac by default. With iCloud sync, the Macs of one Apple ID share the todos and run history of every project; the local file stays the working copy and everything keeps working offline. Turn it on for each Mac.",

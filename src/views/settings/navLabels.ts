@@ -8,7 +8,7 @@ import type { IconName } from "./shell/icons";
 
 export type Translate = (key: string, params?: Record<string, unknown>) => string;
 
-export type TileTone = "slate" | "gray" | "blue" | "indigo" | "purple" | "green" | "pink";
+export type TileTone = "slate" | "gray" | "blue" | "indigo" | "purple" | "green";
 
 export const AGENT_TITLES: Readonly<Record<AgentId, string>> = {
   cursor: "Cursor",

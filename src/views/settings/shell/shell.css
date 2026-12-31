@@ -382,7 +382,6 @@
 .sx-tile[data-tone="indigo"] { background: linear-gradient(#7a79f0, #5856d6); }
 .sx-tile[data-tone="purple"] { background: linear-gradient(#cf7bf5, #af52de); }
 .sx-tile[data-tone="green"] { background: linear-gradient(#52c870, #2fb350); }
-.sx-tile[data-tone="pink"] { background: linear-gradient(#ff7a8c, #ff4d6a); }
 
 /* ===== Sidebar: footer ===== */
 
@@ -837,16 +836,6 @@
 .sx-pill.flat {
   padding: 1px 7px;
   font-size: 11px;
-}
-.sx-badge {
-  display: inline-block;
-  padding: 0 6px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--sx-info);
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1.6;
 }
 .sx-info {
   display: inline-flex;
