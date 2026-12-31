@@ -1,23 +1,20 @@
-import { config, flushPromises } from "@vue/test-utils";
+import { flushPromises } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useRequestPageInbox } from "./requestPageInbox.testkit";
 import { askToSend, noteToSend } from "./requestPageSend.testkit";
 
 describe("the mixed page's skip to question button", () => {
   const rig = useRequestPageInbox(true);
-  const stubs = config.global.stubs;
   const skip = ".content > button.question-skip";
   const originalScroll = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
   const scroll = vi.fn(function (this: Element, _options: ScrollIntoViewOptions) {});
   const other = () => askToSend("b", 4, { agentSessionId: "other" });
 
   beforeEach(() => {
-    config.global.stubs = { ...stubs, transition: false };
     scroll.mockClear();
     Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value: scroll });
   });
   afterEach(() => {
-    config.global.stubs = stubs;
     if (originalScroll) Object.defineProperty(Element.prototype, "scrollIntoView", originalScroll);
     else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
   });

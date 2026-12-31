@@ -177,12 +177,12 @@ describe("mixed page sends from the real footer", () => {
     const prior = Object.getOwnPropertyDescriptor(Range.prototype, "getBoundingClientRect");
     Object.defineProperty(Range.prototype, "getBoundingClientRect", { configurable: true, value: () => new DOMRect(100, 120, 120, 20) });
     try {
-      body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
-      const selection = window.getSelection()!;
-      selection.removeAllRanges();
-      selection.addRange(range);
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
+        body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+        const selection = window.getSelection()!;
+        selection.removeAllRanges();
+        selection.addRange(range);
         document.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
         await vi.advanceTimersByTimeAsync(0);
       } finally { vi.useRealTimers(); }

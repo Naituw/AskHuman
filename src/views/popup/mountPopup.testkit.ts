@@ -4,7 +4,8 @@ import { createI18n } from "vue-i18n";
 import en from "../../i18n/en";
 
 export function mountPopup(view: Component) {
-  // These full views need no VTU stubs. Clear any previous mount's global transformer
+  // These full views need no VTU stubs: real Vue <Transition>/<TransitionGroup> run directly
+  // and `config.global.stubs` is not consulted. Clear any previous mount's global transformer
   // so rendering each child doesn't scan the parent's setup bindings for stub names.
   transformVNodeArgs();
   const app = createApp(view).use(createI18n({ legacy: false, locale: "en", messages: { en } }));

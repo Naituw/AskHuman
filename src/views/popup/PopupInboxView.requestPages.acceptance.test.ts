@@ -1,4 +1,4 @@
-import { config, flushPromises } from "@vue/test-utils";
+import { flushPromises } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isMac } from "../../lib/platform";
 import type { AskRequest, PopupInboxRequest } from "../../lib/types";
@@ -28,13 +28,10 @@ describe("request pages with the default inbox assembly", () => {
   const rig = useRequestPageInbox(false);
   const { arrive, end, invoke, mountInbox, pane, row, select } = rig;
   const scrollIntoView = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
-  const stubs = config.global.stubs;
   beforeEach(() => {
-    config.global.stubs = { transition: false, "transition-group": false };
     Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
   });
   afterEach(() => {
-    config.global.stubs = stubs;
     vi.restoreAllMocks();
     if (scrollIntoView) Object.defineProperty(Element.prototype, "scrollIntoView", scrollIntoView);
     else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
