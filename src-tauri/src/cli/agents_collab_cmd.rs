@@ -30,7 +30,7 @@ pub(super) fn usage(sub: &str, lang: Lang) -> String {
             "Choose by number (from 1), full option text, or unambiguous bare label. For multiple questions (required for multi-question native prompts) use -a '1:1,2|notes' -a '2:1' or --answers-json '[{\"question\":1,\"options\":[\"1\"],\"text\":\"notes\"}]'. For whats_next approve with --approve-end or send new instructions. Use --escalate alone to ask a human. Permission/collab/trust confirmations are human-only (permissionApprovalHumanOnly).",
             "按序号（从 1 开始）、选项原文或无歧义的裸标签选择。多题（原生多题提问必传结构化回答）用 -a '1:1,2|说明' -a '2:1' 或 --answers-json '[{\"question\":1,\"options\":[\"1\"],\"text\":\"说明\"}]'。whats_next 用 --approve-end 批准结束，或发送返工指令。单独用 --escalate 转交人类。权限/协作/信任确认仅归人类审批（permissionApprovalHumanOnly）。"),
         "adopt" => ("<target> [--json]", "Supervise a session. May require human confirmation.", "接管会话监督，可能需要人类确认。"),
-        "detach" => ("<target> [--json]", "Release supervision and return pending requests to the human.", "解除监督，将待答请求转交人类。"),
+        "detach" => ("<target> [--json]", "Release supervision and return pending requests to the human. Does not close the child process or free the parent's child-quota slot, and cancels scheduled auto-close (approvedEnd); use close to shut down a finished spawned child.", "仅解除监督并将待答请求转交人类。不会关闭子进程或释放父会话的子会话配额，且会取消已排期的自动关闭（approvedEnd）；关闭已完成的协作子会话请用 close。"),
         "close" => ("<target> [--force] [--json]", "Close a spawned child session. Use --force only after confirmation.", "关闭协作创建的子会话。请仅在确认后使用 --force。"),
         "history" => ("[--session <id>] [--limit N] [--json]", "Review message delivery history.", "查看消息投递记录。"),
         "dock" => ("[--json]", "Reopen the child-session dock in this Rex tab.", "在当前 Rex 标签页中重新打开子会话列表。"),
@@ -958,6 +958,22 @@ mod tests {
 
     fn command(sub: &str, args: &[&str]) -> Command {
         parse(sub, &args.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap()
+    }
+
+    #[test]
+    fn help_distinguishes_detach_from_close() {
+        let en = usage("detach", Lang::En);
+        assert!(en.contains("Does not close the child process"));
+        assert!(en.contains("or free the parent's child-quota slot"));
+        assert!(en.contains("cancels scheduled auto-close (approvedEnd)"));
+        assert!(en.contains("use close to shut down"));
+        assert!(usage("close", Lang::En).contains("Close a spawned child session"));
+
+        let zh = usage("detach", Lang::Zh);
+        assert!(zh.contains("不会关闭子进程或释放父会话的子会话配额"));
+        assert!(zh.contains("取消已排期的自动关闭（approvedEnd）"));
+        assert!(zh.contains("关闭已完成的协作子会话请用 close"));
+        assert!(usage("close", Lang::Zh).contains("关闭协作创建的子会话"));
     }
 
     #[test]

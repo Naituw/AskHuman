@@ -136,7 +136,7 @@ const HELP: &[(&str, &str)] = &[
     ("inbox", "Read supervised requests, consume unread notices, and inspect read-only pendingHumanApprovals (human-only; never call reply on them). Filter by requestId. Use full:true for clipped messages. Requests remain pending until resolved."),
     ("reply", r#"Use requestId from inbox. Send message and/or files, or choose by 1-based index, full option text, or unambiguous bare label with options:["1"]. For multiple questions (required for multi-question native prompts) use {"action":"reply","requestId":"req_1","answers":[{"question":1,"options":["1","2"],"text":"details"},{"question":2,"text":"other"}]}. For whats_next set approveEnd:true to finish or send new instructions in message. To hand off to a human use escalate:"reason" alone. On requestClosed check reason and refresh inbox; human-only confirmations return permissionApprovalHumanOnly."#),
     ("adopt", "Supervise target. The human may be asked to confirm."),
-    ("detach", "Release supervision of target and return pending requests to the human."),
+    ("detach", "Release supervision of target and return pending requests to the human. Does not close the child process or free the parent's child-quota slot, and cancels scheduled auto-close (approvedEnd); use close to shut down a finished spawned child."),
     ("close", "Close a spawned child by target. Use force:true only after confirmation. Eligible Rex children auto-close by default 10 minutes after completing a turn approved with approveEnd:true (--approve-end). Reuse idle children with send and idleOnly:true (send --idle-only)."),
     ("history", "Review deliveries with optional session and limit. Check history before repeating a send whose outcome is unknown."),
     ("dock", "Reopen the child-session dock in this Rex tab."),
@@ -418,6 +418,17 @@ impl AskServer {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn help_distinguishes_detach_from_close() {
+        let detach = help(Some("detach")).unwrap();
+        assert!(detach.contains("Does not close the child process"));
+        assert!(detach.contains("or free the parent's child-quota slot"));
+        assert!(detach.contains("cancels scheduled auto-close (approvedEnd)"));
+        assert!(detach.contains("use close to shut down"));
+        let close = help(Some("close")).unwrap();
+        assert!(close.contains("Close a spawned child by target"));
+    }
 
     #[test]
     fn issue45_read_and_list_explain_wake_preflight() {
