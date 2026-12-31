@@ -280,6 +280,10 @@ impl State {
                 ("later", "conflict")
             } else if changed {
                 ("send", "local")
+            } else if !newer {
+                // Already acknowledged this shared clock with no local edits: never re-take an
+                // older reset whose effective default changed across an app upgrade.
+                ("same", "same")
             } else if let Some(c) = first {
                 if c.impact.blocked.is_some() {
                     ("later", "blocked")

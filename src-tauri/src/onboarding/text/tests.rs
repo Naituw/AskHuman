@@ -1965,13 +1965,23 @@ fn rex_prompt_is_skipped_on_rerun_decline_unavailable_or_login_item_failure() {
     assert_eq!(code, 0, "{:?}", io.noted);
     assert!(!io.prompted(REX_PROMPT));
 
-    // Login item installation fails: feature stays off and no Rex prompt.
+    // Login item installation fails: feature stays off and saved terminal stays unchanged.
     let mut deps = FakeDeps::with_tasks_and_slack();
     deps.rex_available = true;
     deps.daemon_login_item_error = Some("launchctl refused");
-    let (code, io) = run_en(&mut deps, &["", "", "s", "", "y", "n"]);
+    let (code, io) = run_en(&mut deps, &["", "", "s", "", "y", "", "n"]);
     assert_eq!(code, 0, "{:?}", io.noted);
-    assert!(!io.prompted(REX_PROMPT));
+    assert!(io.prompted(REX_PROMPT));
+    assert!(!deps.config.agent_tasks.enabled);
+    assert_eq!(deps.config.agent_tasks.terminal, AgentTaskTerminal::System);
+
+    // Aborting at the Rex prompt (EOF) must not install the daemon login item.
+    let mut deps = FakeDeps::with_tasks_and_slack();
+    deps.rex_available = true;
+    let (code, io) = run_en(&mut deps, &["", "", "s", "", "y"]);
+    assert_eq!(code, 1);
+    assert!(io.prompted(REX_PROMPT));
+    assert!(!deps.called("daemon_login_item"), "{:?}", deps.calls);
     assert!(!deps.config.agent_tasks.enabled);
     assert_eq!(deps.config.agent_tasks.terminal, AgentTaskTerminal::System);
 }

@@ -69,7 +69,7 @@ const NO_REPLY_OPTION_LINE: &str = "  --no-reply ";
 ///
 /// `notes` is the Agent-notes switch (`experimental.agentNotes`, docs/specs/agent-notes.md D24):
 /// while it is off nothing here mentions `--no-reply`, which is what the text said before notes existed.
-/// `collab` is the Labs Agent-collaboration switch (`agentCollaboration.enabled`): while it is off,
+/// `collab` is the Agent Collaboration switch (`agentCollaboration.enabled`): while it is off,
 /// neither `agents` nor `mcp` mentions Agent collaboration.
 pub fn help_text(lang: Lang, notes: bool, collab: bool) -> String {
     let prog = program_name();
@@ -291,7 +291,7 @@ fn exit_code_lines(lang: Lang) -> Vec<String> {
 ///
 /// `notes` is the Agent-notes switch (docs/specs/agent-notes.md D24): the `--no-reply` section is
 /// only written while it is on, so with it off this is the text from before notes existed.
-/// `collab` is the Labs Agent-collaboration switch (`agentCollaboration.enabled`): the collaboration
+/// `collab` is the Agent Collaboration switch (`agentCollaboration.enabled`): the collaboration
 /// line is omitted while it is off.
 pub fn agent_help_text(lang: Lang, notes: bool, collab: bool) -> String {
     let prog = program_name();

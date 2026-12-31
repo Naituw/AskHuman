@@ -155,9 +155,7 @@ function legacyRoute(tab: string, element: string): SettingsRoute | null {
     case "experimental":
       if (element === "persistent-inbox") return { page: "popup", child: "" };
       if (element.startsWith("agent-collaboration")) return { page: "agents", child: "behavior" };
-      if (element === "todo-sync-card" || element.startsWith("todo-sync")) {
-        return { page: "general", child: "todo-sync" };
-      }
+      if (element.startsWith("todo-sync")) return { page: "general", child: "todo-sync" };
       return { page: "general", child: "" };
     default:
       return null;

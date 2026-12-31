@@ -12,6 +12,7 @@ const state = vi.hoisted(() => ({
   ctx: null as any,
   listeners: new Map<string, (event: { payload: unknown }) => void>(),
 }));
+const platform = vi.hoisted(() => ({ isMac: true }));
 const ipc = vi.hoisted(() => ({ getSettingsFast: vi.fn(), saveSettings: vi.fn() }));
 const lazy = vi.hoisted(() => {
   let finish!: () => void;
@@ -19,6 +20,12 @@ const lazy = vi.hoisted(() => {
   return { pending, finish, scroll: vi.fn() };
 });
 
+vi.mock("../lib/platform", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/platform")>()),
+  get isMac() {
+    return platform.isMac;
+  },
+}));
 vi.mock("../lib/ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/ipc")>()),
   getSettingsFast: ipc.getSettingsFast,
@@ -106,6 +113,7 @@ async function scrollTo(top: number) {
 
 beforeEach(() => {
   i18n.global.locale.value = "en";
+  platform.isMac = true;
   ipc.saveSettings.mockReset().mockResolvedValue(undefined);
 });
 
@@ -241,16 +249,30 @@ describe("the bar over the page", () => {
   });
 
   it("opens Todo Sync as a sibling sub-page under General and falls back when unsupported", async () => {
+    platform.isMac = true;
     const view = await mountWindow();
     (view.get(".sx-scroll").element as HTMLElement).scrollTo = vi.fn() as never;
     state.ctx.navigate({ page: "general", child: "todo-sync" });
     await vi.dynamicImportSettled();
     await flushPromises();
-    if (state.ctx.limits.value.supportsTodoSync) {
-      expect(view.find(".todo-sync-stub").exists()).toBe(true);
-    } else {
-      expect(view.find(".general-stub").exists()).toBe(true);
-    }
+    expect(view.find(".todo-sync-stub").exists()).toBe(true);
+    expect(view.find(".general-stub").exists()).toBe(false);
+
+    state.ctx.everydayIntegrationsReadOnly.value = true;
+    await vi.dynamicImportSettled();
+    await flushPromises();
+    expect(view.find(".todo-sync-stub").exists()).toBe(false);
+    expect(view.find(".general-stub").exists()).toBe(true);
+
+    // Navigating directly to general/todo-sync while unsupported also resolves to General.
+    state.ctx.navigate({ page: "overview", child: "" });
+    await vi.dynamicImportSettled();
+    await flushPromises();
+    state.ctx.navigate({ page: "general", child: "todo-sync" });
+    await vi.dynamicImportSettled();
+    await flushPromises();
+    expect(view.find(".todo-sync-stub").exists()).toBe(false);
+    expect(view.find(".general-stub").exists()).toBe(true);
   });
 
   it("returns the page to its top, and the bar to rest, when the window goes to another place", async () => {

@@ -1063,7 +1063,7 @@ export default {
       title: "Agent 协作",
       desc: "允许一个 Agent 通过 AskHuman 查看、联络、创建或监督其他 Agent。",
       enabled: "启用 Agent 协作",
-      enabledDesc: "默认关闭。关闭时，Agent 间协作的 CLI/MCP 命令及控制台托管入口均不可见且不可调用。",
+      enabledDesc: "默认开启。关闭时，Agent 间协作的 CLI/MCP 命令及控制台托管入口均不可见且不可调用。",
       defaultPolicy: "默认策略",
       defaultPolicyDesc: "七种 Agent 统一沿用此策略，可在各 Agent 页面单独覆写。",
       adoptPolicy: "接管监督权",

@@ -269,9 +269,10 @@ pub fn snapshot_session_title(
 
 // ===== Public API (locks + default file path) =====
 
-/// Append one entry (only when `limit > 0`) then trim to the most recent `limit`. When `limit == 0`
-/// no new entry is recorded, but existing entries are still trimmed to the limit (i.e. cleared) on
-/// the same schedule as a positive limit. Best-effort: errors do not affect the reply.
+/// Append one entry (only when `limit > 0`) and compact to the most recent `limit` once the count
+/// exceeds `limit + compact_slack(limit)` (exact trimming when `limit < 100`). When `limit == 0`
+/// no new entry is recorded, and any non-empty existing file is cleared. Best-effort: errors do
+/// not affect the reply.
 pub fn record(entry: HistoryEntry, limit: u32) {
     if let Err(error) =
         lock_strict().and_then(|_guard| record_at(&paths::history_file(), entry, limit))
@@ -677,7 +678,12 @@ fn record_at(path: &Path, entry: HistoryEntry, limit: u32) -> io::Result<()> {
         opts.mode(0o600);
     }
     let mut file = opts.open(path)?;
-    io::Write::write_all(&mut file, &bytes)?;
+    let prev_len = file.metadata()?.len();
+    if let Err(error) = io::Write::write_all(&mut file, &bytes) {
+        let _ = file.set_len(prev_len);
+        note_write(path);
+        return Err(error);
+    }
     harden(path);
     let next_gen = note_write(path);
     index.fingerprint = fingerprint(&file.metadata()?, next_gen)?;

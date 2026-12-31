@@ -71,9 +71,9 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
   add(general, "preference-sync", t("settings.preferenceSync"), ["iCloud Drive", "Dropbox", "Syncthing", "偏好同步", "Preference sync"]);
   if (isMac && !limits.everydayIntegrationsReadOnly && limits.supportsTodoSync !== false) {
     const todoSync = at("general", "todo-sync");
-    addPlace(todoSync, [t("settings.experimental.todoSync.desc"), "iCloud"]);
     add(todoSync, "todo-sync-card", t("settings.experimental.todoSync.title"), [
       t("settings.experimental.todoSync.desc"),
+      "iCloud",
     ]);
   }
   add(general, "background", t("settings.ui.general.background"), [

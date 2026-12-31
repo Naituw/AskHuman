@@ -433,8 +433,10 @@ function describe(r: PreferenceRow) {
       return device + (v ? tr("已开启", " on") : tr("已关闭", " off"));
     }
     if (typeof v === "boolean") return device + (v ? tr("已开启", " on") : tr("已关闭", " off"));
+    if (r.key === "general.historyLimit" && v == null) {
+      return device + tr("跟随版本保留 2000 条", " keeps 2000 by default");
+    }
     if (r.key.endsWith("istoryLimit")) {
-      if (v == null) return device + tr("跟随版本保留 2000 条", " keeps 2000 by default");
       return device + (v === 0 ? tr("停止新增", " stops recording") : tr("保留 " + v + " 条", " keeps " + v));
     }
     return device + tr("为", " · ") + display(v, r.key);

@@ -416,3 +416,72 @@ fn retiring_experimental_enabled_cleans_binding_without_weakening_unknown_key_va
     assert!(!s.undo.contains_key(&retired));
     assert!(!fields::OPTIONAL.contains(&retired.as_str()));
 }
+
+#[test]
+fn upgrading_with_an_acknowledged_shared_reset_keeps_explicit_legacy_local_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a_raw = json!({});
+    let mut b_raw = json!({
+        "general": {"historyLimit": 200},
+        "channels": {"autoActivation": false}
+    });
+    let mut a = join(dir.path(), &mut a_raw);
+    let mut b = join(dir.path(), &mut b_raw);
+
+    let clock_v1: Clock = [(a.id.clone(), 1)].into_iter().collect();
+    for (key, legacy_val) in [
+        (fields::HISTORY_LIMIT, json!(200)),
+        (fields::AUTO_ACTIVATION, json!(false)),
+    ] {
+        a.optional.insert(key.into());
+        b.optional.insert(key.into());
+        a.published.insert(
+            key.into(),
+            Record {
+                clock: clock_v1.clone(),
+                value: Value::Null,
+                author: a.alias.clone(),
+                at: 1,
+            },
+        );
+        b.base.insert(
+            key.into(),
+            engine::Base {
+                clock: clock_v1.clone(),
+                value: legacy_val,
+                previous: None,
+            },
+        );
+    }
+    store::publish(&a).unwrap();
+    b.sparse_defaults_normalized = false;
+
+    // Preview and repeated auto-checks must keep Device B's explicit 200 / false untouched.
+    let view = preview(&mut b, &b_raw);
+    for key in [fields::HISTORY_LIMIT, fields::AUTO_ACTIVATION] {
+        let row = view.rows.iter().find(|r| r.key == key).unwrap();
+        assert_eq!(row.action, "same", "{key}");
+    }
+    check(&mut b, &mut b_raw);
+    check(&mut b, &mut b_raw);
+    assert_eq!(fields::get(&b_raw, fields::HISTORY_LIMIT), json!(200));
+    assert_eq!(fields::get(&b_raw, fields::AUTO_ACTIVATION), json!(false));
+
+    // A genuinely newer remote reset (clock v2) must still propagate and clear Device B's values.
+    let clock_v2: Clock = [(a.id.clone(), 2)].into_iter().collect();
+    for key in [fields::HISTORY_LIMIT, fields::AUTO_ACTIVATION] {
+        a.published.insert(
+            key.into(),
+            Record {
+                clock: clock_v2.clone(),
+                value: Value::Null,
+                author: a.alias.clone(),
+                at: 2,
+            },
+        );
+    }
+    store::publish(&a).unwrap();
+    check(&mut b, &mut b_raw);
+    assert!(fields::get(&b_raw, fields::HISTORY_LIMIT).is_null());
+    assert!(fields::get(&b_raw, fields::AUTO_ACTIVATION).is_null());
+}

@@ -86,7 +86,6 @@ export function createSetup(initialPage: SetupPage = "agents") {
   const probes = createProbes();
 
   function goto(next: SetupPage) {
-    if (next === "tasks") syncTasksTerminalDraft();
     page.value = next;
     // A page change always lands on that page's list, never inside a channel's detail form.
     detail.value = null;

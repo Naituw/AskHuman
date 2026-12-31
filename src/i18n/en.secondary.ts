@@ -1072,7 +1072,7 @@ export default {
       title: "Agent Collaboration",
       desc: "Let one Agent inspect, message, start, or supervise other Agents through AskHuman.",
       enabled: "Enable Agent Collaboration",
-      enabledDesc: "Off by default. While off, Agent-to-Agent CLI/MCP commands and supervision takeover controls are hidden and disabled.",
+      enabledDesc: "On by default. While off, Agent-to-Agent CLI/MCP commands and supervision takeover controls are hidden and disabled.",
       defaultPolicy: "Default policy",
       defaultPolicyDesc: "Applied to all seven Agents unless overridden on an individual Agent's page.",
       adoptPolicy: "Taking over supervision",

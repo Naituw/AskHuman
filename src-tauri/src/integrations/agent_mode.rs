@@ -604,13 +604,11 @@ pub fn update_artifact(target: AgentTarget, artifact: Artifact) -> Result<()> {
             agent_context_recovery::reconcile_unlocked(target, mode)?;
             agent_lifecycle::reconcile_unlocked(kind_for_target(target), mode, true)?;
             agent_permission::reconcile_unlocked(target, mode)?;
-            agent_stop::reconcile_unlocked(kind_for_target(target), mode)?;
         }
         (Mode::Mcp, Artifact::Hook) | (Mode::None, Artifact::Hook) => {
             agent_context_recovery::reconcile_unlocked(target, mode)?;
             agent_lifecycle::reconcile_unlocked(kind_for_target(target), mode, true)?;
             agent_permission::reconcile_unlocked(target, mode)?;
-            agent_stop::reconcile_unlocked(kind_for_target(target), mode)?;
         }
         (Mode::Mcp, Artifact::Mcp) => {
             mcp_config::install(target)?;

@@ -1186,11 +1186,30 @@ impl Flow<'_> {
             self.tasks_overview(&config);
             let wanted = self.yes_no("Allow it?", "允许？", current)?;
             if wanted && !current {
+                // Ask before installing the daemon login item so an abort (EOF/Ctrl-C) at this
+                // prompt cannot leave an installed login item while Agent tasks stay off.
+                let chosen_terminal = if self.deps.rex_available() {
+                    let use_rex = self.yes_no(
+                        "Use Rex to run terminal Agent tasks?",
+                        "使用 Rex 运行终端类 Agent 任务？",
+                        true,
+                    )?;
+                    Some(if use_rex {
+                        AgentTaskTerminal::Rex
+                    } else {
+                        AgentTaskTerminal::System
+                    })
+                } else {
+                    None
+                };
                 // Settings installs the daemon's login item before it saves the switch; so does
                 // this flow, and a failure leaves the feature off.
                 match self.deps.install_daemon_login_item() {
                     Ok(()) => {
                         config.agent_tasks.enabled = true;
+                        if let Some(terminal) = chosen_terminal {
+                            config.agent_tasks.terminal = terminal;
+                        }
                         changed = true;
                         tasks_started = true;
                         if !any_remote {
@@ -1198,18 +1217,6 @@ impl Flow<'_> {
                                 "  No remote channel is set up yet. Add an IM channel or enable Multi-Device Interconnect in Settings.",
                                 "  尚未配置远程渠道。请在「设置」中添加 IM 渠道或启用多设备互联。",
                             );
-                        }
-                        if self.deps.rex_available() {
-                            let use_rex = self.yes_no(
-                                "Use Rex to run terminal Agent tasks?",
-                                "使用 Rex 运行终端类 Agent 任务？",
-                                true,
-                            )?;
-                            config.agent_tasks.terminal = if use_rex {
-                                AgentTaskTerminal::Rex
-                            } else {
-                                AgentTaskTerminal::System
-                            };
                         }
                     }
                     Err(error) => self.say(
