@@ -316,35 +316,6 @@ pub fn inspect_window_state(
     )
 }
 
-/// Place a spawned child under the single-Tab Master-List-Detail strategy.
-#[cfg(target_os = "macos")]
-#[allow(dead_code, clippy::too_many_arguments)] // The spawn path injects its existing Rex runner.
-pub fn place_auto(
-    server: Option<&str>,
-    session_id: &str,
-    window_id: &str,
-    master_block_id: &str,
-    dock_block_id: Option<&str>,
-    active_detail_block_id: Option<&str>,
-    detail_open: bool,
-    tracked_children: &[String],
-    child: &AutoChildSpec<'_>,
-    dock_spec: &DockLaunchSpec,
-) -> Result<AutoPlaceOutcome> {
-    place_auto_with(
-        session_id,
-        window_id,
-        master_block_id,
-        dock_block_id,
-        active_detail_block_id,
-        detail_open,
-        tracked_children,
-        child,
-        dock_spec,
-        |args| rex::run_rex_bounded(server, args, RPC_TIMEOUT),
-    )
-}
-
 /// Handle a user row selection in the dock: strictly idempotent when already active and expanded
 /// (never collapses), expands from collapsed without narrow flash, or atomically swaps another
 /// child into the detail slot via `session.swap_blocks` and the single minimized swap pool.

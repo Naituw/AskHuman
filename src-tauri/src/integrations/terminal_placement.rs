@@ -146,24 +146,6 @@ pub fn open_spawn_terminal(
     open_spawn(record, request, None)
 }
 
-/// The caller serializes reclamation and this blocking launch for the window.
-#[cfg(target_os = "macos")]
-#[allow(dead_code)] // Compatibility entry point for callers without a dock manager.
-pub fn open_spawn_terminal_with_window(
-    record: &LaunchRecord,
-    request: &SpawnPlacementRequest,
-    window: &ParentRexWindow,
-    persisted_blocks: &[String],
-) -> Result<SpawnPlacementResult> {
-    open_spawn_terminal_with_dock(
-        record,
-        request,
-        window,
-        persisted_blocks,
-        &RexAutoContext::default(),
-    )
-}
-
 /// Pass the dock manager's state while holding the window's operation permit.
 #[cfg(target_os = "macos")]
 pub fn open_spawn_terminal_with_dock(

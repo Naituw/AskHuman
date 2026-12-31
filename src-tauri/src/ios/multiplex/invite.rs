@@ -7,9 +7,6 @@ pub const INVITE_PREFIX: &str = "ahmac1.";
 pub const INVITE_TTL_SECS: i64 = 86_400;
 pub const MAX_MAC_PEERS: usize = 8;
 pub const MAX_ACTIVE_INVITES: usize = 4;
-// Used by the request admission layer in P2.
-#[allow(dead_code)]
-pub const MAX_PENDING_PER_PEER: usize = 30;
 
 fn digest_id(parts: &[&[u8]]) -> String {
     crypto::b64u(&Sha256::digest(parts.join(&0))[..8])
