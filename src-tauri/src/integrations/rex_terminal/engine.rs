@@ -731,6 +731,7 @@ mod tests {
             (Look::Claude, CLAUDE_IDLE_EMPTY, None),
             (Look::Grok, GROK_UNIFIED_QUIT_CONFIRM, None),
             (Look::Agy, AGY_IDLE_EMPTY, None),
+            (Look::Agy, AGY_167_IDLE_EMPTY, None),
             (Look::Codex, CODEX_IDLE_EMPTY, None),
         ] {
             let block = block(look);
@@ -766,6 +767,10 @@ mod tests {
         for (look, vt) in [
             (Look::Agy, AGY_IDLE_EMPTY),
             (Look::Agy, AGY_16_PARKED_EMPTY),
+            (Look::Agy, AGY_167_IDLE_EMPTY),
+            (Look::Agy, AGY_167_IDLE_EMPTY_POST_TURN),
+            (Look::Agy, AGY_167_IDLE_EMPTY_PLAN),
+            (Look::Agy, AGY_167_IDLE_EMPTY_NARROW),
             (Look::Claude, CLAUDE_IDLE_EMPTY),
             (Look::Grok, GROK_UNIFIED_IDLE_EMPTY),
             (Look::Codex, CODEX_IDLE_EMPTY),
@@ -786,12 +791,22 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn close_inspection_leaves_drafts_stashes_busy_boxes_and_modals_untouched() {
         use super::super::adapters::fixtures::*;
+        for vt in [AGY_167_DRAFT_SINGLE, AGY_167_DRAFT_FOLDED] {
+            let block = block(Look::Agy);
+            block.sim(|sim| sim.capture = Some(vt));
+            assert_eq!(
+                inspect(AgentKind::Antigravity, Some(PID), &block).await,
+                CloseScreenStatus::Defer("there is a draft in the box")
+            );
+        }
         for (look, label, vt) in [
             (Look::Agy, "trust", AGY_TRUST),
             (Look::Agy, "draft", AGY_DRAFT_SINGLE),
             (Look::Agy, "menu", AGY_POPUP_SLASH),
             (Look::Agy, "working", AGY_16_WORKING_EMPTY),
             (Look::Agy, "working draft", AGY_16_WORKING_DRAFT),
+            (Look::Agy, "working with hint", AGY_167_WORKING_EMPTY),
+            (Look::Agy, "working draft", AGY_167_WORKING_DRAFT),
             (Look::Claude, "draft", CLAUDE_DRAFT_SINGLE),
             (Look::Claude, "stash", CLAUDE_STASHED_EMPTY),
             (Look::Claude, "working", CLAUDE_WORKING_EMPTY),
@@ -965,6 +980,31 @@ mod tests {
             Idle
         )
         .is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn agy_167_idle_delivery_accepts_mode_hints_and_refuses_real_drafts() {
+        use super::super::adapters::fixtures::*;
+        let agy = adapter_for(AgentKind::Antigravity).unwrap();
+        for vt in AGY_167_IDLE_CAPTURES {
+            let block = block(Look::Agy);
+            block.sim(|sim| sim.capture = Some(vt));
+            let (prompt, busy) = ready_box(&block, agy, Idle, &Timing::fast())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(prompt.is_empty() && busy.is_none(), "{prompt:?}");
+            assert!(log(&block).is_empty());
+        }
+        for vt in [AGY_167_DRAFT_SINGLE, AGY_167_DRAFT_FOLDED] {
+            let block = block(Look::Agy);
+            block.sim(|sim| sim.capture = Some(vt));
+            assert_eq!(
+                send_to(&block, Look::Agy, "hello").await,
+                Outcome::NotSent(Reason::Draft)
+            );
+            assert!(log(&block).is_empty());
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -1142,6 +1182,7 @@ mod tests {
         use super::super::adapters::fixtures::*;
         for (look, vt) in [
             (Look::Agy, AGY_16_WORKING_EMPTY),
+            (Look::Agy, AGY_167_WORKING_EMPTY),
             (Look::Agy, AGY_16_KEYBOARD_PREVIEW),
             (Look::Claude, CLAUDE_WORKING_EMPTY),
             (Look::Grok, GROK_WORKING_EMPTY),

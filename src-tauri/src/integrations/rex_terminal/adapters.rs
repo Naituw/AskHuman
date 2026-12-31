@@ -10,7 +10,7 @@
 
 use super::block::ProcessInfo;
 use super::engine::DeliveryMode;
-use super::screen::{Cell, Row, Screen};
+use super::screen::{Cell, Color, Row, Screen, Style};
 use crate::agents::detect::is_unified_grok_file;
 use crate::agents::AgentKind;
 use std::path::Path;
@@ -345,6 +345,22 @@ fn ruled_prompt(
 struct Agy;
 static AGY: Agy = Agy;
 
+/// Agy 1.6.7 draws the mode hint in indexed grey with the cursor at the start of the box.
+fn is_agy_empty_hint(screen: &Screen, prompt: &Prompt) -> bool {
+    if prompt.input.len() != 1 || screen.cursor.is_none_or(|c| c.col != 2) {
+        return false;
+    }
+    let hint_style = Style {
+        fg: Color::Indexed(8),
+        ..Style::default()
+    };
+    screen.rows[prompt.input.start]
+        .cells
+        .iter()
+        .skip(2)
+        .all(|cell| cell.ch.is_whitespace() || cell.style.dim || cell.style == hint_style)
+}
+
 /// A running task adds one status row and another rule below the normal box.
 fn agy_task_box(screen: &Screen) -> Result<(Prompt, Vec<String>), NotReady> {
     let rows = &screen.rows;
@@ -393,7 +409,11 @@ impl Adapter for Agy {
     }
 
     fn read(&self, screen: &Screen) -> Result<Reading, NotReady> {
-        let (prompt, footer) = ruled_box(screen, &['>'], 2, 1).or_else(|_| agy_task_box(screen))?;
+        let (mut prompt, footer) =
+            ruled_box(screen, &['>'], 2, 1).or_else(|_| agy_task_box(screen))?;
+        if !prompt.is_empty() && is_agy_empty_hint(screen, &prompt) {
+            prompt.text.clear();
+        }
         if footer.len() != 1 {
             return Err(NotReady("no footer under the input box"));
         }
@@ -751,7 +771,7 @@ impl Adapter for Codex {
 
 #[cfg(test)]
 pub(crate) mod fixtures {
-    //! 80×24 screens with cursor positions. Agy and Codex trust dialogs are synthetic.
+    //! 24-row screens with cursor positions. Agy and Codex trust dialogs are synthetic.
     use super::super::screen::Screen;
 
     pub const ROWS: usize = 24;
@@ -799,6 +819,20 @@ pub(crate) mod fixtures {
     pub const AGY_16_WORKING_DRAFT: &str = fixture!("agy-1.6.1", "working-draft");
     pub const AGY_16_PARKED_EMPTY: &str = fixture!("agy-1.6.1", "parked-empty");
     pub const AGY_16_KEYBOARD_PREVIEW: &str = fixture!("agy-1.6.1", "keyboard-preview");
+    pub const AGY_167_IDLE_EMPTY: &str = fixture!("agy-1.6.7", "idle-empty");
+    pub const AGY_167_IDLE_EMPTY_POST_TURN: &str = fixture!("agy-1.6.7", "idle-empty-post-turn");
+    pub const AGY_167_IDLE_EMPTY_PLAN: &str = fixture!("agy-1.6.7", "idle-empty-plan");
+    pub const AGY_167_IDLE_EMPTY_NARROW: &str = fixture!("agy-1.6.7", "idle-empty-narrow");
+    pub const AGY_167_WORKING_EMPTY: &str = fixture!("agy-1.6.7", "working-empty");
+    pub const AGY_167_WORKING_DRAFT: &str = fixture!("agy-1.6.7", "working-draft");
+    pub const AGY_167_DRAFT_SINGLE: &str = fixture!("agy-1.6.7", "draft-single");
+    pub const AGY_167_DRAFT_FOLDED: &str = fixture!("agy-1.6.7", "draft-pasted-placeholder");
+    pub const AGY_167_IDLE_CAPTURES: [&str; 4] = [
+        AGY_167_IDLE_EMPTY,
+        AGY_167_IDLE_EMPTY_POST_TURN,
+        AGY_167_IDLE_EMPTY_PLAN,
+        AGY_167_IDLE_EMPTY_NARROW,
+    ];
     pub const CLAUDE_WORKING_EMPTY: &str = fixture!("claude-2.1.341", "working-empty");
     pub const CLAUDE_WORKING_DRAFT: &str = fixture!("claude-2.1.341", "working-draft");
     pub const CLAUDE_WORKING_STASHED: &str = fixture!("claude-2.1.341", "working-stashed");
@@ -918,6 +952,14 @@ mod tests {
             AGY_16_WORKING_DRAFT,
             AGY_16_PARKED_EMPTY,
             AGY_16_KEYBOARD_PREVIEW,
+            AGY_167_IDLE_EMPTY,
+            AGY_167_IDLE_EMPTY_POST_TURN,
+            AGY_167_IDLE_EMPTY_PLAN,
+            AGY_167_IDLE_EMPTY_NARROW,
+            AGY_167_WORKING_EMPTY,
+            AGY_167_WORKING_DRAFT,
+            AGY_167_DRAFT_SINGLE,
+            AGY_167_DRAFT_FOLDED,
             CLAUDE_WORKING_EMPTY,
             CLAUDE_WORKING_DRAFT,
             CLAUDE_WORKING_STASHED,
@@ -976,6 +1018,84 @@ mod tests {
         let wrapped = prompt(&AGY, AGY_DRAFT_WRAPPED).unwrap();
         assert_eq!(wrapped.input.len(), 3);
         assert!(wrapped.text.starts_with("word word"), "{:?}", wrapped.text);
+    }
+
+    #[test]
+    fn agy_167_mode_hints_leave_idle_and_working_boxes_empty() {
+        for vt in AGY_167_IDLE_CAPTURES {
+            let idle = reading(&AGY, vt);
+            assert!(idle.prompt.is_empty(), "{idle:?}");
+            assert!(idle.busy.is_none());
+        }
+        let working = reading(&AGY, AGY_167_WORKING_EMPTY);
+        assert!(working.prompt.is_empty());
+        assert_eq!(working.busy, Some(WORKING));
+        let draft = reading(&AGY, AGY_167_WORKING_DRAFT);
+        assert_eq!(draft.prompt.text, "draft test");
+        assert_eq!(draft.busy, Some(WORKING));
+
+        let mut parked = screen(AGY_16_PARKED_EMPTY);
+        let hint = screen(AGY_167_IDLE_EMPTY);
+        parked.rows[parked.cursor.unwrap().row] = hint.rows[hint.cursor.unwrap().row].clone();
+        let drawer = AGY.read(&parked).unwrap();
+        assert!(drawer.prompt.is_empty() && drawer.busy.is_none());
+    }
+
+    #[test]
+    fn agy_167_preserves_drafts_even_at_the_start_of_the_box() {
+        let mut draft = screen(AGY_167_DRAFT_SINGLE);
+        assert_eq!(AGY.read(&draft).unwrap().prompt.text, "hello world");
+        draft.cursor.as_mut().unwrap().col = 2;
+        assert_eq!(AGY.read(&draft).unwrap().prompt.text, "hello world");
+
+        let folded = prompt(&AGY, AGY_167_DRAFT_FOLDED).unwrap();
+        assert!(!folded.is_empty() && is_folded_paste(&folded.text));
+
+        let mut literal = screen(AGY_167_IDLE_EMPTY);
+        let cells = &mut literal.rows[literal.cursor.unwrap().row].cells[2..];
+        let wording: String = cells.iter().map(|cell| cell.ch).collect();
+        for cell in cells {
+            cell.style = Style::default();
+        }
+        assert_eq!(AGY.read(&literal).unwrap().prompt.text, wording);
+    }
+
+    #[test]
+    fn agy_167_requires_a_single_uniform_hint_with_the_cursor_at_home() {
+        let hint = screen(AGY_167_IDLE_EMPTY);
+        let row = hint.cursor.unwrap().row;
+        let cells = &hint.rows[row].cells[2..];
+        let wording: String = cells.iter().map(|cell| cell.ch).collect();
+        let grey = cells[0].style;
+        for style in [
+            Style::default(),
+            Style { bold: true, ..grey },
+            Style {
+                reverse: true,
+                ..grey
+            },
+            Style {
+                bg: Color::Indexed(1),
+                ..grey
+            },
+        ] {
+            let mut mixed = hint.clone();
+            mixed.rows[row].cells[2].style = style;
+            assert_eq!(AGY.read(&mixed).unwrap().prompt.text, wording, "{style:?}");
+        }
+
+        let mut moved = hint.clone();
+        moved.cursor.as_mut().unwrap().col += 1;
+        assert_eq!(AGY.read(&moved).unwrap().prompt.text, wording);
+
+        let mut multiline = hint;
+        let mut continuation = multiline.rows[row].clone();
+        continuation.cells[0].ch = ' ';
+        multiline.rows.insert(row + 1, continuation);
+        assert_eq!(
+            AGY.read(&multiline).unwrap().prompt.text,
+            format!("{wording}\n{wording}")
+        );
     }
 
     #[test]
@@ -1405,6 +1525,14 @@ mod tests {
             ("codex", CODEX_SHADED_IDLE_EMPTY),
             ("agy", AGY_16_WORKING_EMPTY),
             ("agy", AGY_16_PARKED_EMPTY),
+            ("agy", AGY_167_IDLE_EMPTY),
+            ("agy", AGY_167_IDLE_EMPTY_POST_TURN),
+            ("agy", AGY_167_IDLE_EMPTY_PLAN),
+            ("agy", AGY_167_IDLE_EMPTY_NARROW),
+            ("agy", AGY_167_WORKING_EMPTY),
+            ("agy", AGY_167_WORKING_DRAFT),
+            ("agy", AGY_167_DRAFT_SINGLE),
+            ("agy", AGY_167_DRAFT_FOLDED),
             ("claude", CLAUDE_WORKING_EMPTY),
             ("grok", GROK_WORKING_EMPTY),
             ("codex", CODEX_WORKING_EMPTY),
