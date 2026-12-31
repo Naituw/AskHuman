@@ -43,7 +43,7 @@ The patch file is yours: nothing outside the block is changed. If its top level 
 | Lifecycle tracking | On | Sessions appear in the Agent console with "working / idle" and a title; it can be turned off separately in Settings. |
 | Permission approvals | On | dsh permission requests are answered through AskHuman (popup, phone or IM); while AskHuman is not connected or cannot answer, dsh asks as usual. A plugin earlier in its chain may decide first. |
 | Ask-question takeover | On | When the model uses dsh's built-in question tool, the question is answered in the AskHuman popup or IM instead; dismissing the card tells the model and lets it ask again. Questions dsh shows with a countdown, and its own approval prompts, stay in dsh. |
-| Confirm on finish / error | On | Asks whether to continue or end when a turn completes naturally, and shows a handling card when a turn finally errors; can be turned off in Settings. |
+| Confirm on completion or error | On | Asks whether to continue or end when a turn completes naturally, and shows a handling card when a turn finally errors; can be turned off in Settings. |
 | Sub-agent guard | On | dsh sub-agents do not call AskHuman: they are told they are sub-agents, and their calls are blocked. |
 | Context recovery | On | After a session is compacted, the next request reminds the model of the interaction rules again. |
 | Interjections | With lifecycle | A message sent from the console, the phone or IM to a "working" session is delivered at its next tool call: that one call is held back and the model reads your words in the reason. |

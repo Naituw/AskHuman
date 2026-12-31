@@ -84,7 +84,7 @@ CLI 模式不安装超时 Hook。等待能力取决于所选 Antigravity 客户�
 
 server 名称沿用 `askhuman_mcp`，因此现有的 `mcp(askhuman_mcp/*)` 授权、sidecar 规则与工具名（`mcp_askhuman_mcp_*`）全部无缝兼容。将其注册在全局 `mcp_config.json` 中可避开 `agy` 启动阶段的 `[Plugin Policy]` 门控，使 MCP server 在进程冷启动后立即就绪、首轮即提供工具。`timeoutSeconds` 是 AskHuman server 的配置预算，也会影响连接与工具列表操作；它不代表 AskHuman 已验证过真实 24 小时的人类等待。`tools.ask` 声明 `eager: true` 与 `background: "off"`、`tools.show_last` 声明 `eager: true`，让高频提问与恢复工具可直接单轮前台同步调用，避免懒加载探索轮与 10 秒转后台，其余工具保持按需懒加载以节省上下文 token。
 
-插件目录与全局 `mcp_config.json` 均拒绝覆盖符号链接、硬链接或非当前用户的文件（若链接文件已声明完全一致的 `askhuman_mcp` 配置，则视为幂等无操作并保持原样），遇到需改动但受保护的文件时会报告冲突并保持原样；具体所有权与防链接校验实现见 [`antigravity_plugin.rs`](../../src-tauri/src/integrations/antigravity_plugin.rs) 与 [`antigravity_rule.rs`](../../src-tauri/src/integrations/antigravity_rule.rs)。
+插件目录与全局 `mcp_config.json` 均拒绝覆盖符号链接（Windows 同时拒绝重解析点；Unix 上还会校验硬链接与当前用户所有权；若链接的 `mcp_config.json` 已声明完全一致的 `askhuman_mcp` 配置，则视为幂等无操作并保持原样），遇到需改动但受保护的文件时会报告冲突并保持原样；具体所有权与防链接校验实现见 [`antigravity_plugin.rs`](../../src-tauri/src/integrations/antigravity_plugin.rs)（插件目录）与 [`mcp_config.rs`](../../src-tauri/src/integrations/mcp_config.rs)（全局 MCP 配置）。
 
 ## 会话与历史
 

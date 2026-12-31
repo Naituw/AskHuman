@@ -17,7 +17,7 @@
 
 ## Agent 协作风格
 
-在「设置 → Agents → 行为」顶部选择默认协作风格。打开某个 Agent 的页面（如「Agents → Codex」），在「协作风格」里可选择「跟随默认 / 对齐 / 自主 / 自定义」，编辑后点击「保存并应用」。每家独立保存完整自定义正文，切换风格后保留草稿。Agents 列表中，单独覆盖了协作风格的 Agent 会在该行显示当前使用的风格。要让某段文案仅供 Codex 使用，将其保存为 Codex 的自定义正文，再把默认风格设为其他 Agent 所需的档位。Codex 在后续会话协议注入时加载，规则文件型 Agent 请重新开启会话。
+在「设置 → Agents → 行为」顶部选择默认协作风格。打开某个 Agent 的页面（如「Agents → Codex」），在「协作风格」里可选择「跟随默认 / 对齐 / 自主 / 自定义」，编辑后点击「保存并应用」。每家独立保存完整自定义正文，切换风格后保留草稿。Agents 列表中，已接入且状态可读的 Agent 仅在单独覆盖了默认协作风格时，才会在该行显示当前使用的风格。要让某段文案仅供 Codex 使用，将其保存为 Codex 的自定义正文，再把默认风格设为其他 Agent 所需的档位。Codex 在后续会话协议注入时加载，规则文件型 Agent 请重新开启会话。
 
 ## 会话标题
 
@@ -37,7 +37,7 @@ Agent 在同一个会话里先后做几件事时，可以按当前任务给会�
 这两项功能均位于「设置 → Agents → 行为」：
 
 - **Agent 留言**（`experimental.agentNotes`）：默认开启，允许 Agent 通过 `--no-reply`（MCP `no_reply: true`）发送无需等待回复的非阻塞留言。子开关「像提问一样提醒留言」（`experimental.noteAlert`）默认关闭，开启后留言沿用与提问相同的提醒强度。
-- **Agent 协作**（`agentCollaboration.enabled`）：默认开启（缺省时跟随版本默认值；可用 `AskHuman config unset agentCollaboration.enabled` 恢复跟随默认）。允许 Agent 通过 `AskHuman agents`（或 MCP `agents` 工具）查看其他会话进度、发消息、创建和监督子会话。全局默认授权策略对所有 7 家 Agent 统一为「询问」（首次弹单张语义授权卡，可记忆为按对或按目标的允许/拒绝）；「高级」里可配置接管监督策略、允许子 Agent 使用 YOLO（及默认权限继承）、关联 worktree 继承目录信任、已批准完工子会话自动关闭宽限期（默认 10 分钟 / 600 秒）以及 macOS 上的 Rex 标签页布局优化。关闭总开关后，CLI 帮助与 MCP 工具列表都会隐藏协作入口。
+- **Agent 协作**（`agentCollaboration.enabled`）：默认开启（缺省时跟随版本默认值；可用 `AskHuman config unset agentCollaboration.enabled` 恢复跟随默认）。允许 Agent 通过 `AskHuman agents`（或 MCP `agents` 工具）查看其他会话进度、发消息、创建和监督子会话。全局默认授权策略对所有 7 家 Agent 统一为「询问」（首次弹单张语义授权卡：可记忆按对的允许或拒绝，以及按目标的允许；接管监督仅匹配按对规则、不继承按目标规则）；「高级选项」里可配置接管监督策略、允许子 Agent 使用 YOLO（及默认权限继承）、关联 worktree 继承目录信任、已批准完工子会话自动关闭宽限期（默认 10 分钟 / 600 秒）以及 macOS 上的 Rex 标签页布局优化。关闭总开关后，CLI 帮助与 MCP 工具列表都会隐藏协作入口。
 
 ## 通用与提问窗口
 

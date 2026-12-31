@@ -173,10 +173,10 @@ AskHuman agents dock [--json]
    }
    ```
    > 全部 7 家开箱默认都是 `"ask"`：既没有任何意外计费风险，也无需对 Cursor 做任何特殊判断；用户首次遇到时点一次「总是允许」或「总是拒绝」即可按自己习惯持久化。
-   - `allowYoloSpawn` 默认关闭。开启后可在**设置 → Agents → 行为 → Agent 协作 → 高级**（原「设置 → 实验室」）选择子会话默认权限。旧配置缺少 `defaultSpawnPermission` 时使用 `inherit`，选择 `agent-default` 可恢复原有的省略行为。
+   - `allowYoloSpawn` 默认关闭。开启后可在**设置 → Agents → 行为 → Agent 协作 → 高级选项**（原「设置 → 实验室」）选择子会话默认权限。旧配置缺少 `defaultSpawnPermission` 时使用 `inherit`，选择 `agent-default` 可恢复原有的省略行为。
    - `inheritWorktreeTrust` 默认开启。目标 Agent 已信任主检出目录或对应子目录时，关联 worktree 可继承信任（与下述 YOLO 干净目录自动信任相互独立）。显式不信任优先，其他 Agent 的信任记录不参与判断。
    - `maxChildrenPerParent`：缺省 `24`，限幅 `1..=64`；磁盘已显式保存的 `16` 仍为 `16`。
-   - `autoCloseGraceSecs`：在**设置 → Agents → 行为 → Agent 协作 → 高级**（原「设置 → 实验室」）中调整自动关闭宽限期，默认 `600` 秒（10 分钟），限幅 `0..=86400`；`0` 表示禁用自动关闭，仍可显式 `close`。
+   - `autoCloseGraceSecs`：在**设置 → Agents → 行为 → Agent 协作 → 高级选项**（原「设置 → 实验室」）中调整自动关闭宽限期，默认 `600` 秒（10 分钟），限幅 `0..=86400`；`0` 表示禁用自动关闭，仍可显式 `close`。
 2. **零二次审批保障**：
    - 宿主侧权限白名单（`permission_memory.rs` 的 `SELF_CALL_*` + Codex MCP `default_tools_approval_mode = "approve"`）自动放行合法格式的 `AskHuman agents ...` 调用，宿主不再弹无意义的 Shell 命令审批框；
    - Daemon 在执行 `spawn`、唤醒 `idle`/`ended` 会话（当目标策略为 `deny`/`ask` 时）或 `adopt` 前，按 **`pairs["from->to"]` → `targets[to]` → `defaultPolicy`** 顺序判定：
