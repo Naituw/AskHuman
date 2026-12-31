@@ -54,10 +54,7 @@ import BrandBadge from "../setup/BrandBadge.vue";
 import { resolveAgentBadgeId } from "../setup/brandBadges";
 import ProjectPalette from "./ProjectPalette.vue";
 import SkillPickerPopover from "./SkillPickerPopover.vue";
-import TaskLaunchProgress, {
-  type LaunchProgressOutcome,
-  type LaunchProgressStep,
-} from "./TaskLaunchProgress.vue";
+import TaskLaunchProgress from "./TaskLaunchProgress.vue";
 import { useInterjectAttachments, type AttachmentDraft } from "../interject/useInterjectAttachments";
 import { useFileDropZone } from "../../lib/useFileDropZone";
 import {
@@ -81,6 +78,7 @@ import {
   type RemoteOptionsRequest,
 } from "./useNewTaskRemoteWaiters";
 import { useNewTaskProjects } from "./useNewTaskProjects";
+import { useNewTaskProgress } from "./useNewTaskProgress";
 
 const { t, te } = useI18n();
 useSessionMarks();
@@ -1191,31 +1189,38 @@ const canLaunch = computed(() => {
 });
 
 // ===== Sheet step & multi-stage launch progress =====
-interface LaunchProgressModel {
-  agentKind: AgentKind;
-  agentLabel: string;
-  projectName: string;
-  hostLabel: string;
-  modelSummary: string;
-  prompt: string;
-  steps: LaunchProgressStep[];
-  outcome: LaunchProgressOutcome;
-  errorMessage: string;
-  canRetry: boolean;
-  canEdit: boolean;
-  handoff: {
-    hostId: string;
-    agentKey: string | null;
-    opId: string | null;
-    projectPath: string;
-  };
-}
-
-const LAUNCH_HANDOFF_BEAT_MS = 500;
-const LOCAL_MATCH_TIMEOUT_MS = 60_000;
-
 const stepDir = ref<"fwd" | "back" | "">("");
-const progressState = ref<LaunchProgressModel | null>(null);
+const {
+  progressState,
+  beginLaunchAttempt,
+  setStepRunning,
+  markStepDone,
+  handleRemoteStage,
+  markProgressUnmatched,
+  failAttemptStep,
+  completeProgressAndHandoff,
+  enterLocalMatchWait,
+  backToEditFromProgress,
+  retryFromProgress,
+  resetProgress,
+  disposeProgress,
+} = useNewTaskProgress({
+  isRemoteHost,
+  desktopRoute,
+  launchMatchedKey: () => props.launchMatchedKey,
+  isDisposed: () => disposed,
+  cancelActiveCreateWaiter,
+  setStepDir: (dir) => {
+    stepDir.value = dir;
+  },
+  focusComposerWhenReady,
+  onRetryLaunch: () => {
+    void launch();
+  },
+  emitLaunched: (hostId, agentKey, opId, projectPath) =>
+    emit("launched", hostId, agentKey, opId, projectPath),
+  t,
+});
 const sheetStep = computed<"pick" | "compose" | "progress">(() =>
   progressState.value ? "progress" : paletteOpen.value ? "pick" : "compose",
 );
@@ -1237,142 +1242,6 @@ const draftGuarded = computed(
       hasUnsavedDraft.value),
 );
 watch(draftGuarded, (guarded) => emit("draftGuardChange", guarded), { immediate: true });
-
-let launchAttemptGen = 0;
-let stepStartedAtMs = 0;
-let handoffTimer: number | null = null;
-let localUnmatchedTimer: number | null = null;
-
-function clearProgressTimers(): void {
-  if (handoffTimer !== null) {
-    window.clearTimeout(handoffTimer);
-    handoffTimer = null;
-  }
-  if (localUnmatchedTimer !== null) {
-    window.clearTimeout(localUnmatchedTimer);
-    localUnmatchedTimer = null;
-  }
-}
-
-function formatElapsed(ms: number): string {
-  const secs = Math.max(0.1, ms / 1000);
-  return `${secs.toFixed(1)}s`;
-}
-
-function resolveLaunchRouteTitle(kind: AgentKind, launchTarget?: string | null): string {
-  if (launchTarget === "terminal") return t("newTask.progress.routeTerminal");
-  if (launchTarget === "desktop") {
-    if (kind === "codex") return t("newTask.progress.routeCodexDesktop");
-    if (kind === "cursor") return t("newTask.progress.routeCursorAgents");
-    if (kind === "antigravity") return t("newTask.progress.routeAntigravityApp");
-    if (kind === "dsh") return t("newTask.progress.routeConnectedHarness");
-  }
-  if (!isRemoteHost.value) {
-    if (desktopRoute.value) {
-      if (kind === "codex") return t("newTask.progress.routeCodexDesktop");
-      if (kind === "cursor") return t("newTask.progress.routeCursorAgents");
-      if (kind === "antigravity") return t("newTask.progress.routeAntigravityApp");
-      if (kind === "dsh") return t("newTask.progress.routeConnectedHarness");
-    }
-    return t("newTask.progress.routeTerminal");
-  }
-  return t("newTask.progress.routeGeneric");
-}
-
-function markStepDone(stepId: string, recordElapsed = true): void {
-  const model = progressState.value;
-  if (!model) return;
-  const step = model.steps.find((item) => item.id === stepId);
-  if (!step || step.state === "done") return;
-  step.state = "done";
-  if (recordElapsed) {
-    step.elapsedText = formatElapsed(Date.now() - stepStartedAtMs);
-  }
-  stepStartedAtMs = Date.now();
-}
-
-function setStepRunning(stepId: string, label?: string): void {
-  const model = progressState.value;
-  if (!model) return;
-  const step = model.steps.find((item) => item.id === stepId);
-  if (!step) return;
-  if (label) step.label = label;
-  if (step.state !== "done" && step.state !== "failed") {
-    if (step.state !== "running") stepStartedAtMs = Date.now();
-    step.state = "running";
-  }
-}
-
-function failActiveProgressStep(
-  message: string,
-  canRetry = true,
-  canEdit = true,
-  outcome: "err" | "unknown" = "err",
-): void {
-  const model = progressState.value;
-  if (!model) return;
-  const runningStep =
-    model.steps.find((item) => item.state === "running") ??
-    model.steps.find((item) => item.state === "waiting") ??
-    model.steps[model.steps.length - 1];
-  if (runningStep) runningStep.state = "failed";
-  model.outcome = outcome;
-  model.errorMessage = message;
-  model.canRetry = canRetry;
-  model.canEdit = canEdit;
-}
-
-function completeProgressAndHandoff(
-  gen: number,
-  override?: Partial<LaunchProgressModel["handoff"]>,
-): void {
-  if (disposed || gen !== launchAttemptGen) return;
-  const model = progressState.value;
-  if (!model || model.outcome !== "running") return;
-  clearProgressTimers();
-  for (const step of model.steps) {
-    if (step.state !== "done") {
-      step.state = "done";
-      step.elapsedText = formatElapsed(Date.now() - stepStartedAtMs);
-    }
-  }
-  if (override?.agentKey !== undefined) model.handoff.agentKey = override.agentKey;
-  if (override?.opId !== undefined) model.handoff.opId = override.opId;
-  model.outcome = "ok";
-  const payload = { ...model.handoff };
-  handoffTimer = window.setTimeout(() => {
-    handoffTimer = null;
-    if (disposed || gen !== launchAttemptGen) return;
-    emit("launched", payload.hostId, payload.agentKey, payload.opId, payload.projectPath);
-  }, LAUNCH_HANDOFF_BEAT_MS);
-}
-
-watch(
-  () => props.launchMatchedKey,
-  (matchedKey) => {
-    if (!matchedKey || !progressState.value || progressState.value.outcome !== "running") return;
-    const waitStep = progressState.value.steps.find((item) => item.id === "wait");
-    if (waitStep && waitStep.state === "running") {
-      // Cancel only the active create waiter cleanly so its 65s timer is cleared without touching unrelated RPCs.
-      cancelActiveCreateWaiter();
-      completeProgressAndHandoff(launchAttemptGen);
-    }
-  },
-);
-
-function backToEditFromProgress(): void {
-  clearProgressTimers();
-  launchAttemptGen += 1;
-  stepDir.value = "back";
-  progressState.value = null;
-  focusComposerWhenReady();
-}
-
-function retryFromProgress(): void {
-  clearProgressTimers();
-  progressState.value = null;
-  void launch();
-}
 
 // ===== Launch =====
 const launchError = ref("");
@@ -1406,8 +1275,24 @@ async function launch(): Promise<void> {
   const launchedProject = selectedProjectEntry.value?.displayPath || selectedProject.value;
   const useProgressView = Boolean(props.sheetMode && props.trackSessionMatch);
   if (useProgressView) dismissSkillPicker();
-  const attemptGen = ++launchAttemptGen;
-  clearProgressTimers();
+  const attemptGen = beginLaunchAttempt(
+    useProgressView
+      ? {
+          agentKind: kind,
+          agentLabel: launchableReadiness.value?.find((item) => item.kind === kind)?.label ?? kind,
+          projectName: displayProjectLabel.value,
+          hostLabel: currentHostLabel.value,
+          modelSummary: offersModels.value ? modelPillSummary.value : "",
+          prompt:
+            selectedTodo.value?.text ||
+            inputText.value.trim() ||
+            selectedSkills.value.map((s) => `/${s}`).join(" "),
+          isRemote: isRemoteHost.value,
+          hostId: launchedHost,
+          projectPath: launchedProject,
+        }
+      : undefined,
+  );
   if (!isRemoteHost.value) {
     emit("launchStart", false);
   }
@@ -1415,63 +1300,6 @@ async function launch(): Promise<void> {
   launching.value = true;
   launchError.value = "";
   launchUnknown.value = false;
-
-  if (useProgressView) {
-    const agentLabel =
-      launchableReadiness.value?.find((item) => item.kind === kind)?.label ?? kind;
-    const summaryPrompt =
-      selectedTodo.value?.text || inputText.value.trim() || selectedSkills.value.map((s) => `/${s}`).join(" ");
-    stepStartedAtMs = Date.now();
-    stepDir.value = "fwd";
-    progressState.value = {
-      agentKind: kind,
-      agentLabel,
-      projectName: displayProjectLabel.value,
-      hostLabel: currentHostLabel.value,
-      modelSummary: offersModels.value ? modelPillSummary.value : "",
-      prompt: summaryPrompt,
-      steps: isRemoteHost.value
-        ? [
-            {
-              id: "send",
-              label: t("newTask.progress.sendingTo", { mac: currentHostLabel.value }),
-              state: "running",
-            },
-            {
-              id: "create",
-              label: resolveLaunchRouteTitle(kind, null),
-              state: "waiting",
-            },
-            {
-              id: "wait",
-              label: t("newTask.progress.waitingSession"),
-              state: "waiting",
-            },
-          ]
-        : [
-            {
-              id: "create",
-              label: resolveLaunchRouteTitle(kind, null),
-              state: "running",
-            },
-            {
-              id: "wait",
-              label: t("newTask.progress.waitingSession"),
-              state: "waiting",
-            },
-          ],
-      outcome: "running",
-      errorMessage: "",
-      canRetry: true,
-      canEdit: true,
-      handoff: {
-        hostId: launchedHost,
-        agentKey: null,
-        opId: null,
-        projectPath: launchedProject,
-      },
-    };
-  }
 
   let launchedAgentKey: string | null = null;
   let launchedOpId: string | null = null;
@@ -1580,26 +1408,8 @@ async function launch(): Promise<void> {
           waitForSessionMatch: useProgressView,
           trackActiveCreate: true,
           onStage: useProgressView
-            ? (raw) => {
-                if (disposed || attemptGen !== launchAttemptGen || !progressState.value) return;
-                const s = raw as unknown as RemoteTaskStatus;
-                const routeLabel = s.launchTarget
-                  ? resolveLaunchRouteTitle(kind, s.launchTarget)
-                  : undefined;
-                if (s.stage === "accepted") {
-                  markStepDone("send");
-                  setStepRunning("create", routeLabel);
-                } else if (s.stage === "launching") {
-                  markStepDone("send");
-                  setStepRunning("create", routeLabel);
-                } else if (s.stage === "launched") {
-                  markStepDone("send", false);
-                  if (routeLabel) {
-                    const createStep = progressState.value.steps.find((item) => item.id === "create");
-                    if (createStep) createStep.label = routeLabel;
-                  }
-                  markStepDone("create");
-                  setStepRunning("wait");
+            ? (raw) =>
+                handleRemoteStage(attemptGen, kind, raw, (agentKey) => {
                   if (!remoteAlreadyLaunched) {
                     remoteAlreadyLaunched = true;
                     unansweredCreate = null;
@@ -1613,13 +1423,12 @@ async function launch(): Promise<void> {
                       hostId: launchedHost,
                       projectPath: launchedProject,
                       agentKind: kind,
-                      agentKey: s.agentKey ?? null,
+                      agentKey,
                       opId: submittedOpId,
                       sinceSecs: launchSinceSecs,
                     });
                   }
-                }
-              }
+                })
             : undefined,
         },
       )) as unknown as RemoteTaskStatus;
@@ -1634,14 +1443,7 @@ async function launch(): Promise<void> {
         throw new Error(status.reason || status.stage);
       }
       if (useProgressView && status.stage === "unmatched") {
-        if (attemptGen === launchAttemptGen && progressState.value) {
-          markStepDone("send", false);
-          markStepDone("create", false);
-          const waitStep = progressState.value.steps.find((item) => item.id === "wait");
-          if (waitStep) waitStep.state = "failed";
-          progressState.value.outcome = "unmatched";
-          progressState.value.errorMessage = t("newTask.progress.unmatchedBody");
-        }
+        markProgressUnmatched(attemptGen, true);
         return;
       }
       launchedAgentKey = status.agentKey ?? null;
@@ -1711,47 +1513,29 @@ async function launch(): Promise<void> {
       attachments.reset();
 
       if (useProgressView) {
-        if (disposed || attemptGen !== launchAttemptGen || !progressState.value) return;
-        markStepDone("create");
-        setStepRunning("wait");
-        progressState.value.handoff.opId = submittedOpId;
-        emit("launchTracking", {
-          hostId: "local",
-          projectPath: launchedProject,
-          agentKind: kind,
-          agentKey: null,
-          opId: submittedOpId,
-          sinceSecs: launchSinceSecs,
+        enterLocalMatchWait(attemptGen, submittedOpId, () => {
+          emit("launchTracking", {
+            hostId: "local",
+            projectPath: launchedProject,
+            agentKind: kind,
+            agentKey: null,
+            opId: submittedOpId,
+            sinceSecs: launchSinceSecs,
+          });
         });
-        if (props.launchMatchedKey) {
-          completeProgressAndHandoff(attemptGen);
-          return;
-        }
-        localUnmatchedTimer = window.setTimeout(() => {
-          localUnmatchedTimer = null;
-          if (disposed || attemptGen !== launchAttemptGen || !progressState.value) return;
-          if (progressState.value.outcome !== "running") return;
-          const waitStep = progressState.value.steps.find((item) => item.id === "wait");
-          if (waitStep) waitStep.state = "failed";
-          progressState.value.outcome = "unmatched";
-          progressState.value.errorMessage = t("newTask.progress.unmatchedBody");
-        }, LOCAL_MATCH_TIMEOUT_MS);
         return;
       }
     }
   } catch (err) {
     if (err instanceof RemoteOutcomeUnknown) {
-      if (useProgressView && remoteAlreadyLaunched && attemptGen === launchAttemptGen && progressState.value) {
+      if (useProgressView && remoteAlreadyLaunched && markProgressUnmatched(attemptGen)) {
         // The remote Mac already confirmed `launched`; timing out on `watching` means the session has not reported in.
-        const waitStep = progressState.value.steps.find((item) => item.id === "wait");
-        if (waitStep) waitStep.state = "failed";
-        progressState.value.outcome = "unmatched";
-        progressState.value.errorMessage = t("newTask.progress.unmatchedBody");
         return;
       }
       launchUnknown.value = true;
-      if (useProgressView && attemptGen === launchAttemptGen) {
-        failActiveProgressStep(
+      if (useProgressView) {
+        failAttemptStep(
+          attemptGen,
           t("newTask.progress.remoteConnectionLost", { mac: currentHostLabel.value }),
           !remoteAlreadyLaunched,
           !remoteAlreadyLaunched,
@@ -1764,11 +1548,11 @@ async function launch(): Promise<void> {
     const key = `newTask.optionErrors.${reason}`;
     const cleanDetail = te(key) ? t(key) : reason;
     launchError.value = t("newTask.launchFailed", { e: cleanDetail });
-    if (useProgressView && attemptGen === launchAttemptGen) {
+    if (useProgressView) {
       // `workspaceExpired` triggers an in-place catalog refresh that may change the selected Agent or permission;
       // require returning to Step 2 so the user sees the refreshed state before submitting again.
       const allowDirectRetry = !(isRemoteHost.value && reason === "workspaceExpired");
-      failActiveProgressStep(cleanDetail, allowDirectRetry, true);
+      failAttemptStep(attemptGen, cleanDetail, allowDirectRetry, true);
     }
     if (isRemoteHost.value && reason === "workspaceExpired") {
       // Gateway workspace IDs expire after 30m: refresh the remote catalog in place while preserving the draft.
@@ -1813,9 +1597,7 @@ async function applyPreselect(
       !localProjectsLoading.value && (!remoteOptionsLoading.value || Boolean(remoteOptions.value)),
     );
   }
-  clearProgressTimers();
-  launchAttemptGen += 1;
-  progressState.value = null;
+  resetProgress();
   stepDir.value = "";
   selectManual();
   todoToPreselect = todoId;
@@ -1883,9 +1665,8 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   disposed = true;
-  clearProgressTimers();
+  disposeProgress();
   disposeRemoteWaiters();
-  launchAttemptGen += 1;
   hostGeneration++;
   invalidatePaletteBrowse();
   preselectionGeneration++;
