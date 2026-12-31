@@ -661,7 +661,8 @@ describe("AgentPage", () => {
       await row.get("input").setValue(false);
       expect(context.toggleStop).toHaveBeenCalledWith("claude", false);
       await row.get(".btn-update").trigger("click");
-      expect(context.toggleStop).toHaveBeenLastCalledWith("claude", true);
+      expect(context.updateArtifact).toHaveBeenLastCalledWith("claude", "hook");
+      expect(context.toggleStop).toHaveBeenCalledTimes(1);
     });
 
     it("has no end-of-turn row where the Agent gives no completion event", () => {

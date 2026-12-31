@@ -604,11 +604,13 @@ pub fn update_artifact(target: AgentTarget, artifact: Artifact) -> Result<()> {
             agent_context_recovery::reconcile_unlocked(target, mode)?;
             agent_lifecycle::reconcile_unlocked(kind_for_target(target), mode, true)?;
             agent_permission::reconcile_unlocked(target, mode)?;
+            agent_stop::reconcile_unlocked(kind_for_target(target), mode)?;
         }
         (Mode::Mcp, Artifact::Hook) | (Mode::None, Artifact::Hook) => {
             agent_context_recovery::reconcile_unlocked(target, mode)?;
             agent_lifecycle::reconcile_unlocked(kind_for_target(target), mode, true)?;
             agent_permission::reconcile_unlocked(target, mode)?;
+            agent_stop::reconcile_unlocked(kind_for_target(target), mode)?;
         }
         (Mode::Mcp, Artifact::Mcp) => {
             mcp_config::install(target)?;
@@ -671,6 +673,7 @@ fn antigravity_artifact_status() -> Result<(Mode, ArtifactUpdates, bool)> {
             &plugin,
             mcp,
             earlier_antigravity_rule_left(),
+            agent_stop::enabled(crate::agents::AgentKind::Antigravity),
         ));
     }
     let mcp_any = mcp.installed || mcp.legacy_present;
@@ -718,6 +721,7 @@ fn antigravity_plugin_status(
     plugin: &antigravity_plugin::Snapshot,
     mcp: mcp_config::AntigravityConfigStatus,
     earlier_rule_left: bool,
+    stop_enabled: bool,
 ) -> (Mode, ArtifactUpdates, bool) {
     use antigravity_plugin::State;
     let mode = match plugin.variant {
@@ -725,6 +729,7 @@ fn antigravity_plugin_status(
         Some(Variant::Mcp) => Mode::Mcp,
         None => Mode::None,
     };
+    let stop_drift = mode != Mode::None && plugin.stop != stop_enabled;
     let plugin_stale = plugin.state != State::OwnedCurrent;
     let updates = match mode {
         Mode::None => ArtifactUpdates::default(),
@@ -736,12 +741,12 @@ fn antigravity_plugin_status(
                 || mcp.installed
                 || mcp.legacy_present
                 || plugin.has_legacy_mcp_file,
-            hook: false,
+            hook: stop_drift,
             mcp: false,
         },
         Mode::Mcp => ArtifactUpdates {
             rule: plugin_stale || earlier_rule_left,
-            hook: false,
+            hook: stop_drift,
             mcp: !mcp.installed || !mcp.current || mcp.legacy_present || plugin.has_legacy_mcp_file,
         },
     };
@@ -1083,11 +1088,11 @@ mod antigravity_capability_tests {
     fn plugin_status_reports_mode_and_what_needs_an_update() {
         use super::antigravity_plugin::{Snapshot, State};
         use super::mcp_config::AntigravityConfigStatus;
-        let snapshot = |state, variant, lifecycle, has_legacy_mcp_file| Snapshot {
+        let snapshot = |state, variant, lifecycle, stop, has_legacy_mcp_file| Snapshot {
             state,
             variant,
             lifecycle,
-            stop: false,
+            stop,
             has_legacy_mcp_file,
             reason: None,
             location: std::path::PathBuf::from("/plugin"),
@@ -1103,27 +1108,66 @@ mod antigravity_capability_tests {
         // Clean CLI and clean MCP need nothing.
         assert_eq!(
             antigravity_plugin_status(
-                &snapshot(State::OwnedCurrent, Some(Variant::Cli), true, false),
+                &snapshot(State::OwnedCurrent, Some(Variant::Cli), true, true, false),
                 absent_mcp,
                 false,
+                true,
             ),
             (Mode::Cli, none, true)
         );
         assert_eq!(
             antigravity_plugin_status(
-                &snapshot(State::OwnedCurrent, Some(Variant::Mcp), true, false),
+                &snapshot(State::OwnedCurrent, Some(Variant::Mcp), true, true, false),
                 clean_mcp,
                 false,
+                true,
             ),
             (Mode::Mcp, none, true)
+        );
+
+        // Stop-only drift (installed plugin flag differs from effective preference) flags hook update.
+        assert_eq!(
+            antigravity_plugin_status(
+                &snapshot(State::OwnedCurrent, Some(Variant::Mcp), true, false, false),
+                clean_mcp,
+                false,
+                true,
+            ),
+            (
+                Mode::Mcp,
+                ArtifactUpdates {
+                    rule: false,
+                    hook: true,
+                    mcp: false,
+                },
+                true
+            )
+        );
+        assert_eq!(
+            antigravity_plugin_status(
+                &snapshot(State::OwnedCurrent, Some(Variant::Cli), true, true, false),
+                absent_mcp,
+                false,
+                false,
+            ),
+            (
+                Mode::Cli,
+                ArtifactUpdates {
+                    rule: false,
+                    hook: true,
+                    mcp: false,
+                },
+                true
+            )
         );
 
         // Plugin rules drift in MCP mode does not falsely flag a current global MCP entry.
         assert_eq!(
             antigravity_plugin_status(
-                &snapshot(State::OwnedOutdated, Some(Variant::Mcp), true, false),
+                &snapshot(State::OwnedOutdated, Some(Variant::Mcp), true, true, false),
                 clean_mcp,
                 false,
+                true,
             ),
             (
                 Mode::Mcp,
@@ -1139,9 +1183,10 @@ mod antigravity_capability_tests {
         // Legacy plugin-embedded `mcp_config.json` without global `askhuman_mcp` flags both.
         assert_eq!(
             antigravity_plugin_status(
-                &snapshot(State::OwnedOutdated, Some(Variant::Mcp), true, true),
+                &snapshot(State::OwnedOutdated, Some(Variant::Mcp), true, true, true),
                 absent_mcp,
                 false,
+                true,
             ),
             (
                 Mode::Mcp,
@@ -1170,9 +1215,10 @@ mod antigravity_capability_tests {
         ] {
             assert_eq!(
                 antigravity_plugin_status(
-                    &snapshot(State::OwnedCurrent, Some(Variant::Mcp), true, false),
+                    &snapshot(State::OwnedCurrent, Some(Variant::Mcp), true, true, false),
                     mcp,
                     false,
+                    true,
                 ),
                 (
                     Mode::Mcp,
@@ -1189,9 +1235,10 @@ mod antigravity_capability_tests {
         // Stray global MCP entry in CLI mode flags an update on Rules.
         assert_eq!(
             antigravity_plugin_status(
-                &snapshot(State::OwnedCurrent, Some(Variant::Cli), true, false),
+                &snapshot(State::OwnedCurrent, Some(Variant::Cli), true, true, false),
                 clean_mcp,
                 false,
+                true,
             ),
             (
                 Mode::Cli,
@@ -1205,14 +1252,15 @@ mod antigravity_capability_tests {
         );
 
         // A plugin whose files vanished keeps its mode, but its rules are not installed.
-        let repair = snapshot(State::NeedsRepair, Some(Variant::Cli), true, false);
-        let (mode, updates, installed) = antigravity_plugin_status(&repair, absent_mcp, false);
+        let repair = snapshot(State::NeedsRepair, Some(Variant::Cli), true, true, false);
+        let (mode, updates, installed) =
+            antigravity_plugin_status(&repair, absent_mcp, false, true);
         assert_eq!(mode, Mode::Cli);
         assert!(updates.rule && !installed);
 
         // Earlier standalone rule next to a current MCP integration flags only `rule`.
-        let current = snapshot(State::OwnedCurrent, Some(Variant::Mcp), true, false);
-        let (mode, updates, installed) = antigravity_plugin_status(&current, clean_mcp, true);
+        let current = snapshot(State::OwnedCurrent, Some(Variant::Mcp), true, true, false);
+        let (mode, updates, installed) = antigravity_plugin_status(&current, clean_mcp, true, true);
         assert_eq!(mode, Mode::Mcp);
         assert!(updates.rule && !updates.mcp && installed);
     }
@@ -1870,11 +1918,15 @@ mod plugin_transition_tests {
             let status = agent_lifecycle::status(kind);
             assert!(!status.enabled && status.preference_configured && !status.installed);
             assert!(!status.needs_update);
-            assert!(!hooks.exists());
+            // Stop confirmation defaults on, so hooks.json stays until Stop is also disabled.
+            assert!(hooks.exists());
             assert_eq!(current(target), Mode::Mcp);
             assert!(!agent_lifecycle::any_installed());
 
-            // The preference survives an update of the integration.
+            agent_stop::set_enabled(kind, false).unwrap();
+            assert!(!hooks.exists());
+
+            // Both preferences survive an update of the integration.
             update(target).unwrap();
             assert!(!hooks.exists());
             assert_eq!(antigravity_status().unwrap().1, ArtifactUpdates::default());

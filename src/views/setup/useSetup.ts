@@ -430,7 +430,7 @@ export function createSetup(initialPage: SetupPage = "agents") {
           const mode = await agentModeStatus(row.id as AgentId);
           if (mode.lifecycle.supported && mode.lifecycle.enabled) found.add("lifecycle");
           if (mode.permission.supported && mode.permission.enabled) found.add("permission");
-          if (mode.stop.supported && mode.stop.enabled) found.add("stop");
+          if (mode.stop.supported && mode.stop.enabled && mode.stop.installed) found.add("stop");
           if (mode.askQuestion.supported && mode.askQuestion.enabled) found.add("askQuestion");
         } catch {
           /* a row whose status cannot be read adds nothing */

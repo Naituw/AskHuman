@@ -131,7 +131,7 @@ describe("setup wizard", () => {
   let envValue: SetupEnvReport;
   let channelRows: SetupChannelStatus[];
   let health: { channel: string; message: string; atMs: number }[];
-  let capabilities: Record<string, { supported: boolean; enabled: boolean }>;
+  let capabilities: Record<string, { supported: boolean; enabled: boolean; installed?: boolean }>;
   // What reached the backend and in which order, for the "style first, then integrations" rules.
   let order: string[];
   let saves: { config: SettingsPayload["config"]; actions: Record<string, unknown> }[];
@@ -192,7 +192,7 @@ describe("setup wizard", () => {
     ipc.agentModeStatus.mockImplementation(async () => ({
       lifecycle: { supported: false, enabled: false },
       permission: { supported: false, enabled: false },
-      stop: { supported: false, enabled: false },
+      stop: { supported: false, enabled: false, installed: false },
       askQuestion: { supported: false, enabled: false },
       ...capabilities,
     }));
@@ -1699,7 +1699,7 @@ describe("setup wizard", () => {
       capabilities = {
         lifecycle: { supported: true, enabled: true },
         permission: { supported: true, enabled: false },
-        stop: { supported: true, enabled: true },
+        stop: { supported: true, enabled: true, installed: true },
       };
       const w = await mountWizard("done");
       // One chip per connected Agent, in the scan's order, each with the way it is connected.
@@ -1720,6 +1720,15 @@ describe("setup wizard", () => {
       expect(text(w, "summary-capabilities")).toContain("Lifecycle tracking · Stop confirmation");
       await click(w, "summary-adjust");
       expect(ipc.openSettings).toHaveBeenCalledWith("agents");
+    });
+
+    it("does not advertise Stop confirmation until its handler is installed", async () => {
+      rowsValue = [row({ id: "antigravity", mode: "mcp" })];
+      capabilities = {
+        stop: { supported: true, enabled: true, installed: false },
+      };
+      const w = await mountWizard("done");
+      expect(find(w, "summary-capabilities").exists()).toBe(false);
     });
 
     it("says none yet when nothing is configured, and hides the capabilities row", async () => {

@@ -775,8 +775,8 @@ pub(crate) fn reconcile_enabled_unlocked(
     format_failures(&failures)
 }
 
-/// Best-effort reconciliation used only by startup migrations (`agent_stop::migrate_outdated`,
-/// `agent_ask_question::migrate_outdated`). Never errors or touches missing/conflicting roots.
+/// Best-effort reconciliation used only by startup migrations (`agent_ask_question::migrate_outdated`).
+/// Never errors or touches missing/conflicting roots.
 pub(crate) fn reconcile_outdated_best_effort_unlocked(target: AgentTarget) {
     let kind = kind_for_target(target);
     if dev_isolated(kind) {
@@ -1573,7 +1573,7 @@ mod tests {
 
         // Preferences and healthy extra profile must remain untouched.
         assert_eq!(agent_lifecycle::preference(kind), Some(true));
-        assert!(!agent_stop::enabled(kind));
+        assert!(agent_stop::enabled(kind));
         assert!(extra_plugin.join("rules/AGENTS.md").is_file());
         assert!(extra_plugin.join("hooks.json").is_file());
         assert_eq!(
