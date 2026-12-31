@@ -286,6 +286,11 @@ pub fn load(project: Option<&str>, all: bool) -> Vec<HistoryEntry> {
     load_at(&paths::history_file(), project, all)
 }
 
+/// Borrow the cached read-only history snapshot for the default history store.
+pub(crate) fn snapshot() -> Arc<HistorySnapshot> {
+    snapshot_for_window(&paths::history_file())
+}
+
 /// Compact projection of one own historical Agent session (no message bodies, questions, or attachments).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnSessionSummary {
@@ -1357,6 +1362,10 @@ pub(crate) struct HistorySnapshot {
     id_index: HashMap<String, usize>,
     drafts: DraftIndex<(usize, usize)>,
     attachments: HashMap<String, Vec<FileAttachment>>,
+    /// Lazy snapshot-scoped lookup index mapping iOS picture asset ids to own entry indices.
+    pub(crate) ios_pictures: std::sync::OnceLock<HashMap<String, usize>>,
+    /// Lazy snapshot-scoped candidate index mapping inline asset ids to own entry indices.
+    pub(crate) ios_inline_candidates: std::sync::OnceLock<HashMap<String, Vec<usize>>>,
 }
 
 impl HistorySnapshot {
@@ -1427,6 +1436,16 @@ impl HistorySnapshot {
             id_index,
             drafts,
             attachments,
+            ios_pictures: std::sync::OnceLock::new(),
+            ios_inline_candidates: std::sync::OnceLock::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_entries_for_test(entries: Vec<HistoryEntry>) -> Self {
+        Self {
+            entries,
+            ..Self::default()
         }
     }
 

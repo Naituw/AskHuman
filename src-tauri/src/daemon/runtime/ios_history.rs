@@ -8,13 +8,13 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::agents::title_history::TitlePeriod;
-use crate::history::{HistoryEntry, SendsPage};
+use crate::history::{HistoryEntry, HistorySnapshot, SendsPage};
 use crate::ios::history_view::{
-    exchange_of, exchange_with_pictures, find_inline_asset, find_picture, keep_refs_for,
-    populate_inline_assets, title_changes, PictureProbe,
+    exchange_of, exchange_with_pictures, find_inline_asset, find_picture, inline_asset_id,
+    keep_refs_for, picture_id, populate_inline_assets, title_changes, PictureProbe, PictureSlot,
 };
 use crate::ios::message_refs;
 use crate::ios::views::{history_thumbnail, mime_for, split_agent_key, AssetSource};
@@ -94,10 +94,10 @@ pub(super) async fn history_exchange(
 pub(super) async fn history_picture(asset_id: &str) -> Option<AssetSource> {
     let asset_id = asset_id.to_string();
     tokio::task::spawn_blocking(move || {
-        picture_source(
+        picture_source_from_snapshot(
             &asset_id,
             history_enabled(),
-            || crate::history::load(None, true),
+            crate::history::snapshot,
             &DiskPictures,
         )
     })
@@ -179,20 +179,97 @@ fn exchange_with(
     answer
 }
 
-/// The picture or inline asset `asset_id` stands for, as the phone may fetch it, from `entries`
-/// (the history's reader). Peer-mirrored remote entries are skipped.
-fn picture_source(
+/// Index each own picture slot to the first entry holding it, keeping `find_picture` as the
+/// single source of truth for resolving paths and display names.
+fn build_picture_index(entries: &[HistoryEntry]) -> HashMap<String, usize> {
+    let mut pictures = HashMap::new();
+    for (entry_idx, entry) in entries.iter().enumerate() {
+        if !crate::history::is_own(entry) {
+            continue;
+        }
+        for (index, _) in entry
+            .message
+            .files
+            .iter()
+            .enumerate()
+            .filter(|(_, file)| file.is_image)
+            .take(wire::HISTORY_PICTURES_MAX)
+        {
+            pictures
+                .entry(picture_id(&entry.id, PictureSlot::Message(index)))
+                .or_insert(entry_idx);
+        }
+        for (question, answer) in entry.answers.iter().take(entry.questions.len()).enumerate() {
+            for index in 0..answer.images.len().min(wire::HISTORY_PICTURES_MAX) {
+                pictures
+                    .entry(picture_id(
+                        &entry.id,
+                        PictureSlot::Reply { question, index },
+                    ))
+                    .or_insert(entry_idx);
+            }
+        }
+    }
+    pictures
+}
+
+/// Index every local href. Only live resolution can tell which symlinks collapse
+/// to one target, which key is primary and which targets fit under the limit.
+fn build_inline_candidate_index(entries: &[HistoryEntry]) -> HashMap<String, Vec<usize>> {
+    let mut candidates: HashMap<String, Vec<usize>> = HashMap::new();
+    for (idx, entry) in entries.iter().enumerate() {
+        if !crate::history::is_own(entry) || !entry.is_markdown {
+            continue;
+        }
+        let base_dir =
+            (!entry.project.trim().is_empty()).then(|| Path::new(entry.project.as_str()));
+        let texts = std::iter::once(entry.message.text.as_str())
+            .chain(entry.questions.iter().map(|q| q.message.as_str()));
+        for text in texts {
+            // Local Markdown links and images need '[' or '<', as do raw HTML tags.
+            // Bare web and email autolinks have non-file schemes.
+            if !text.as_bytes().iter().any(|&b| b == b'[' || b == b'<') {
+                continue;
+            }
+            for link in crate::inline_links::extract_markdown_links(text) {
+                if crate::inline_links::resolve_local_path(&link.canonical, base_dir).is_none() {
+                    continue;
+                }
+                let id = inline_asset_id(&entry.id, &link.ref_key);
+                let indices = candidates.entry(id).or_default();
+                if indices.last() != Some(&idx) {
+                    indices.push(idx);
+                }
+            }
+        }
+    }
+    candidates
+}
+
+/// Resolve the requested id against one history revision, probing the file on every hit.
+fn picture_source_from_snapshot(
     asset_id: &str,
     enabled: bool,
-    entries: impl FnOnce() -> Vec<HistoryEntry>,
+    snapshot: impl FnOnce() -> Arc<HistorySnapshot>,
     probe: &dyn PictureProbe,
 ) -> Option<AssetSource> {
     if !enabled {
         return None;
     }
-    let entries = entries();
-    let own = || entries.iter().filter(|entry| crate::history::is_own(entry));
-    let found = find_picture(own(), asset_id).or_else(|| find_inline_asset(own(), asset_id))?;
+    let snapshot = snapshot();
+    let pictures = snapshot
+        .ios_pictures
+        .get_or_init(|| build_picture_index(&snapshot.entries));
+    let found = match pictures.get(asset_id) {
+        Some(&entry_idx) => find_picture(std::iter::once(&snapshot.entries[entry_idx]), asset_id)?,
+        None => {
+            let indices = snapshot
+                .ios_inline_candidates
+                .get_or_init(|| build_inline_candidate_index(&snapshot.entries))
+                .get(asset_id)?;
+            find_inline_asset(indices.iter().map(|&idx| &snapshot.entries[idx]), asset_id)?
+        }
+    };
     let size = probe.size(&found.path)?;
     Some(AssetSource {
         asset_id: asset_id.to_string(),
@@ -202,6 +279,21 @@ fn picture_source(
         size,
         sha256: None,
     })
+}
+
+#[cfg(test)]
+fn picture_source(
+    asset_id: &str,
+    enabled: bool,
+    entries: impl FnOnce() -> Vec<HistoryEntry>,
+    probe: &dyn PictureProbe,
+) -> Option<AssetSource> {
+    picture_source_from_snapshot(
+        asset_id,
+        enabled,
+        || Arc::new(HistorySnapshot::from_entries_for_test(entries())),
+        probe,
+    )
 }
 
 // ---------------------------------------------------------------- the files
@@ -277,10 +369,10 @@ impl PictureProbe for DiskPictures {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::fs;
 
     use super::*;
-    use crate::history::{bench, HistoryEntry, RemoteOutcome, RemoteRecord};
-    use crate::ios::history_view::{inline_asset_id, picture_id, PictureSlot};
+    use crate::history::{bench, HistoryAnswer, HistoryEntry, RemoteOutcome, RemoteRecord};
     use crate::models::{ChannelAction, FileAttachment, MessagePrompt, Question};
 
     fn get(key: &str, limit: u32) -> wire::SessionHistoryGet {
@@ -1295,6 +1387,362 @@ mod tests {
         );
     }
 
+    // Keep the original full scan independent of the snapshot indexes.
+    fn baseline_picture_source(
+        asset_id: &str,
+        enabled: bool,
+        entries: &[HistoryEntry],
+        probe: &dyn PictureProbe,
+    ) -> Option<AssetSource> {
+        if !enabled {
+            return None;
+        }
+        let own = || entries.iter().filter(|entry| crate::history::is_own(entry));
+        let found = find_picture(own(), asset_id).or_else(|| find_inline_asset(own(), asset_id))?;
+        let size = probe.size(&found.path)?;
+        Some(AssetSource {
+            asset_id: asset_id.to_string(),
+            mime: mime_for(&found.name).to_string(),
+            name: found.name,
+            path: found.path,
+            size,
+            sha256: None,
+        })
+    }
+
+    #[track_caller]
+    fn check_source(
+        snapshot: &Arc<HistorySnapshot>,
+        id: &str,
+        probe: &dyn PictureProbe,
+    ) -> Option<AssetSource> {
+        let actual = picture_source_from_snapshot(id, true, || Arc::clone(snapshot), probe);
+        let expected = baseline_picture_source(id, true, &snapshot.entries, probe);
+        assert_eq!(actual, expected, "asset {id}");
+        actual
+    }
+
+    #[test]
+    fn indexed_sources_match_the_scan_for_seeded_mixed_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let names = ["a.png", "b.jpg", "missing.png", "spec.md"];
+        for name in ["a.png", "b.jpg", "spec.md"] {
+            fs::write(dir.path().join(name), name).unwrap();
+        }
+        let path = |name: &str| dir.path().join(name).display().to_string();
+        let mut seed = 0x5eed_u32;
+        let mut pick = |n: usize| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as usize % n
+        };
+        let mut entries = Vec::new();
+        let mut queries = Vec::new();
+        for i in 0..128 {
+            let mut e = entry(&format!("e{}", pick(96)), i);
+            e.is_markdown = pick(3) != 0;
+            e.project = if pick(4) == 0 {
+                String::new()
+            } else {
+                dir.path().display().to_string()
+            };
+            e.message.text = [
+                "plain",
+                "![shot](a.png)",
+                "[missing](missing.png)",
+                "[doc](spec.md)",
+            ][pick(4)]
+            .into();
+            e.message.files = (0..pick(6))
+                .map(|_| {
+                    let name = names[pick(names.len())];
+                    FileAttachment {
+                        path: path(name),
+                        name: name.into(),
+                        size: 1,
+                        is_image: name != "spec.md",
+                    }
+                })
+                .collect();
+            e.questions = (0..1 + pick(3))
+                .map(|_| Question::new(["Next?", "![photo](b.jpg)"][pick(2)].into(), vec![]))
+                .collect();
+            e.answers = (0..pick(5))
+                .map(|_| HistoryAnswer {
+                    images: (0..pick(3)).map(|_| path(names[pick(3)])).collect(),
+                    ..Default::default()
+                })
+                .collect();
+            queries.push(picture_id(&e.id, PictureSlot::Message(pick(5))));
+            queries.push(picture_id(
+                &e.id,
+                PictureSlot::Reply {
+                    question: pick(3),
+                    index: pick(2),
+                },
+            ));
+            queries.push(inline_id(&e.id, names[pick(names.len())]));
+            entries.push(if pick(4) == 0 { as_remote(e) } else { e });
+        }
+        let snapshot = Arc::new(HistorySnapshot::from_entries_for_test(entries));
+        let hits = queries
+            .iter()
+            .filter(|id| check_source(&snapshot, id, &DiskPictures).is_some())
+            .count();
+        assert!(hits > 0 && hits < queries.len());
+    }
+
+    #[test]
+    fn indexed_slots_preserve_file_ordinals_question_bounds_and_reply_names() {
+        let mut e = entry_with_files("slots");
+        let limit = wire::HISTORY_PICTURES_MAX;
+        e.message
+            .files
+            .resize(limit + 2, e.message.files[2].clone());
+        e.questions.push(Question::new("Next?".into(), vec![]));
+        let mut images = vec!["/".into(), "/work/b.png/".into()];
+        images.resize(limit + 1, "/work/a.png".into());
+        e.answers[0].images = images;
+        let disk = Disk::with(&[
+            ("/", 1),
+            ("/work/b.png/", 2),
+            ("/work/a.png", 3),
+            ("/work/b.png", 4),
+        ]);
+        for count in [1, 3] {
+            e.answers.resize(count, e.answers[0].clone());
+            let snapshot = Arc::new(HistorySnapshot::from_entries_for_test(vec![e.clone()]));
+            let lookup = |slot| check_source(&snapshot, &picture_id(&e.id, slot), &disk);
+            // The PDF at index 1 does not consume an image slot.
+            assert!(lookup(PictureSlot::Message(limit)).is_some());
+            assert!(lookup(PictureSlot::Message(limit + 1)).is_none());
+            let reply = |question, index| lookup(PictureSlot::Reply { question, index });
+            assert_eq!(reply(0, 0).unwrap().name, "image");
+            assert_eq!(reply(0, 1).unwrap().name, "b.png");
+            assert!(reply(0, limit - 1).is_some());
+            assert!(reply(0, limit).is_none());
+            assert_eq!(reply(1, 0).is_some(), count > 1);
+            assert!(reply(2, 0).is_none());
+        }
+    }
+
+    fn linked_picture(id: &str, project: &Path) -> HistoryEntry {
+        let mut e = entry_with_files(id);
+        e.message.files.truncate(1);
+        e.message.files[0].path = project.join("a.png").display().to_string();
+        e.answers.clear();
+        e.project = project.display().to_string();
+        e.is_markdown = true;
+        e.message.text = "![shot](a.png)".into();
+        e
+    }
+
+    #[test]
+    fn duplicate_ids_keep_the_first_own_picture_but_the_first_available_inline_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let make = |folder: &str| {
+            let root = dir.path().join(folder);
+            fs::create_dir(&root).unwrap();
+            fs::write(root.join("a.png"), folder).unwrap();
+            let mut e = linked_picture("same", &root);
+            e.questions[0].message = "[again](a.png)".into();
+            e
+        };
+        let entries = vec![as_remote(make("peer")), make("first"), make("second")];
+        let snapshot = Arc::new(HistorySnapshot::from_entries_for_test(entries));
+        let picture = picture_id("same", PictureSlot::Message(0));
+        let inline = inline_id("same", "a.png");
+        assert_eq!(
+            picture_source_from_snapshot(
+                &picture,
+                false,
+                || panic!("history disabled"),
+                &PanicProbe
+            ),
+            baseline_picture_source(&picture, false, &snapshot.entries, &PanicProbe)
+        );
+        let first = dir.path().join("first/a.png");
+        fs::remove_file(&first).unwrap();
+        let lookup = |id| check_source(&snapshot, id, &DiskPictures);
+        assert!(lookup(&picture).is_none());
+        assert!(snapshot.ios_inline_candidates.get().is_none());
+        fs::write(&first, "restored").unwrap();
+        assert_eq!(lookup(&picture).unwrap().path, first);
+        assert!(snapshot.ios_inline_candidates.get().is_none());
+        assert_eq!(lookup(&inline).unwrap().path, first);
+        assert_eq!(
+            snapshot.ios_inline_candidates.get().unwrap()[&inline],
+            [1, 2]
+        );
+        fs::remove_file(first).unwrap();
+        assert_eq!(
+            lookup(&inline).unwrap().path,
+            dir.path().join("second/a.png")
+        );
+        assert!(lookup(&picture).is_none());
+    }
+
+    #[test]
+    fn inline_candidates_cover_markdown_html_and_skip_non_local_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let names = [
+            "relative.md",
+            "ref.md",
+            "link.md",
+            "shot.png",
+            "dark.png",
+            "fallback.png",
+        ];
+        for name in names {
+            fs::write(dir.path().join(name), name).unwrap();
+        }
+        let mut md = entry("markdown", 1);
+        md.project = dir.path().display().to_string();
+        md.is_markdown = true;
+        md.message.text = "[doc](relative.md) [reference][r]\n\n[r]: ref.md".into();
+        md.questions[0].message = r#"<img src="shot.png"> <a href="link.md">link</a>"#.into();
+        md.questions.push(Question::new(
+            r#"<picture><source media="(prefers-color-scheme: dark)" srcset="dark.png"><img src="fallback.png"></picture>"#.into(),
+            vec![],
+        ));
+        let mut empty = entry("empty", 2);
+        empty.project.clear();
+        empty.is_markdown = true;
+        let folder = md.project.replace('\\', "/");
+        let absolute = format!("{folder}/ref.md");
+        let url = format!("file:///{}/link.md", folder.trim_start_matches('/')).replace(' ', "%20");
+        empty.message.text = format!("[absolute](<{absolute}>) [relative](relative.md)");
+        empty.questions[0].message = format!("<{url}>");
+
+        let mut bare = entry("bare", 3);
+        bare.project.clone_from(&md.project);
+        bare.is_markdown = true;
+        bare.message.text = "http://example.com https://example.com mailto:user@example.com \
+                             www.example.com user@example.com file:///etc/hosts relative.md"
+            .into();
+        bare.questions[0].message = "[web](https://example.com) <mailto:user@example.com>".into();
+        assert!(
+            crate::inline_links::extract_markdown_links(&bare.message.text).all(|link| {
+                crate::inline_links::resolve_local_path(&link.canonical, Some(dir.path())).is_none()
+            })
+        );
+        let snapshot = Arc::new(HistorySnapshot::from_entries_for_test(vec![
+            md, empty, bare,
+        ]));
+        for name in names {
+            let id = inline_id("markdown", name);
+            assert_eq!(
+                check_source(&snapshot, &id, &DiskPictures).unwrap().name,
+                name
+            );
+        }
+        for (href, name) in [(&absolute, "ref.md"), (&url, "link.md")] {
+            let id = inline_id("empty", href);
+            assert_eq!(
+                check_source(&snapshot, &id, &DiskPictures).unwrap().name,
+                name
+            );
+        }
+        for id in [
+            inline_id("empty", "relative.md"),
+            inline_id("bare", "relative.md"),
+            inline_id("bare", "file:///etc/hosts"),
+            inline_id("bare", "https://example.com"),
+        ] {
+            assert!(check_source(&snapshot, &id, &PanicProbe).is_none());
+        }
+        assert_eq!(
+            snapshot.ios_inline_candidates.get().unwrap().len(),
+            names.len() + 2
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inline_limit_and_primary_key_follow_live_symlink_targets() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut e = entry("aliases", 1);
+        e.is_markdown = true;
+        e.project = dir.path().display().to_string();
+        let alias = dir.path().join("1.md");
+        for i in 0..=wire::MAX_INLINE_ASSETS {
+            e.message.text.push_str(&format!("[{i}]({i}.md) "));
+            if i != 1 {
+                fs::write(dir.path().join(format!("{i}.md")), "doc").unwrap();
+            }
+        }
+        symlink("0.md", &alias).unwrap();
+        let snapshot = Arc::new(HistorySnapshot::from_entries_for_test(vec![e]));
+        let lookup = |i: usize| {
+            check_source(
+                &snapshot,
+                &inline_id("aliases", &format!("{i}.md")),
+                &DiskPictures,
+            )
+        };
+        assert!(lookup(0).is_some());
+        assert!(lookup(1).is_none());
+        assert!(lookup(wire::MAX_INLINE_ASSETS).is_some());
+
+        fs::write(dir.path().join("other.md"), "other").unwrap();
+        fs::remove_file(&alias).unwrap();
+        symlink("other.md", &alias).unwrap();
+        assert_eq!(lookup(1).unwrap().size, 5);
+        assert!(lookup(wire::MAX_INLINE_ASSETS).is_none());
+    }
+
+    #[test]
+    fn warm_snapshot_reuses_history_and_observes_live_file_changes() {
+        use crate::history::{snapshot_for_window, PARSES};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        let file = dir.path().join("a.png");
+        let e = linked_picture("live", dir.path());
+        fs::write(&path, serde_json::to_vec(&e).unwrap()).unwrap();
+        let snapshot = snapshot_for_window(&path);
+        let before = PARSES.get();
+        let picture = picture_id(&e.id, PictureSlot::Message(0));
+        let inline = inline_id(&e.id, "a.png");
+        let check = |size: Option<u64>| {
+            for (id, expected) in [
+                (picture.as_str(), size),
+                (
+                    inline.as_str(),
+                    size.filter(|&n| n <= wire::MAX_ASSET_BYTES),
+                ),
+                ("absent", None),
+            ] {
+                let actual = picture_source_from_snapshot(
+                    id,
+                    true,
+                    || snapshot_for_window(&path),
+                    &DiskPictures,
+                );
+                assert_eq!(
+                    actual,
+                    baseline_picture_source(id, true, &snapshot.entries, &DiskPictures)
+                );
+                assert_eq!(actual.map(|asset| asset.size), expected);
+            }
+        };
+        check(None);
+        fs::write(&file, "new").unwrap();
+        check(Some(3));
+        let large = wire::MAX_ASSET_BYTES + 1;
+        fs::File::create(&file).unwrap().set_len(large).unwrap();
+        check(Some(large));
+        fs::write(&file, "small").unwrap();
+        check(Some(5));
+        fs::remove_file(&file).unwrap();
+        check(None);
+        fs::create_dir(&file).unwrap();
+        check(None);
+        assert!(Arc::ptr_eq(&snapshot, &snapshot_for_window(&path)));
+        assert_eq!(PARSES.get() - before, 0);
+    }
+
     #[test]
     #[ignore = "release history baseline"]
     fn history_perf_bench() {
@@ -1318,11 +1766,16 @@ mod tests {
                         &name,
                         || fixture.prepare_read(cold),
                         |()| {
-                            picture_source(&id, true, || bench::load(&fixture.path), &DiskPictures)
+                            picture_source_from_snapshot(
+                                &id,
+                                true,
+                                || crate::history::snapshot_for_window(&fixture.path),
+                                &DiskPictures,
+                            )
                         },
                         |source| {
                             assert_eq!(source.as_ref().map(|s| s.name.as_str()), expected);
-                            fixture.bytes
+                            0
                         },
                     );
                 }
