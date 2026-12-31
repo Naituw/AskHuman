@@ -76,10 +76,10 @@ const attachmentTitle = computed(() => {
           {{ t(e.awayReport ? "popup.note.awayCardTag" : "history.note") }}
         </span>
         <span
-          v-if="row.draft"
+          v-if="row.hasDraft"
           class="draft-badge"
-          :class="{ loaded: !!row.draft.claimedBy }"
-          :title="`${t('history.draftNote')} · ${row.draft.claimedBy ? t('history.draftLoaded') : t('history.draftNotLoaded')}`"
+          :class="{ loaded: !!row.draftClaimed }"
+          :title="`${t('history.draftNote')} · ${row.draftClaimed ? t('history.draftLoaded') : t('history.draftNotLoaded')}`"
         >{{ t("history.draft") }}</span>
         <span
           v-if="row.attachmentCount"

@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { indexHistorySessions } from "../../lib/history";
 import { buildHistoryRows } from "./historyRows";
-import type { HistoryEntry, SessionTitlePeriod, SessionTitleSearchHit } from "../../lib/types";
+import type { HistoryListEntry, SessionTitlePeriod, SessionTitleSearchHit } from "../../lib/types";
 import {
   indexTitles,
   searchHistory,
@@ -17,7 +17,7 @@ import {
   type TimelineMap,
 } from "./titleMatch";
 
-function entry(over: Partial<HistoryEntry> & { id: string }): HistoryEntry {
+function entry(over: Partial<HistoryListEntry> & { id: string }): HistoryListEntry {
   return {
     timestampMs: 0,
     project: "/work/HumanInLoop",
@@ -27,10 +27,7 @@ function entry(over: Partial<HistoryEntry> & { id: string }): HistoryEntry {
     mcpInstanceId: null,
     channel: "popup",
     action: "send",
-    isMarkdown: false,
-    message: { text: "body", files: [] },
-    questions: [],
-    answers: [],
+    summary: "body",
     ...over,
   };
 }
@@ -94,8 +91,9 @@ describe("searchHistory", () => {
   const entries = [old, entry({ id: "new", timestampMs: 250 })];
   const rows = buildHistoryRows(entries);
   const labels = new Map(entries.map(e => [e.id, "translated"]));
+  const bodyHits = new Map([["body", new Set(["old", "new"])]]);
   function search(keywords: string[], current = "Ship it") {
-    return searchHistory(entries, keywords, rows, labels, indexTitles(entries, { [S1]: current }, timelines));
+    return searchHistory(entries, keywords, rows, labels, indexTitles(entries, { [S1]: current }, timelines), bodyHits);
   }
 
   it("requires all words and marks the former title that contributed to the match", () => {
@@ -110,6 +108,16 @@ describe("searchHistory", () => {
     expect(search(["hopper"], "Hopper wrap-up").aliases.size).toBe(0);
     expect(search(["body"]).aliases.size).toBe(0);
     expect(search([]).aliases.size).toBe(0);
+  });
+
+  it("combines independent per-word hits with metadata and only uses an alias when necessary", () => {
+    const hits = new Map([["hopper", new Set(["old"])], ["report", new Set(["new"])]]);
+    const titles = indexTitles(entries, {}, timelines);
+    const result = searchHistory(entries, ["codex", "hopper"], rows, labels, titles, hits);
+    expect(result.entries).toEqual([old]);
+    expect(result.aliases.size).toBe(0);
+    expect(searchHistory(entries, ["hopper", "report"], rows, labels, titles, hits).entries).toEqual([]);
+    expect(searchHistory(entries, ["body"], rows, labels, titles, hits).entries).toEqual([]);
   });
 });
 

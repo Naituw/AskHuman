@@ -13,7 +13,7 @@ if (typeof globalThis.CSS === "undefined") {
 }
 
 const mocks = vi.hoisted(() => ({
-  entries: [] as unknown[],
+  entries: [] as HistoryEntry[],
   invoke: vi.fn(),
   listeners: new Map<string, (event: { payload: unknown }) => void>(),
   docs: new Map<string, string>(),
@@ -31,11 +31,10 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 vi.mock("@tauri-apps/api/webviewWindow", () => ({ getCurrentWebviewWindow: () => ({ close: vi.fn(async () => {}) }) }));
 vi.mock("@crabnebula/tauri-plugin-drag", () => ({ startDrag: vi.fn(async () => {}) }));
-vi.mock("../lib/ipc", () => ({
+vi.mock("../lib/ipc", async () => ({
   clearAllHistory: vi.fn(async () => 0),
   deleteHistoryEntries: vi.fn(async () => 0),
-  getHistory: vi.fn(async () => mocks.entries),
-  getHistoryProjects: vi.fn(async () => []),
+  ...(await import("./history/testHistoryAdapter")).createHistoryAdapter(() => mocks.entries),
   historyInit: vi.fn(async () => ({ theme: "light", lang: "en", project: "", projectName: "" })),
   resolveHistorySessionTitles: vi.fn(async () => []),
   resolveHistoryTitleTimelines: vi.fn(async () => []),

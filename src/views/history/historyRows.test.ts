@@ -2,8 +2,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { shallowRef } from "vue";
 import { indexHistorySessions } from "../../lib/history";
-import type { HistoryEntry, HistoryTitleTimeline } from "../../lib/types";
-import { highlightPattern, highlightText } from "./historyRows";
+import { attachmentFactsFromSummary, NO_ATTACHMENTS } from "../../lib/historyAttachments";
+import type { HistoryListEntry, HistoryTitleTimeline } from "../../lib/types";
+import { buildHistoryRows, highlightPattern, highlightText } from "./historyRows";
 import { useHistoryTitles } from "./useHistoryTitles";
 
 const ipc = vi.hoisted(() => ({
@@ -11,6 +12,24 @@ const ipc = vi.hoisted(() => ({
   resolveHistoryTitleTimelines: vi.fn<() => Promise<HistoryTitleTimeline[]>>(),
 }));
 vi.mock("../../lib/ipc", () => ipc);
+
+it("uses the projected summary verbatim and indexes metadata separately from body text", () => {
+  const entry: HistoryListEntry = {
+    id: "a", project: "/Work/Folder", timestampMs: 1, source: "Codex", mcpInstanceId: "M1",
+    channel: "popup", action: "cancel", summary: "**Projected**", draftClaimed: false,
+    remote: { hostId: "h", hostName: "Studio", outcome: "answeredElsewhere", by: "Phone" },
+    attachments: { question: 3, reply: 2, questionExts: ["pdf", "png"], replyExts: ["png", ""] },
+  };
+  const row = buildHistoryRows([entry]).get("a")!;
+  expect(row.summary).toBe("**Projected**");
+  expect(row.meta.split("\n")).toEqual(["/work/folder", "folder", "codex", "codex", "popup", "m1", "/work/folder", "mcp", "studio", "phone"]);
+  expect(row.hasDraft).toBe(true);
+  expect(row.draftClaimed).toBe(false);
+  expect(row.attachmentCount).toBe(5);
+  expect(row.facts.allExts).toEqual(["pdf", "png", ""]);
+  expect(attachmentFactsFromSummary()).toBe(NO_ATTACHMENTS);
+  expect(attachmentFactsFromSummary({ question: 0, reply: 0, questionExts: [], replyExts: [] })).toBe(NO_ATTACHMENTS);
+});
 
 describe("history highlighting", () => {
   it("shares one literal pattern across fields and escapes both matching and surrounding HTML", () => {
@@ -24,9 +43,9 @@ describe("history highlighting", () => {
 });
 
 it("coalesces concurrent title changes and retains the references of equal title snapshots", async () => {
-  const entry: HistoryEntry = {
+  const entry: HistoryListEntry = {
     id: "entry", project: "/work", timestampMs: 1, source: "Codex", agentKind: "codex", agentSessionId: "s",
-    isMarkdown: false, channel: "popup", action: "send", message: { text: "", files: [] }, answers: [], questions: [],
+    channel: "popup", action: "send", summary: "",
   };
   const sessions = shallowRef(indexHistorySessions([entry]));
   const { token } = sessions.value.requests[0];

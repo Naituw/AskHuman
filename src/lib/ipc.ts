@@ -28,7 +28,10 @@ import type {
   AgentMode,
   AgentModeStatus,
   HistoryEntry,
+  HistoryEntryResponse,
   HistoryInit,
+  HistoryListResponse,
+  HistorySearchResponse,
   HistorySessionTitleRequest,
   HistorySessionTitleResult,
   HistoryTitleTimeline,
@@ -627,6 +630,15 @@ export const getHistory = (project: string | null, all: boolean) =>
 
 export const getHistoryProjects = () =>
   invoke<ProjectInfo[]>("get_history_projects");
+
+export const historyList = (words?: string[]) =>
+  invoke<HistoryListResponse>("history_list", { words });
+
+export const historySearch = (revision: string, words: string[]) =>
+  invoke<HistorySearchResponse>("history_search", { revision, words });
+
+export const historyEntry = (revision: string, id: string) =>
+  invoke<HistoryEntryResponse>("history_entry", { revision, id });
 
 export const historyCount = () => invoke<number>("history_count");
 

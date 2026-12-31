@@ -1214,6 +1214,64 @@ export interface HistoryEntry {
   remote?: RemoteHistory | null;
 }
 
+export interface HistoryListAttachmentSummary {
+  question: number;
+  reply: number;
+  questionExts: string[];
+  replyExts: string[];
+}
+
+export interface HistoryListRemote {
+  hostId: string;
+  hostName: string;
+  hostIcon?: string | null;
+  outcome: RemoteOutcome;
+  by?: string | null;
+}
+
+export interface HistoryListEntry {
+  id: string;
+  timestampMs: number;
+  project: string;
+  source: string;
+  agentKind?: string | null;
+  agentSessionId?: string | null;
+  sessionTitle?: string | null;
+  mcpInstanceId?: string | null;
+  channel: string;
+  deviceName?: string;
+  platform?: IosPhone["platform"];
+  action: ChannelAction;
+  summary: string;
+  async?: boolean;
+  awayReport?: boolean;
+  noteDelivery?: NoteDelivery | null;
+  /** Present only on cancel entries carrying a draft: false = waiting, true = claimed. */
+  draftClaimed?: boolean | null;
+  remote?: HistoryListRemote | null;
+  attachments?: HistoryListAttachmentSummary | null;
+}
+
+export interface HistoryListResponse {
+  revision: string;
+  projects: ProjectInfo[];
+  entries: HistoryListEntry[];
+  /** Parallel to normalized non-empty `words`. Each array lists indices into `entries`. Empty when `words` is empty. */
+  hitsByWord: number[][];
+}
+
+export interface HistorySearchResponse {
+  revision: string;
+  stale: boolean;
+  hitsByWord: number[][];
+}
+
+export interface HistoryEntryResponse {
+  revision: string;
+  stale: boolean;
+  entry: HistoryEntry | null;
+}
+
 /** How a request another Mac asked ended, as this Mac learned it. */
 export type RemoteOutcome = "answered" | "answeredElsewhere" | "cancelled" | "expired" | "ended";
 

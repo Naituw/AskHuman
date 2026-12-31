@@ -4,7 +4,7 @@
 // the user replied with. Facts are computed once per loaded entry; the filter, the suffix counts and the
 // list badge all read those, so typing in the search box never re-parses paths.
 
-import type { HistoryEntry } from "./types";
+import type { HistoryEntry, HistoryListAttachmentSummary } from "./types";
 
 /** Which attachments a condition looks at. */
 export type AttachmentSource = "all" | "question" | "reply";
@@ -69,6 +69,11 @@ function distinctExts(names: readonly string[]): string[] {
   return [...new Set(names.map(extensionOf))];
 }
 
+export function attachmentFactsFromSummary(summary?: HistoryListAttachmentSummary | null): AttachmentFacts {
+  if (!summary || (!summary.question && !summary.reply)) return NO_ATTACHMENTS;
+  return { ...summary, allExts: [...new Set([...summary.questionExts, ...summary.replyExts])] };
+}
+
 export function attachmentFactsOf(entry: HistoryEntry): AttachmentFacts {
   const questionNames = (entry.message?.files ?? []).map((file) => file.name || file.path);
   const replyNames: string[] = [];
@@ -77,15 +82,12 @@ export function attachmentFactsOf(entry: HistoryEntry): AttachmentFacts {
   }
   for (const file of entry.noteReply?.attachments ?? []) replyNames.push(file.name || file.path);
   if (!questionNames.length && !replyNames.length) return NO_ATTACHMENTS;
-  const questionExts = distinctExts(questionNames);
-  const replyExts = distinctExts(replyNames);
-  return {
+  return attachmentFactsFromSummary({
     question: questionNames.length,
     reply: replyNames.length,
-    questionExts,
-    replyExts,
-    allExts: [...new Set([...questionExts, ...replyExts])],
-  };
+    questionExts: distinctExts(questionNames),
+    replyExts: distinctExts(replyNames),
+  });
 }
 
 /**
@@ -149,7 +151,7 @@ function compareOptions(a: AttachmentExtOption, b: AttachmentExtOption): number 
  * no entry in scope carries stays listed at zero so it can still be unselected.
  */
 export function attachmentFacet(
-  entries: readonly HistoryEntry[],
+  entries: readonly { id: string }[],
   index: ReadonlyMap<string, AttachmentFacts>,
   source: AttachmentSource,
   selected: readonly string[]

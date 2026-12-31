@@ -44,10 +44,9 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 vi.mock("@crabnebula/tauri-plugin-drag", () => ({ startDrag: vi.fn() }));
-vi.mock("../../lib/ipc", () => ({
+vi.mock("../../lib/ipc", async () => ({
   historyInit: async () => ({ theme: "light", lang: "en", project: "", projectName: "" }),
-  getHistory: mocks.read,
-  getHistoryProjects: async () => [],
+  ...(await import("./testHistoryAdapter")).createHistoryAdapter(mocks.read),
   resolveHistorySessionTitles: async () => [],
   resolveHistoryTitleTimelines: async () => [],
   localImageCreateScope: async () => "scope",
@@ -119,6 +118,7 @@ it("keeps native geometry while waiting for the current owner's panel and find i
   expect(geometry).toContain("grid-template-columns: 600px 6px minmax(0, 1fr)");
   await view.findAll(".entry")[1].trigger("click");
   await flushPromises();
+  expect(mocks.close).toHaveBeenCalledOnce();
   await toggleAttachment();
   const mod = desktopPlatform === "mac" ? { metaKey: true } : { ctrlKey: true };
   window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", cancelable: true, ...mod }));
@@ -138,7 +138,17 @@ it("keeps native geometry while waiting for the current owner's panel and find i
   expect(option.element.disabled).toBe(false);
   await view.get(".popup-find-scope").setValue("attachment");
   await flushPromises();
-  expect(document.activeElement).toBe(view.get(".attachment-preview .popup-find-input").element);
+  const panel = view.get(".attachment-preview").element;
+  const panelInput = view.get(".attachment-preview .popup-find-input").element;
+  expect(document.activeElement).toBe(panelInput);
+
+  mocks.read.mockResolvedValueOnce([entry("new"), entry("first"), entry("second")]);
+  mocks.listeners.get("history-updated")!({ payload: null });
+  await flushPromises();
+  expect(view.get(".attachment-preview").element).toBe(panel);
+  expect(view.get(".attachment-preview-name").text()).toBe("second.txt");
+  expect(document.activeElement).toBe(panelInput);
+  expect(mocks.close).toHaveBeenCalledOnce();
 });
 
 it("keeps the list collapsed until the native inside preview finishes closing", async () => {

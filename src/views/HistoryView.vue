@@ -7,8 +7,9 @@ import { applyLanguage } from "../i18n";
 import {
   clearAllHistory,
   deleteHistoryEntries,
-  getHistory,
-  getHistoryProjects,
+  historyEntry,
+  historyList,
+  historySearch,
   historyInit,
   openConsoleTarget,
   openPath,
@@ -19,6 +20,8 @@ import {
 import type {
   AgentKind,
   HistoryEntry,
+  HistoryEntryResponse,
+  HistoryListEntry,
   HistoryOpenRequest,
   HistorySessionGroup,
   ProjectInfo,
@@ -35,6 +38,7 @@ import {
   indexHistorySessions,
   matchesHistorySession,
   reconcileHistoryEntries,
+  sameHistoryValue,
   shortSessionId,
 } from "../lib/history";
 import HistoryDetail from "../components/HistoryDetail.vue";
@@ -85,7 +89,9 @@ const currentProjectName = ref("");
 const projects = shallowRef<ProjectInfo[]>([]);
 const selected = ref<string>(ALL);
 const selectedSession = ref(ALL_HISTORY_SESSIONS);
-const entries = shallowRef<HistoryEntry[]>([]);
+const entries = shallowRef<HistoryListEntry[]>([]);
+const revision = ref<string | null>(null);
+const activeDetail = shallowRef<HistoryEntry | null>(null);
 const activeId = ref<string | null>(null);
 const loading = ref(true);
 const query = ref("");
@@ -122,9 +128,38 @@ const pendingDeleteScopeKind = ref<null | "search" | "session" | "project">(null
 let queuedOpenRequest: HistoryOpenRequest | null = null;
 let noticeTimer: ReturnType<typeof setTimeout> | null = null;
 
-const keywords = computed(() =>
-  query.value.trim().toLowerCase().split(/\s+/).filter(Boolean)
-);
+function wordsOf(text: string) {
+  return text.trim().toLowerCase().split(/\s+/).filter(Boolean);
+}
+
+const keywords = computed(() => wordsOf(query.value));
+const searchWords = computed(() => keywords.value.join(" "));
+const emptySearch = { words: [] as string[], bodyHits: new Map<string, Set<string>>() };
+const settledSearch = shallowRef(emptySearch);
+const bodySearchPending = computed(() => searchWords.value !== settledSearch.value.words.join(" "));
+let bodySearchSeq = 0;
+
+// Indices belong to just one snapshot. Only publish the words once their matching IDs are ready.
+function settleBodySearch(words: string[], hitsByWord: number[][]) {
+  bodySearchSeq++;
+  const snapshot = entries.value;
+  settledSearch.value = words.length ? {
+    words,
+    bodyHits: new Map(words.map((word, i) => [word, new Set(hitsByWord[i].map(index => snapshot[index].id))])),
+  } : emptySearch;
+}
+
+watch(searchWords, async text => {
+  if (!text) return settleBodySearch([], []);
+  const seq = ++bodySearchSeq;
+  const rev = revision.value;
+  if (rev === null || !bodySearchPending.value) return;
+  const words = keywords.value;
+  const result = await historySearch(rev, words);
+  if (disposed || seq !== bodySearchSeq || rev !== revision.value) return;
+  if (result.stale || result.revision !== rev) return reloadStale();
+  settleBodySearch(words, result.hitsByWord);
+}, { flush: "sync" });
 
 function agentLabel(kind: string): string {
   if (!kind) return "";
@@ -298,12 +333,15 @@ const sessionEntries = computed(() => {
 const formatter = computed(() => dateFormatter(locale.value));
 const rows = computed<ReturnType<typeof buildHistoryRows>>(previous => buildHistoryRows(entries.value, previous));
 const attachmentIndex = computed(() => new Map(Array.from(rows.value, ([id, row]) => [id, row.facts])));
-const pattern = computed(() => highlightPattern(keywords.value));
+const pattern = computed(() => highlightPattern(settledSearch.value.words));
 const labels = computed(() => indexLabels(rows.value, t));
 const titles = computed(() => indexTitles(entries.value, sessionTitles.value, titleTimelines.value));
-const search = computed(() => keywords.value.length
-  ? searchHistory(sessionEntries.value, keywords.value, rows.value, labels.value, titles.value)
-  : { entries: sessionEntries.value, aliases: new Map<string, string>() });
+const search = computed(() => {
+  const { words, bodyHits } = settledSearch.value;
+  return words.length
+    ? searchHistory(sessionEntries.value, words, rows.value, labels.value, titles.value, bodyHits)
+    : { entries: sessionEntries.value, aliases: new Map<string, string>() };
+});
 const searchedEntries = computed(() => search.value.entries);
 const aliasHits = computed(() => search.value.aliases);
 
@@ -337,6 +375,7 @@ const includeSessions = computed(() =>
   keywords.value.length > 0 && selectedSession.value === ALL_HISTORY_SESSIONS && !attachActive.value
 );
 const awaitingTitles = computed(() => includeSessions.value && titleSearchPending.value);
+const searchPending = computed(() => bodySearchPending.value || awaitingTitles.value);
 const sessionRows = computed(() =>
   includeSessions.value
     ? sessionRowsOf({
@@ -401,9 +440,8 @@ const scopeConfirmDesc = computed(() => {
 
 const { list, positions, range, visible, vMeasure, onScroll, scrollToIndex } = useHistoryVirtualList(filteredEntries, entries);
 const activeIndex = computed(() => activeId.value === null ? undefined : positions.value.get(activeId.value));
-const activeEntry = computed(() => activeIndex.value === undefined ? null : filteredEntries.value[activeIndex.value]);
 const activeSessionTitle = computed(() => {
-  const entry = activeEntry.value;
+  const entry = activeDetail.value;
   return entry ? sessionTitles.value[historyPartitionOf(entry).token] ?? "" : "";
 });
 
@@ -438,7 +476,7 @@ const detailRef = ref<HTMLElement | null>(null);
 const panelRef = shallowRef<InstanceType<typeof AttachmentPreviewPanel> | null>(null);
 const panelReady = computed(() => panelRef.value !== null);
 const preview = provideHistoryPreview(
-  useHistoryPreview({ entry: activeEntry, blocked: computed(() => confirmKind.value !== null), contentRef: detailRef, panelReady })
+  useHistoryPreview({ entry: activeDetail, blocked: computed(() => confirmKind.value !== null), contentRef: detailRef, panelReady })
 );
 provideAttachmentPanel(preview.panel);
 // ⌘F searches the record, or the attachment on show, whichever the reader last worked in.
@@ -474,7 +512,7 @@ const shellStyle = computed(() => {
 });
 const mainStyle = computed(() => frozenMainStyle(previewTransition.value));
 
-function rowTitleOf(entry: HistoryEntry): string {
+function rowTitleOf(entry: HistoryListEntry): string {
   const row = rows.value.get(entry.id)!;
   return aliasHits.value.get(entry.id) ?? (row.recorded || sessionTitles.value[row.token] || "");
 }
@@ -529,6 +567,27 @@ watch(filteredEntries, (list) => {
   if (activeIndex.value === undefined) activeId.value = list[0]?.id ?? null;
 });
 
+// Release the old preview owner synchronously. Batch the fetch with any selection change caused by a new list.
+watch(activeId, () => { activeDetail.value = null; }, { flush: "sync" });
+
+let detailSeq = 0;
+const detailRequests = new Map<string, Promise<HistoryEntryResponse>>();
+watch(() => [activeId.value, revision.value] as const, async ([id, rev]) => {
+  const seq = ++detailSeq;
+  if (id === null || rev === null || activeIndex.value === undefined) return;
+  const key = JSON.stringify([rev, id]);
+  let request = detailRequests.get(key);
+  if (!request) {
+    request = historyEntry(rev, id).finally(() => detailRequests.delete(key));
+    detailRequests.set(key, request);
+  }
+  const result = await request;
+  if (disposed || seq !== detailSeq || rev !== revision.value || id !== activeId.value) return;
+  if (result.stale || result.revision !== rev) return reloadStale();
+  if (!sameHistoryValue(activeDetail.value, result.entry)) activeDetail.value = result.entry;
+  if (!result.entry) reloadStale();
+});
+
 watch([query, selected, selectedSession, period, attachFilter], () => scrollToIndex(0));
 
 watch(sessionGroups, (groups) => {
@@ -564,7 +623,7 @@ async function searchTitleHistory() {
 
 // Typing is not worth a search for every letter.
 watch(
-  () => keywords.value.join(" "),
+  searchWords,
   (words) => {
     clearTimeout(titleSearchTimer);
     titleSearchSeq++;
@@ -574,7 +633,8 @@ watch(
       return;
     }
     titleSearchTimer = setTimeout(() => void searchTitleHistory(), 150);
-  }
+  },
+  { flush: "sync" }
 );
 
 /** Show every request of one session, whatever title it had: the way out of a search that found only part of it. */
@@ -599,8 +659,17 @@ let loadSeq = 0;
 let opening = false;
 let reloadAfterOpen = false;
 let initializing = true;
-// An edit followed by Clear still overrides a pending channel's default search.
+let reloading = false;
+let staleRevision: string | null = null;
+
+function reloadStale() {
+  // A list already in flight may be the new revision we need.
+  if (reloading) staleRevision = revision.value;
+  else void reload();
+}
+
 const timeRevision = ref(0);
+// An edit followed by Clear still overrides a pending channel's default search.
 let queryRevision = 0;
 watch(query, () => { queryRevision++; }, { flush: "sync" });
 
@@ -613,28 +682,58 @@ async function reload(request?: HistoryOpenRequest, initial = false) {
   // On first open the reader may already have typed during historyInit.
   const queryAtOpen = initial ? 0 : queryRevision;
   const filterAtOpen = attachFilter.value;
+  function snapshotQuery() {
+    if (!request || queryRevision !== queryAtOpen) return query.value;
+    const target = request.keep ? null : request.target;
+    return target?.type === "channel" ? channelName(target.channel) : "";
+  }
   opening = !!request;
+  reloading = true;
   try {
     // A file change during an open can be the arrival of the very session being requested.
     // Keep the request and publish only the snapshot taken after the last queued change.
-    do {
+    snapshot: while (true) {
       reloadAfterOpen = false;
-      const [nextProjects, nextEntries] = await Promise.all([getHistoryProjects(), getHistory(null, true)]);
+      staleRevision = null;
+      let words = wordsOf(snapshotQuery());
+      const next = await historyList(words);
       if (seq !== loadSeq) return;
       if (reloadAfterOpen) continue;
-      projects.value = nextProjects;
-      entries.value = reconcileHistoryEntries(entries.value, nextEntries);
+
+      // An edit can also arrive during the search itself. Never publish indices from another revision.
+      let hits = next.hitsByWord;
+      let latest = wordsOf(snapshotQuery());
+      while (words.join(" ") !== latest.join(" ")) {
+        words = latest;
+        if (!words.length) {
+          hits = [];
+          break;
+        }
+        const result = await historySearch(next.revision, words);
+        if (seq !== loadSeq) return;
+        if (reloadAfterOpen || result.stale || result.revision !== next.revision) continue snapshot;
+        hits = result.hitsByWord;
+        latest = wordsOf(snapshotQuery());
+      }
+      if (next.revision === staleRevision) continue;
+      projects.value = next.projects;
+      entries.value = reconcileHistoryEntries(entries.value, next.entries);
+      settleBodySearch(words, hits);
+      revision.value = next.revision;
       timeRevision.value++;
-    } while (reloadAfterOpen);
-    if (request) {
-      if (!initial && attachFilter.value === filterAtOpen) attach.reset();
-      applyOpenRequest(request, queryRevision === queryAtOpen);
+      if (request) {
+        if (!initial && attachFilter.value === filterAtOpen) attach.reset();
+        query.value = snapshotQuery();
+        applyOpenRequest(request);
+      }
+      break;
     }
     void refreshTitles("entries");
     if (!request && keywords.value.length) void searchTitleHistory();
   } finally {
     if (seq === loadSeq) {
       opening = false;
+      reloading = false;
       loading.value = false;
     }
   }
@@ -696,7 +795,7 @@ function toggleCleanupMenu() {
   menuOpen.value = !menuOpen.value;
 }
 
-function applyOpenRequest(request: HistoryOpenRequest, resetQuery: boolean) {
+function applyOpenRequest(request: HistoryOpenRequest) {
   if (request.project != null) {
     currentProject.value = request.project;
     currentProjectName.value = projectName(request.project);
@@ -717,7 +816,6 @@ function applyOpenRequest(request: HistoryOpenRequest, resetQuery: boolean) {
       }
     }
   }
-  if (resetQuery) query.value = target?.type === "channel" ? channelName(target.channel) : "";
   activeId.value = filteredEntries.value[0]?.id ?? null;
   scrollToIndex(0);
 }
@@ -738,6 +836,7 @@ function askClear(kind: "scope" | "all") {
   scopeMenuOpen.value = false;
   deleteError.value = "";
   if (kind === "scope") {
+    if (bodySearchPending.value) return;
     pendingDeleteIds.value = cleanupScopeEntries.value.map((entry) => entry.id);
     if (!pendingDeleteIds.value.length) return;
     const scopeKind = cleanupScopeKind.value;
@@ -827,7 +926,7 @@ const rowMenuMarkTarget = computed(() => {
   };
 });
 
-function openEntryMenu(event: MouseEvent, e: HistoryEntry) {
+function openEntryMenu(event: MouseEvent, e: HistoryListEntry) {
   event.preventDefault();
   const partition = historyPartitionOf(e);
   const token = partition.ref.type === "unbound" ? null : partition.token;
@@ -1176,7 +1275,7 @@ onBeforeUnmount(() => {
               <button
                 v-if="showScopeCleanup"
                 type="button"
-                :disabled="cleanupScopeEntries.length === 0"
+                :disabled="bodySearchPending || cleanupScopeEntries.length === 0"
                 @click="askClear('scope')"
               >
                 {{ scopeCleanupLabel }}
@@ -1240,7 +1339,7 @@ onBeforeUnmount(() => {
           v-else-if="filteredEntries.length || sessionRows.length"
           ref="list"
           class="entry-list"
-          :aria-busy="awaitingTitles || undefined"
+          :aria-busy="searchPending || undefined"
           tabindex="0"
           :aria-label="t('history.title')"
           @scroll.passive="onScroll"
@@ -1334,11 +1433,11 @@ onBeforeUnmount(() => {
         </ul>
         <div
           v-else-if="isSearching || selectedSession !== ALL_HISTORY_SESSIONS"
-          :class="awaitingTitles ? 'history-loading' : 'empty'"
+          :class="searchPending ? 'history-loading' : 'empty'"
         >
-          <span v-if="awaitingTitles" role="status" aria-busy="true">{{ t("common.loading") }}</span>
+          <span v-if="searchPending" role="status" aria-busy="true">{{ t("common.loading") }}</span>
           <p v-else class="empty-title">{{ t("history.searchEmpty") }}</p>
-          <p v-show="!awaitingTitles" class="empty-hint">
+          <p v-show="!searchPending" class="empty-hint">
             {{ attachActive ? t("history.searchEmptyHintAttach") : t("history.searchEmptyHint") }}
           </p>
           <button v-if="attachActive" type="button" class="empty-action" @click="attach.clear">
@@ -1352,7 +1451,7 @@ onBeforeUnmount(() => {
 
         <!-- Right detail: the record, under the bar that searches it -->
         <div class="detail-column">
-          <div v-if="activeEntry && recordFind.findActive.value && recordFind.findScope.value === 'question'" class="detail-find">
+          <div v-if="activeDetail && recordFind.findActive.value && recordFind.findScope.value === 'question'" class="detail-find">
             <FindBar
               :find="recordFind"
               :preview-open="panelShown"
@@ -1368,12 +1467,15 @@ onBeforeUnmount(() => {
             @find-frame-key="preview.onFindFrameKey"
           >
             <HistoryDetail
-              v-if="activeEntry"
-              :key="activeEntry.id"
-              :entry="activeEntry"
+              v-if="activeDetail"
+              :key="activeDetail.id"
+              :entry="activeDetail"
               :session-title="activeSessionTitle"
               @session-id-copied="onDetailSessionIdCopied"
             />
+            <div v-else-if="activeId !== null" class="select-hint" role="status" aria-busy="true">
+              {{ t("common.loading") }}
+            </div>
             <div v-else-if="!loading" class="select-hint">{{ t("history.selectHint") }}</div>
           </div>
         </div>
