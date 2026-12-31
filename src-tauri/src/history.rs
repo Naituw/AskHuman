@@ -568,12 +568,114 @@ fn compact_slack(limit: usize) -> usize {
     }
 }
 
+/// A request can take any matching unclaimed draft except one on its own entry.
+#[derive(Default)]
+enum UnclaimedDrafts {
+    #[default]
+    None,
+    OnlyEntryId(String),
+    MultipleDistinctIds,
+}
+
+impl UnclaimedDrafts {
+    fn record(&mut self, entry_id: &str) {
+        match self {
+            Self::None => *self = Self::OnlyEntryId(entry_id.to_owned()),
+            Self::OnlyEntryId(id) if id.as_str() != entry_id => *self = Self::MultipleDistinctIds,
+            _ => {}
+        }
+    }
+
+    fn has_other_than(&self, request_id: &str) -> bool {
+        match self {
+            Self::None => false,
+            Self::OnlyEntryId(id) => id != request_id,
+            Self::MultipleDistinctIds => true,
+        }
+    }
+}
+
+#[derive(Default)]
+struct DraftBucket<C> {
+    unclaimed: UnclaimedDrafts,
+    claimed_by: HashMap<String, C>,
+}
+
+#[derive(Default)]
+struct DraftIndex<C> {
+    by_session: HashMap<String, HashMap<String, DraftBucket<C>>>,
+}
+
+impl<C: Copy + Default + Ord> DraftIndex<C> {
+    fn record(&mut self, entry: &HistoryEntry, position: C) {
+        let Some(draft) = &entry.draft else {
+            return;
+        };
+        let Some(DraftKey {
+            session_key: Some(session),
+            fingerprint,
+        }) = &draft.key
+        else {
+            return;
+        };
+        let bucket = self
+            .by_session
+            .entry(session.clone())
+            .or_default()
+            .entry(fingerprint.clone())
+            .or_default();
+        if let Some(id) = &draft.claimed_by {
+            // Snapshots keep the last append even when timestamps run backwards.
+            // Writers store only presence, so all positions there are ().
+            bucket
+                .claimed_by
+                .entry(id.clone())
+                .and_modify(|old| *old = (*old).max(position))
+                .or_insert(position);
+        } else {
+            bucket.unclaimed.record(&entry.id);
+        }
+    }
+
+    fn get(&self, session_key: &str, fingerprint: &str) -> Option<&DraftBucket<C>> {
+        self.by_session.get(session_key)?.get(fingerprint)
+    }
+}
+
+#[derive(Default)]
 struct WriterIndex {
     fingerprint: String,
     valid_count: usize,
     ids: HashSet<String>,
+    drafts: DraftIndex<()>,
     ends_with_newline: bool,
     is_empty: bool,
+}
+
+impl WriterIndex {
+    fn from_entries(
+        fingerprint: String,
+        ends_with_newline: bool,
+        is_empty: bool,
+        entries: impl Iterator<Item = HistoryEntry>,
+    ) -> Self {
+        let mut index = Self {
+            fingerprint,
+            ends_with_newline,
+            is_empty,
+            ..Self::default()
+        };
+        for entry in entries {
+            index.record(entry);
+        }
+        index
+    }
+
+    fn record(&mut self, entry: HistoryEntry) {
+        self.valid_count += 1;
+        self.drafts.record(&entry, ());
+        self.ids.insert(entry.id);
+    }
 }
 
 static WRITER_INDEX: LazyLock<Mutex<HashMap<PathBuf, WriterIndex>>> = LazyLock::new(Mutex::default);
@@ -597,11 +699,9 @@ fn load_writer_index(path: &Path) -> io::Result<WriterIndex> {
     let Some(fp) = current_fp else {
         lock_writer_index().remove(path);
         return Ok(WriterIndex {
-            fingerprint: String::new(),
-            valid_count: 0,
-            ids: HashSet::new(),
             ends_with_newline: true,
             is_empty: true,
+            ..WriterIndex::default()
         });
     };
     if let Some(cached) = lock_writer_index().remove(path) {
@@ -609,23 +709,13 @@ fn load_writer_index(path: &Path) -> io::Result<WriterIndex> {
             return Ok(cached);
         }
     }
-    // Strict open + UTF-8 read on cache miss: invalid UTF-8 fails without touching disk.
-    let file = std::fs::File::open(path)?;
-    let revision = fingerprint(&file.metadata()?, generation)?;
-    let text = io::read_to_string(file)?;
-    let mut valid_count = 0usize;
-    let mut ids = HashSet::new();
-    for entry in parse_lines(&text).flatten() {
-        valid_count += 1;
-        ids.insert(entry.id);
-    }
-    Ok(WriterIndex {
-        fingerprint: revision,
-        valid_count,
-        ids,
-        ends_with_newline: text.ends_with('\n'),
-        is_empty: text.is_empty(),
-    })
+    let (revision, text) = read_revision(path, generation)?;
+    Ok(WriterIndex::from_entries(
+        revision,
+        text.ends_with('\n'),
+        text.is_empty(),
+        parse_lines(&text).flatten(),
+    ))
 }
 
 fn record_at(path: &Path, entry: HistoryEntry, limit: u32) -> io::Result<()> {
@@ -687,8 +777,7 @@ fn record_at(path: &Path, entry: HistoryEntry, limit: u32) -> io::Result<()> {
     harden(path);
     let next_gen = note_write(path);
     index.fingerprint = fingerprint(&file.metadata()?, next_gen)?;
-    index.valid_count += 1;
-    index.ids.insert(entry.id);
+    index.record(entry);
     index.ends_with_newline = true;
     index.is_empty = false;
     lock_writer_index().insert(path.to_path_buf(), index);
@@ -725,37 +814,97 @@ fn attach_draft_at(path: &Path, id: &str, draft: HistoryDraft) -> bool {
 fn claim_draft_at(
     path: &Path,
     session_key: &str,
-    fingerprint: &str,
+    question_fingerprint: &str,
     request_id: &str,
 ) -> Option<HistoryDraft> {
-    let mut lines = read_for_update(path).ok()?;
+    let meta = match path.metadata() {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            lock_writer_index().remove(path);
+            return None;
+        }
+        Err(_) => return None,
+    };
+    let (generation, fp, snapshot) = {
+        let cache = lock_cache(&CACHE);
+        let generation = cache.generation(path);
+        let fp = fingerprint(&meta, generation).ok()?;
+        let snapshot = cache
+            .snapshots
+            .get(path)
+            .filter(|snapshot| snapshot.revision == fp)
+            .cloned();
+        (generation, fp, snapshot)
+    };
+    let mut writer_matched = false;
+    if let Some(snapshot) = snapshot {
+        let bucket = snapshot.drafts.get(session_key, question_fingerprint)?;
+        if let Some(&(_, sorted_idx)) = bucket.claimed_by.get(request_id) {
+            return snapshot.entries[sorted_idx].draft.clone();
+        }
+        if !bucket.unclaimed.has_other_than(request_id) {
+            return None;
+        }
+    } else if let Some(index) = lock_writer_index()
+        .get(path)
+        .filter(|index| index.fingerprint == fp)
+    {
+        let bucket = index.drafts.get(session_key, question_fingerprint)?;
+        if !bucket.claimed_by.contains_key(request_id)
+            && !bucket.unclaimed.has_other_than(request_id)
+        {
+            return None;
+        }
+        writer_matched = true;
+    }
+
+    // A possible claim always needs the complete, locked file, including malformed lines.
+    let (revision, text) = read_revision(path, generation).ok()?;
+    let ends_with_newline = text.ends_with('\n');
+    let is_empty = text.is_empty();
+    let mut lines = parse_for_update(&text);
+    drop(text);
     let belongs = |draft: &HistoryDraft| {
         draft.key.as_ref().is_some_and(|key| {
-            key.session_key.as_deref() == Some(session_key) && key.fingerprint == fingerprint
+            key.session_key.as_deref() == Some(session_key)
+                && key.fingerprint == question_fingerprint
         })
     };
     // Entries are in append order: the newest one comes last.
-    if let Some(draft) = lines
+    let replay = lines
         .iter()
         .flatten()
         .rev()
         .filter_map(|entry| entry.draft.as_ref())
         .find(|draft| belongs(draft) && draft.claimed_by.as_deref() == Some(request_id))
-    {
-        return Some(draft.clone());
+        .cloned();
+    if replay.is_none() {
+        if let Some(draft) = lines
+            .iter_mut()
+            .flatten()
+            .rev()
+            .filter(|entry| entry.id != request_id)
+            .filter_map(|entry| entry.draft.as_mut())
+            .find(|draft| belongs(draft) && draft.claimed_by.is_none())
+        {
+            draft.claimed_by = Some(request_id.to_string());
+            let claimed = draft.clone();
+            write_lines_at(path, &lines, usize::MAX).ok()?;
+            return Some(claimed);
+        }
     }
-    let entry = lines.iter_mut().flatten().rev().find(|entry| {
-        entry.id != request_id
-            && entry
-                .draft
-                .as_ref()
-                .is_some_and(|draft| belongs(draft) && draft.claimed_by.is_none())
-    })?;
-    let draft = entry.draft.as_mut()?;
-    draft.claimed_by = Some(request_id.to_string());
-    let claimed = draft.clone();
-    write_lines_at(path, &lines, usize::MAX).ok()?;
-    Some(claimed)
+
+    // Reuse the strict read on a miss or replay without retaining draft contents.
+    if !(writer_matched && revision == fp) && lock_cache(&CACHE).generation(path) == generation {
+        let index = WriterIndex::from_entries(
+            revision,
+            ends_with_newline,
+            is_empty,
+            lines.into_iter().flatten(),
+        );
+        lock_writer_index().insert(path.to_path_buf(), index);
+    }
+    replay
 }
 
 /// Whether the entry records a reply to one of this Mac's own requests. What another Mac asked and this one only
@@ -1137,9 +1286,13 @@ thread_local! {
 type HistoryLine = Result<HistoryEntry, String>;
 
 fn read_for_update(path: &Path) -> io::Result<Vec<HistoryLine>> {
-    Ok(parse_lines(&read_text_strict_at(path)?)
+    Ok(parse_for_update(&read_text_strict_at(path)?))
+}
+
+fn parse_for_update(text: &str) -> Vec<HistoryLine> {
+    parse_lines(text)
         .map(|line| line.map_err(str::to_owned))
-        .collect())
+        .collect()
 }
 
 fn write_lines_at(path: &Path, lines: &[HistoryLine], limit: usize) -> io::Result<usize> {
@@ -1162,6 +1315,13 @@ fn write_lines_at(path: &Path, lines: &[HistoryLine], limit: usize) -> io::Resul
     }
     write_bytes_at(path, &bytes)?;
     Ok(count.min(limit))
+}
+
+/// Take the revision from the open file so a concurrent rename cannot label new data as old.
+fn read_revision(path: &Path, generation: u64) -> io::Result<(String, String)> {
+    let file = std::fs::File::open(path)?;
+    let revision = fingerprint(&file.metadata()?, generation)?;
+    Ok((revision, io::read_to_string(file)?))
 }
 
 /// The local generation distinguishes writes even when the filesystem repeats its metadata.
@@ -1195,6 +1355,7 @@ pub(crate) struct HistorySnapshot {
     pub(crate) own_sessions: Vec<OwnSessionSummary>,
     has_own_agent_origin: bool,
     id_index: HashMap<String, usize>,
+    drafts: DraftIndex<(usize, usize)>,
     attachments: HashMap<String, Vec<FileAttachment>>,
 }
 
@@ -1214,24 +1375,27 @@ impl HistorySnapshot {
         let mut attachments = HashMap::with_capacity(entries.len());
         let mut ordered: Vec<_> = entries
             .into_iter()
-            .map(|entry| {
+            .enumerate()
+            .map(|(append_idx, entry)| {
                 let mut files = entry.message.files.clone();
                 if let Some(reply) = &entry.note_reply {
                     files.extend_from_slice(&reply.attachments);
                 }
                 let first = attachments.insert(entry.id.clone(), files).is_none();
-                (first, entry)
+                (append_idx, first, entry)
             })
             .collect();
-        ordered.sort_by_key(|(_, entry)| std::cmp::Reverse(entry.timestamp_ms));
+        ordered.sort_by_key(|(_, _, entry)| std::cmp::Reverse(entry.timestamp_ms));
         let mut id_index = HashMap::with_capacity(ordered.len());
+        let mut drafts = DraftIndex::default();
         let entries: Vec<_> = ordered
             .into_iter()
             .enumerate()
-            .map(|(i, (first, entry))| {
+            .map(|(i, (append_idx, first, entry))| {
                 if first {
                     id_index.insert(entry.id.clone(), i);
                 }
+                drafts.record(&entry, (append_idx, i));
                 entry
             })
             .collect();
@@ -1261,6 +1425,7 @@ impl HistorySnapshot {
             own_sessions,
             has_own_agent_origin,
             id_index,
+            drafts,
             attachments,
         }
     }
@@ -1336,10 +1501,7 @@ fn read_snapshot(path: &Path, cache: &mut SnapshotCache) -> io::Result<Arc<Histo
             return Ok(Arc::clone(snapshot));
         }
     }
-    // Take the revision from the open file so a concurrent rename cannot label new data as old.
-    let file = std::fs::File::open(path)?;
-    let revision = fingerprint(&file.metadata()?, generation)?;
-    let text = io::read_to_string(file)?;
+    let (revision, text) = read_revision(path, generation)?;
     let snapshot = Arc::new(HistorySnapshot::parse(revision, &text));
     cache
         .snapshots
@@ -1888,6 +2050,277 @@ mod tests {
         let mut cancelled = cancel_entry(id, ts);
         cancelled.draft = Some(draft_of(Some("sid:a"), "f", id));
         cancelled
+    }
+
+    fn claimed_entry(id: &str, ts: i64, request_id: &str) -> HistoryEntry {
+        let mut row = with_draft(id, ts);
+        row.draft.as_mut().unwrap().claimed_by = Some(request_id.into());
+        row
+    }
+
+    #[test]
+    fn warm_claim_misses_and_snapshot_replays_do_not_parse() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        let check = |session: &str, key: &str, id: &str, expected: Option<&str>| {
+            let generation = lock_cache(&CACHE).generation(&path);
+            let before = PARSES.get();
+            let result = claim_draft_at(&path, session, key, id);
+            assert_eq!(PARSES.get() - before, 0, "{session} {key} {id}");
+            assert_eq!(lock_cache(&CACHE).generation(&path), generation);
+            assert_eq!(
+                result
+                    .as_ref()
+                    .map(|draft| draft.answers[0].user_input.as_deref().unwrap()),
+                expected
+            );
+        };
+
+        check("sid:a", "f", "missing", None);
+        record_at(&path, with_draft("self", 90), 100);
+        assert!(!lock_cache(&CACHE).snapshots.contains_key(&path));
+        check("sid:a", "absent", "r", None);
+        check("sid:a", "f", "self", None);
+        invalidate_snapshot(&path);
+        let before = PARSES.get();
+        assert!(claim_draft_at(&path, "sid:b", "f", "r").is_none());
+        assert_eq!(PARSES.get() - before, 1);
+        assert!(lock_writer_index().contains_key(&path));
+        assert!(!lock_cache(&CACHE).snapshots.contains_key(&path));
+        check("sid:b", "f", "r", None);
+        check("sid:a", "f", "self", None);
+
+        snapshot_for_window(&path);
+        lock_writer_index().remove(&path);
+        check("sid:a", "absent", "r", None);
+        check("sid:a", "f", "self", None);
+        claim_draft_at(&path, "sid:a", "f", "r").unwrap();
+        // A cold replay also primes the writer for subsequent misses.
+        claim_draft_at(&path, "sid:a", "f", "r").unwrap();
+        assert!(lock_writer_index().contains_key(&path));
+        check("sid:a", "f", "other", None);
+
+        // The latest append is neither the first nor the last entry in timestamp order.
+        record_at(&path, claimed_entry("middle", 1, "r"), 100);
+        record_at(&path, claimed_entry("last", 5, "r"), 100);
+        check("sid:a", "f", "other", None);
+        check("sid:b", "f", "r", None);
+        check("sid:a", "g", "r", None);
+        snapshot_for_window(&path);
+        lock_writer_index().remove(&path);
+        check("sid:a", "f", "other", None);
+        check("sid:b", "f", "r", None);
+        check("sid:a", "g", "r", None);
+        check("sid:a", "f", "r", Some("last"));
+    }
+
+    // Keep the original full scan independent of both indexes.
+    fn oracle_claim(
+        path: &Path,
+        session_key: &str,
+        fingerprint: &str,
+        request_id: &str,
+    ) -> Option<HistoryDraft> {
+        let mut lines = read_for_update(path).ok()?;
+        let belongs = |draft: &HistoryDraft| {
+            draft.key.as_ref().is_some_and(|key| {
+                key.session_key.as_deref() == Some(session_key) && key.fingerprint == fingerprint
+            })
+        };
+        if let Some(draft) = lines
+            .iter()
+            .flatten()
+            .rev()
+            .filter_map(|entry| entry.draft.as_ref())
+            .find(|draft| belongs(draft) && draft.claimed_by.as_deref() == Some(request_id))
+        {
+            return Some(draft.clone());
+        }
+        let entry = lines.iter_mut().flatten().rev().find(|entry| {
+            entry.id != request_id
+                && entry
+                    .draft
+                    .as_ref()
+                    .is_some_and(|draft| belongs(draft) && draft.claimed_by.is_none())
+        })?;
+        let draft = entry.draft.as_mut()?;
+        draft.claimed_by = Some(request_id.to_string());
+        let claimed = draft.clone();
+        write_lines_at(path, &lines, usize::MAX).ok()?;
+        Some(claimed)
+    }
+
+    #[test]
+    fn indexed_claims_match_full_scans_across_history_changes() {
+        use std::fs;
+        use std::io::Write;
+
+        #[track_caller]
+        fn both<T: PartialEq + std::fmt::Debug>(paths: [&Path; 2], op: impl Fn(&Path) -> T) -> T {
+            let [actual, expected] = paths.map(op);
+            assert_eq!(actual, expected);
+            let [actual_bytes, oracle_bytes] =
+                paths.map(|path| path.try_exists().unwrap().then(|| fs::read(path).unwrap()));
+            assert_eq!(actual_bytes, oracle_bytes);
+            actual
+        }
+
+        let dir = tempdir().unwrap();
+        let actual_path = dir.path().join("actual.jsonl");
+        let oracle_path = dir.path().join("oracle.jsonl");
+        let paths = [actual_path.as_path(), oracle_path.as_path()];
+        let claim = |session: &str, key: &str, id: &str| {
+            both(paths, |path| {
+                let result = if path == actual_path.as_path() {
+                    claim_draft_at(path, session, key, id)
+                } else {
+                    oracle_claim(path, session, key, id)
+                };
+                serde_json::to_value(result).unwrap()
+            })
+        };
+        let record =
+            |row: HistoryEntry, limit| both(paths, |path| record_at(path, row.clone(), limit));
+        let attach = |id: &str, draft: HistoryDraft| {
+            both(paths, |path| attach_draft_at(path, id, draft.clone()))
+        };
+        let warm = || {
+            both(paths, |path| {
+                serde_json::to_value(&snapshot_for_window(path).entries).unwrap()
+            });
+        };
+        let overwrite = |bytes: &[u8]| both(paths, |path| fs::write(path, bytes).unwrap());
+        let line = |row: &HistoryEntry| format!("{}\n", serde_json::to_string(row).unwrap());
+        let append = |bytes: &[u8]| {
+            both(paths, |path| {
+                let mut file = fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .unwrap();
+                file.write_all(bytes).unwrap();
+            });
+        };
+
+        assert!(claim("sid:a", "f", "r").is_null());
+        record(entry("sent", "/p", 90), 100);
+        record(cancel_entry("self", 90), 100);
+        let typed = || draft_of(Some("sid:a"), "f", "attached");
+        assert!(!attach("sent", typed()));
+        assert!(!attach("self", HistoryDraft::default()));
+        assert!(attach("self", typed()));
+        assert!(!attach("self", typed()));
+        assert!(claim("sid:a", "f", "self").is_null());
+        assert!(claim("sid:b", "f", "r").is_null());
+        warm();
+        assert!(claim("sid:a", "f", "self").is_null());
+        assert_eq!(claim("sid:a", "f", "r")["claimedBy"], "r");
+
+        record(claimed_entry("middle", 1, "r"), 100);
+        record(claimed_entry("last", 5, "r"), 100);
+        record(with_draft("pending", 5), 100);
+        for snapshot in [false, true] {
+            if snapshot {
+                warm();
+            }
+            assert!(claim("sid:b", "f", "r").is_null());
+            assert!(claim("sid:a", "g", "r").is_null());
+            assert_eq!(claim("sid:a", "f", "r")["answers"][0]["userInput"], "last");
+        }
+
+        let saved = fs::read(&actual_path).unwrap();
+        append(&[0xff]);
+        assert!(claim("sid:a", "f", "r").is_null());
+        assert!(claim("sid:a", "f", "new").is_null());
+        overwrite(&saved);
+        assert_eq!(
+            claim("sid:a", "f", "new")["answers"][0]["userInput"],
+            "pending"
+        );
+        both(paths, |path| clear_all_at(path).unwrap());
+        let mut keyless = with_draft("keyless", 1);
+        keyless.draft.as_mut().unwrap().key = None;
+        record(keyless, 3);
+        let mut anonymous = cancel_entry("anonymous", 2);
+        anonymous.draft = Some(draft_of(None, "f", "anonymous"));
+        record(anonymous, 3);
+        assert!(claim("", "f", "r").is_null());
+        warm();
+        assert!(claim("sid:a", "f", "r").is_null());
+        append(line(&entry("sent", "/p", 1)).as_bytes());
+        assert!(claim("sid:a", "f", "r").is_null());
+        append(line(&with_draft("external", 1)).as_bytes());
+        assert_eq!(
+            claim("sid:a", "f", "r")["answers"][0]["userInput"],
+            "external"
+        );
+
+        // Repeated ids count as separate lines for compaction but as one id for self exclusion.
+        let duplicate = line(&with_draft("dup", 1));
+        overwrite(format!("bad head\r\n{}{{\"id\":\"cut", duplicate.repeat(110)).as_bytes());
+        assert!(claim("sid:a", "f", "dup").is_null());
+        record(with_draft("dup", 2), 100);
+        warm();
+        assert!(claim("sid:a", "f", "dup").is_null());
+        record(with_draft("extra", 0), 100);
+        assert_eq!(both(paths, count_at), 100);
+        assert_eq!(
+            claim("sid:a", "f", "extra")["answers"][0]["userInput"],
+            "dup"
+        );
+        record(with_draft("small", 0), 3);
+        assert_eq!(both(paths, count_at), 3);
+        assert_eq!(both(paths, |path| trim_at(path, 2).unwrap()), 2);
+        assert_eq!(
+            both(paths, |path| delete_ids_at(path, &["small".into()])
+                .unwrap()),
+            1
+        );
+
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        for step in 0..256 {
+            let id = format!("id{}", next(6));
+            let session = if next(3) == 0 { "sid:b" } else { "sid:a" };
+            let key = if next(3) == 0 { "g" } else { "f" };
+            let limit = if next(3) == 0 { 3 } else { 100 };
+            let mut row = cancel_entry(&id, next(4) as i64);
+            let draft = draft_of(Some(session), key, &format!("draft-{step}"));
+            match next(5) {
+                0 => row.action = ChannelAction::Send,
+                1 => {}
+                _ => row.draft = Some(draft.clone()),
+            }
+            match next(20) {
+                0..=4 => record(row, limit),
+                5 => {
+                    attach(&id, draft);
+                }
+                6..=11 => {
+                    claim(session, key, &id);
+                }
+                12 => warm(),
+                13 => both(paths, invalidate_snapshot),
+                14 | 15 => append(format!("\n{}", line(&row)).as_bytes()),
+                16 => overwrite(format!("bad\n{}{{\"id\":", line(&row)).as_bytes()),
+                17 => {
+                    both(paths, |path| trim_at(path, limit).unwrap());
+                }
+                18 => {
+                    both(paths, |path| {
+                        delete_ids_at(path, std::slice::from_ref(&id)).unwrap()
+                    });
+                }
+                _ => {
+                    both(paths, |path| clear_all_at(path).unwrap());
+                }
+            }
+        }
     }
 
     #[test]
