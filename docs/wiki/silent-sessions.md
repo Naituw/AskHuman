@@ -1,5 +1,7 @@
 # AskHuman 静默会话与父子树挂载使用指南
 
+简体中文 | [English](./silent-sessions.en.md)
+
 适用于任何外部编排器、自动化脚本或 Agent（`codex app-server`、Claude Code、Cursor、Grok、Pi、DeepSeek Harness、Antigravity），用于**彻底避免非交互子会话弹窗打扰人类**，同时可选将子会话缩进挂载到 AskHuman 桌面端与 iOS 控制台的父会话下方实时观测进度。
 
 ---
@@ -22,7 +24,7 @@
 | --- | --- |
 | **协议注入（`SessionStart` hook）** | 不注入 AskHuman 强制交互协议与压缩恢复提示；同时在 `state/silent-sessions/` 写入按 `(agent, session_id)` 索引的静默 marker（14 天 TTL） |
 | **MCP Server（`AskHuman mcp`）** | 若进程环境带 `ASKHUMAN_SILENT=1`，启动时 `tools/list` 为空（0 token）；即使宿主裁剪了 MCP 子进程 env，调用期仍会按 Codex `_meta.session_id` 或 hook binding 查 marker 拦截并返回明确的禁止重试错误 |
-| **CLI（`AskHuman`）** | `ask`、`--whats-next`、`--no-reply`、`--show-last`、`todo`、协作类 `agents list/read/wait/send/spawn/inbox/reply/adopt/detach/history` 均直接拒绝（stderr 提示禁止重试，**exit 2**）；`agents title` 静默跳过（exit 0） |
+| **CLI（`AskHuman`）** | `ask`、`--whats-next`、`--no-reply`、`--show-last`、`todo`、协作类 `agents list/read/wait/send/spawn/inbox/reply/adopt/detach/close/history/dock` 均直接拒绝（stderr 提示禁止重试，**exit 2**）；`agents title` 静默跳过（exit 0） |
 | **`Stop` 确认卡** | 不弹确认卡、不触发插话续轮（返回 `{}`），但**保留 `TurnEnd` 上报**，让侧边栏状态正常从 `working` 切回 `idle` |
 | **`PermissionRequest` / `AskUserQuestion` / 失败确认卡** | 全部静默跳过，不弹任何审批或失败卡片，交还宿主或父 Agent 处理 |
 | **生命周期上报（`__agent-hook`）** | **保留上报**（不轮询插话、不做 Cursor 命令改写/handback、不改标题），使子会话在桌面端 / iOS 可观测 |
@@ -106,7 +108,7 @@ AskHuman --capabilities
 
 ```json
 {
-  "version": "0.22.0",
+  "version": "0.23.1",
   "features": {
     "silentSession": {
       "env": "ASKHUMAN_SILENT",

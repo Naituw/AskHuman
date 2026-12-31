@@ -84,7 +84,7 @@ The `askhuman_mcp` entry in global `~/.gemini/config/mcp_config.json` (or `<gemi
 
 Keeping the server key `askhuman_mcp` preserves 100% compatibility with existing `mcp(askhuman_mcp/*)` permission grants, sidecar rules, and tool names (`mcp_askhuman_mcp_*`). Registering it in global `mcp_config.json` avoids `[Plugin Policy]` startup gating in `agy`, so the MCP server connects immediately on cold starts and is ready for Turn 1. `timeoutSeconds` is a configuration budget for the AskHuman server and also applies to connection and tool-list operations. It does not mean AskHuman has verified a real 24-hour human wait. Marking `ask` with `eager: true` and `background: "off"` and `show_last` with `eager: true` registers the two high-frequency tools upfront for direct synchronous foreground calls while keeping less-frequent tools lazy-loaded.
 
-Both the plugin directory and global `mcp_config.json` refuse to overwrite symlinks, hard links, or files owned by another user (an already-matching declarative symlinked `mcp_config.json` is treated as an idempotent no-op and left untouched); otherwise AskHuman reports a conflict and leaves them as they are. See [linked configuration and declarative management](../specs/antigravity.md#31-链接与声明式配置管理).
+Both the plugin directory and global `mcp_config.json` refuse to overwrite symlinks, hard links, or files owned by another user (an already-matching declarative symlinked `mcp_config.json` is treated as an idempotent no-op and left untouched); otherwise AskHuman reports a conflict and leaves them as they are. See [`antigravity_plugin.rs`](../../src-tauri/src/integrations/antigravity_plugin.rs) and [`antigravity_rule.rs`](../../src-tauri/src/integrations/antigravity_rule.rs) for the ownership and link-rejection contract.
 
 ## Sessions and history
 
@@ -149,4 +149,4 @@ AskHuman agents mode antigravity cli
 AskHuman agents mode antigravity none
 ```
 
-AskHuman refuses to overwrite a file that is a link, was edited outside AskHuman, or no longer matches the instance ledger's content or owner. See the [Antigravity behavior spec](../specs/antigravity.md) for the ownership and transaction contract.
+AskHuman refuses to overwrite a file that is a link, was edited outside AskHuman, or no longer matches the instance ledger's content or owner. See [`antigravity_plugin.rs`](../../src-tauri/src/integrations/antigravity_plugin.rs) for the ownership and staged-publication contract, and [Architecture Invariants](../architecture-invariants.md) for Antigravity runtime invariants (session titles, unified messaging, and collaboration).

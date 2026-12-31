@@ -28,7 +28,7 @@ AskHuman is a human-in-the-loop interface for your Agents. When an Agent needs a
 
 AskHuman sends each request to the channels you enable. You can answer in the mobile app, Telegram, Slack, DingTalk or Feishu. The first answer wins. You can also check on your Agents, message a running session or start a new task.
 
-**Multi-Device Interconnect** brings questions from your macOS, Windows and Linux devices into one inbox. Paired devices exchange end-to-end encrypted messages. Use an MQTT broker to link devices or connect Android devices. An iPhone can also connect in **Direct mode** over Wi-Fi or a private network without a broker.
+**Multi-Device Interconnect** brings questions from your macOS, Windows and Linux devices into one inbox. Paired devices exchange end-to-end encrypted messages. Both iPhone and Android can connect in **Direct mode** over Wi-Fi or a private network without a broker, or use an MQTT broker across networks (with automatic encrypted LAN acceleration in the foreground and seamless broker fallback); linking computers together requires an MQTT broker.
 
 <p align="center">
   <img src="assets/overview.webp" alt="AskHuman connects Agents and people: a command call from the Agent reaches the AskHuman window and chat apps" width="900">

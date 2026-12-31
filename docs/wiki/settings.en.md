@@ -17,7 +17,7 @@ Sync includes 36 standard settings and 13 optional settings. Collaboration style
 
 ## Agent collaboration styles
 
-Choose the default collaboration style at the top of Settings → Agents. On an Agent's own page (for example Agents → Codex), choose Follow default, Aligned, Autonomous or Custom under Collaboration style, then click Save and apply. Each Agent keeps its own complete custom paragraph and retains its draft when you switch styles. The Agents list shows the style each Agent uses. To use a paragraph only with Codex, save it as Codex’s custom style and choose the default for the other Agents. Codex loads it on a subsequent session protocol injection. Open a new session for Agents using rule files.
+Choose the default collaboration style at the top of Settings → Agents → Behavior. On an Agent's own page (for example Agents → Codex), choose Follow default, Aligned, Autonomous or Custom under Collaboration style, then click Save and apply. Each Agent keeps its own complete custom paragraph and retains its draft when you switch styles. In the Agents list, any Agent with its own style override shows that style on its row. To use a paragraph only with Codex, save it as Codex’s custom style and choose the default for the other Agents. Codex loads it on a subsequent session protocol injection. Open a new session for Agents using rule files.
 
 ## Session titles
 
@@ -31,6 +31,13 @@ Settings → Agents → Behavior → **Session titles**:
 - **Keep the title history** works independently. In Codex, Claude Code and Grok, if the Agent names a conversation within two minutes of its initial automatic title, the history shows the Agent’s title and counts requests from the earlier time. **Clear the title history** removes the records without changing current titles (see [Reply history](#reply-history)).
 
 On the command line, `AskHuman agents title --dry-run -v "<title>"` shows what a title would do in each place without changing anything, `AskHuman agents title --clear` drops the title set this way, and `AskHuman agents title --history` lists how the current session was named over time.
+
+## Agent notes and Agent collaboration
+
+Both live under **Settings → Agents → Behavior**:
+
+- **Agent notes** (`experimental.agentNotes`): on by default, letting Agents send non-blocking notes with `--no-reply` (MCP `no_reply: true`). The nested switch **Alert for notes like questions** (`experimental.noteAlert`) is off by default; turn it on to give notes the same attention as questions.
+- **Agent collaboration** (`agentCollaboration.enabled`): on by default (new installs and configs without an explicit value follow the release default; run `AskHuman config unset agentCollaboration.enabled` to restore it). Lets Agents inspect other sessions, send messages, and spawn or supervise child sessions via `AskHuman agents` or the MCP `agents` tool. The global default policy is **Ask** uniformly across all seven Agents (raising one semantic confirmation card that can be remembered per pair or per target). **Advanced** holds the adopt policy, allowing YOLO child spawns (and default spawn permission inheritance), inheriting workspace trust for linked Git worktrees, the auto-close grace period for approved completed children (default 10 minutes / 600 s), and macOS Rex tab layout optimization. Turning the master switch off hides collaboration commands from CLI help and removes the `agents` tool from MCP.
 
 ## General and the question window
 
@@ -160,8 +167,8 @@ turns Max off by default when it creates a Cursor task ("Max mode" on the Agents
 **Settings → Remote control** gathers the ways to respond when you are away from the computer.
 
 - **Channels** — Open **Multi-Device** to set up [iOS](ios-setup.en.md), [Android](android-setup.en.md) and **Linked devices**. Both iOS and Android support Direct mode (no broker) or an MQTT broker; linking devices requires an MQTT broker. You can also enable [Feishu](feishu-setup.en.md), [Telegram](telegram-setup.en.md), [DingTalk](dingtalk-setup.en.md) and [Slack](slack-setup.en.md) independently.
-- **Agent tasks** — **Allow creating Agent tasks from phone or IM** applies to the mobile app and every IM channel. It sets the background service to **Always running** and enables automatic startup where supported. Configure the environment, permissions and workspaces here. Cursor, Codex, Antigravity and DeepSeek Harness have additional options on their Agent pages.
-- **IM delivery** (on the Remote control page) — "On-demand IM delivery" and "Auto-stop watches when the active channel switches".
+- **Agent tasks** — **Allow creating Agent tasks from phone or IM** applies to the mobile app and every IM channel. It sets the background service to **Always running** and enables automatic startup where supported. Configure the environment, permissions and workspaces here. On macOS, enabling Agent tasks in `AskHuman setup` (GUI or `--text`) also offers using **Rex** for terminal Agent tasks when Rex is detected (changeable anytime on this page). Cursor, Codex, Antigravity and DeepSeek Harness have additional options on their Agent pages.
+- **IM delivery** (on the Remote control page) — "On-demand IM delivery" (`channels.autoActivation`, on by default; run `AskHuman config unset channels.autoActivation` to restore the release default) and "Auto-stop watches when the active channel switches" (on by default).
 
 For command-line setup, run `AskHuman channel mobile --agent-guide`. List linked devices with `AskHuman channel mobile peer list` and set this device’s display name with `AskHuman channel set mobile --device-name "Studio"`. The original `channel ios mac`, `--computer-name` and `--mac-name` forms still work.
 
