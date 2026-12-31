@@ -1,4 +1,5 @@
 use super::*;
+use crate::development::testkit::{pin_isolated_target, process_env_lock};
 use engine::{Clock, Plan, Record};
 use fields::{REPLIES, TITLE};
 const THEME: &str = "general.theme";
@@ -42,6 +43,7 @@ fn decisions(view: &Plan) -> Request {
     }
     serde_json::from_value(json!({"op":"apply","choices":choices})).unwrap()
 }
+// Folder tests hold process_env_lock because store::root depends on the pinned target.
 fn join(folder: &Path, cfg: &mut Value) -> State {
     let mut s = store::connect(folder).unwrap();
     let p = preview(&mut s, cfg);
@@ -70,6 +72,7 @@ fn check(s: &mut State, cfg: &mut Value) {
 #[test]
 #[cfg(target_os = "macos")]
 fn cloud_preview_does_not_create_a_folder_or_replace_an_incomplete_profile() {
+    let _lock = process_env_lock();
     let tmp = tempfile::tempdir().unwrap();
     let folder = tmp.path().join("AskHuman");
     let unexpected = |_: &str| panic!("local fixtures must not request iCloud downloads");
@@ -121,6 +124,7 @@ fn allowlist_only_roundtrips_known_units() {
 }
 #[test]
 fn preview_is_read_only_and_optional_text_never_leaks() {
+    let _lock = process_env_lock();
     let folder = tempfile::tempdir().unwrap();
     let mut cfg = json!({"sessionTitle":{"enabled":false},"channels":{"telegram":{"botToken":"PRIVATE"}},"general":{"quickReplies":["PRIVATE"],"collaborationStyleCustomText":"PRIVATE"}});
     let mut s = store::connect(folder.path()).unwrap();
@@ -145,6 +149,7 @@ fn preview_is_read_only_and_optional_text_never_leaks() {
 }
 #[test]
 fn different_keys_merge_and_same_key_conflicts_resolve_once() {
+    let _lock = process_env_lock();
     let f = tempfile::tempdir().unwrap();
     let (mut x, mut y) = (json!({}), json!({}));
     let (mut a, mut b) = (join(f.path(), &mut x), join(f.path(), &mut y));
@@ -172,6 +177,7 @@ fn different_keys_merge_and_same_key_conflicts_resolve_once() {
 }
 #[test]
 fn a_protection_downgrade_needs_fresh_confirmation_and_pins_stay_local() {
+    let _lock = process_env_lock();
     let f = tempfile::tempdir().unwrap();
     let mut x = json!({"cursorDesktop":{"suppressBackgroundCompletionFollowUp":true}});
     let mut y = json!({});
@@ -231,6 +237,7 @@ fn concurrent_heads_survive_in_any_order_and_ignore_obsolete_copies() {
 
 #[test]
 fn styles_require_opt_in_and_never_cross_agent_boundaries() {
+    let _lock = process_env_lock();
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = json!({"general":{
         "collaborationStyle":"custom","collaborationStyleCustomText":"global PRIVATE",
@@ -288,6 +295,7 @@ fn only_supported_popup_shortcuts_and_safe_values_roundtrip() {
 
 #[test]
 fn a_new_revision_on_one_key_does_not_discard_other_reviewed_choices() {
+    let _lock = process_env_lock();
     let dir = tempfile::tempdir().unwrap();
     let mut first = json!({"general":{"theme":"dark"},"sessionTitle":{"enabled":true}});
     let mut a = join(dir.path(), &mut first);
@@ -326,6 +334,9 @@ fn restoring_defaults_must_not_overwrite_a_local_extension_or_pin_the_title() {
 
 #[test]
 fn legacy_sparse_base_upgrade_never_publishes_false_reset_to_paired_device() {
+    let _lock = process_env_lock();
+    let home = tempfile::tempdir().unwrap();
+    let _target = pin_isolated_target(home.path());
     let dir = tempfile::tempdir().unwrap();
     let mut a_raw = json!({});
     let mut b_raw = json!({
@@ -383,6 +394,9 @@ fn legacy_sparse_base_upgrade_never_publishes_false_reset_to_paired_device() {
 
 #[test]
 fn history_limit_reset_impact_handles_null_without_panicking() {
+    let _lock = process_env_lock();
+    let home = tempfile::tempdir().unwrap();
+    let _target = pin_isolated_target(home.path());
     let cfg = AppConfig::default();
     let same_effective =
         fields::impact(fields::HISTORY_LIMIT, &json!(2000), &Value::Null, &cfg).unwrap();
@@ -396,6 +410,7 @@ fn history_limit_reset_impact_handles_null_without_panicking() {
 
 #[test]
 fn retiring_experimental_enabled_cleans_binding_without_weakening_unknown_key_validation() {
+    let _lock = process_env_lock();
     let dir = tempfile::tempdir().unwrap();
     let mut s = store::candidate(dir.path().to_path_buf()).unwrap();
     let retired = "experimental.enabled".to_string();
@@ -419,6 +434,9 @@ fn retiring_experimental_enabled_cleans_binding_without_weakening_unknown_key_va
 
 #[test]
 fn upgrading_with_an_acknowledged_shared_reset_keeps_explicit_legacy_local_value() {
+    let _lock = process_env_lock();
+    let home = tempfile::tempdir().unwrap();
+    let _target = pin_isolated_target(home.path());
     let dir = tempfile::tempdir().unwrap();
     let mut a_raw = json!({});
     let mut b_raw = json!({
@@ -484,4 +502,242 @@ fn upgrading_with_an_acknowledged_shared_reset_keeps_explicit_legacy_local_value
     check(&mut b, &mut b_raw);
     assert!(fields::get(&b_raw, fields::HISTORY_LIMIT).is_null());
     assert!(fields::get(&b_raw, fields::AUTO_ACTIVATION).is_null());
+}
+
+fn restart(state: &mut State) {
+    let path = state.folder.join(format!("{}.json", state.id));
+    store::write(&path, state).unwrap();
+    *state = store::read(&path).unwrap();
+}
+
+fn theme_choice(state: &mut State, config: &Value, action: &str) -> Request {
+    let mut request = decisions(&preview(state, config));
+    request.choices.get_mut(THEME).unwrap().action = action.into();
+    request
+}
+
+#[test]
+fn three_devices_merge_disjoint_edits_and_pin_one_conflict_across_restarts() {
+    let _lock = process_env_lock();
+    for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut devices = [THEME, TITLE, "general.alwaysOnTop"].map(|key| {
+            let mut cfg = json!({});
+            let state = join(dir.path(), &mut cfg);
+            (state, cfg, key)
+        });
+        for i in order {
+            let (state, cfg, key) = &mut devices[i];
+            fields::put(cfg, key, &[json!("dark"), json!(true), json!(false)][i]);
+            check(state, cfg);
+            assert_eq!(state.published[*key].clock.len(), 1);
+            restart(state);
+        }
+        for (state, cfg, _) in &mut devices {
+            check(state, cfg);
+            assert_eq!(fields::get(cfg, THEME), "dark");
+            assert_eq!(fields::get(cfg, TITLE), true);
+            assert_eq!(fields::get(cfg, "general.alwaysOnTop"), false);
+            assert!(state.pending.is_empty());
+        }
+
+        // All three choose a theme before any of their new snapshots arrive.
+        for ((state, cfg, _), theme) in devices.iter_mut().zip(["light", "system", "dark"]) {
+            fields::put(cfg, THEME, &json!(theme));
+            let send = theme_choice(state, cfg, "send");
+            assert!(plan(state, cfg, send).published);
+            restart(state);
+        }
+        for i in order {
+            store::publish(&devices[i].0).unwrap();
+        }
+        for (state, cfg, _) in &mut devices {
+            check(state, cfg);
+            assert!(state.pending.contains(THEME));
+            assert_eq!(store::load(state).unwrap().heads[THEME].len(), 3);
+        }
+        for (i, action) in [(2, "pin"), (0, "send")] {
+            let (state, cfg, _) = &mut devices[i];
+            let choice = theme_choice(state, cfg, action);
+            assert_eq!(plan(state, cfg, choice).published, i == 0);
+            store::publish(state).unwrap();
+        }
+        assert_eq!(devices[0].0.published[THEME].clock.len(), 3);
+        for (i, (state, cfg, _)) in devices.iter_mut().enumerate() {
+            restart(state);
+            check(state, cfg);
+            assert!(state.pending.is_empty());
+            assert_eq!(state.pins.contains(THEME), i == 2);
+            assert_eq!(
+                fields::get(cfg, THEME),
+                if i == 2 { "dark" } else { "light" }
+            );
+            if i != 2 {
+                assert_eq!(state.base[THEME].clock.len(), 3);
+            }
+        }
+        // Further local edits on the pinned device stay local and never overwrite shared peers.
+        let pinned_before = devices[2].0.published[THEME].clock.clone();
+        fields::put(&mut devices[2].1, THEME, &json!("system"));
+        check(&mut devices[2].0, &mut devices[2].1);
+        assert_eq!(devices[2].0.published[THEME].clock, pinned_before);
+        for (state, cfg, _) in &mut devices[0..2] {
+            check(state, cfg);
+            assert_eq!(fields::get(cfg, THEME), "light");
+        }
+    }
+}
+
+#[test]
+fn concurrent_third_publish_invalidates_only_the_reviewed_theme() {
+    let _lock = process_env_lock();
+    let dir = tempfile::tempdir().unwrap();
+    let [mut x, mut y, mut z] = [json!({}), json!({}), json!({})];
+    let mut a = join(dir.path(), &mut x);
+    let mut b = join(dir.path(), &mut y);
+    let mut c = join(dir.path(), &mut z);
+    y["general"]["theme"] = json!("dark");
+    y["sessionTitle"]["enabled"] = json!(true);
+    check(&mut b, &mut y);
+    x["general"]["theme"] = json!("light");
+    let review = theme_choice(&mut a, &x, "send");
+    check(&mut c, &mut z);
+    z["general"]["theme"] = json!("system");
+    check(&mut c, &mut z);
+    assert_eq!(c.published[THEME].clock.len(), 2);
+    let result = plan(&mut a, &x, review);
+    assert_eq!(result.stale, vec![THEME]);
+    x = result.config;
+    assert_eq!(fields::get(&x, TITLE), true);
+    assert_eq!(fields::get(&x, THEME), "light");
+    assert!(a.pending.contains(THEME));
+    assert!(!a.published.contains_key(THEME));
+    let fresh = theme_choice(&mut a, &x, "send");
+    assert!(plan(&mut a, &x, fresh).published);
+    store::publish(&a).unwrap();
+    assert_eq!(a.published[THEME].clock.len(), 3);
+    assert!(a.pending.is_empty());
+    for (state, cfg) in [(&mut b, &mut y), (&mut c, &mut z)] {
+        check(state, cfg);
+        assert_eq!(*cfg, x);
+        assert!(state.pending.is_empty());
+    }
+}
+
+#[test]
+fn duplicate_device_files_allow_identical_and_obsolete_revisions_only() {
+    let _lock = process_env_lock();
+    let dir = tempfile::tempdir().unwrap();
+    let mut devices = [(); 3].map(|_| {
+        let mut cfg = json!({});
+        (join(dir.path(), &mut cfg), cfg)
+    });
+    let (a, x) = &mut devices[0];
+    let folder = store::root(&a.folder).join("devices");
+    let file = folder.join(format!("{}.json", a.id));
+    x["general"]["theme"] = json!("dark");
+    check(a, x);
+    std::fs::copy(&file, folder.join("obsolete.json")).unwrap();
+    x["general"]["theme"] = json!("light");
+    check(a, x);
+    std::fs::copy(&file, folder.join("identical.json")).unwrap();
+    for (state, cfg) in &mut devices {
+        assert_eq!(store::load(state).unwrap().heads[THEME].len(), 1);
+        check(state, cfg);
+        assert_eq!(fields::get(cfg, THEME), "light");
+        assert!(state.pending.is_empty());
+    }
+    let mut bad: store::Snapshot = store::read(&file).unwrap();
+    bad.entries.get_mut(THEME).unwrap().value = json!("dark");
+    store::write(&folder.join("conflict.json"), &bad).unwrap();
+    for (state, _) in devices {
+        assert!(store::load(&state)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("inconsistent revisions"));
+    }
+}
+
+#[test]
+fn three_device_sparse_defaults_survive_restart_until_a_new_unpinned_reset() {
+    let _lock = process_env_lock();
+    let home = tempfile::tempdir().unwrap();
+    let _target = pin_isolated_target(home.path());
+    let keys = [
+        (fields::HISTORY_LIMIT, json!(200)),
+        (fields::AUTO_ACTIVATION, json!(false)),
+    ];
+    for pinned in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut omitted = json!({});
+        let mut explicit =
+            json!({"general":{"historyLimit":200},"channels":{"autoActivation":false}});
+        let mut a = join(dir.path(), &mut omitted);
+        let mut b = join(dir.path(), &mut explicit);
+        let mut c = join(dir.path(), &mut json!({}));
+        for (key, value) in &keys {
+            let clock: Clock = [(c.id.clone(), 1)].into_iter().collect();
+            c.optional.insert((*key).into());
+            c.published.insert(
+                (*key).into(),
+                Record {
+                    clock: clock.clone(),
+                    value: Value::Null,
+                    author: c.alias.clone(),
+                    at: 1,
+                },
+            );
+            for state in [&mut a, &mut b] {
+                state.optional.insert((*key).into());
+                state.sparse_defaults_normalized = false;
+                state.base.insert(
+                    (*key).into(),
+                    engine::Base {
+                        clock: clock.clone(),
+                        value: value.clone(),
+                        previous: None,
+                    },
+                );
+            }
+            if pinned {
+                b.pins.insert((*key).into());
+            }
+        }
+        restart(&mut c);
+        store::publish(&c).unwrap();
+        for (state, raw, saved) in [(&mut a, &mut omitted, false), (&mut b, &mut explicit, true)] {
+            restart(state);
+            let view = preview(state, raw);
+            for (key, _) in &keys {
+                assert_eq!(
+                    view.rows.iter().find(|r| r.key == *key).unwrap().saved,
+                    saved
+                );
+            }
+            check(state, raw);
+            restart(state);
+            check(state, raw);
+            assert!(state.sparse_defaults_normalized);
+            assert!(state.published.is_empty());
+            assert!(state.pending.is_empty());
+        }
+        for (key, value) in &keys {
+            assert!(fields::get(&omitted, key).is_null());
+            assert_eq!(fields::get(&explicit, key), *value);
+            c.published
+                .get_mut(*key)
+                .unwrap()
+                .clock
+                .insert(c.id.clone(), 2);
+        }
+        store::publish(&c).unwrap();
+        check(&mut b, &mut explicit);
+        for (key, value) in keys.clone() {
+            assert_eq!(
+                fields::get(&explicit, key),
+                if pinned { value } else { Value::Null }
+            );
+        }
+    }
 }
