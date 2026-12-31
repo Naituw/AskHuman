@@ -32,11 +32,9 @@ import {
   popupSetupHint,
   popupSetupHintDismiss,
   openSetup,
-  todosList,
   agentMentionList,
   popupRemoteDismiss,
   popupRemoteRetryBody,
-  popupRemoteTodosGet,
   popupRemoteTodosOpen,
   popupRemoteTodosProject,
   popupReloadDraftTake,
@@ -72,7 +70,6 @@ import type {
   QuestionAnswer,
   SetupHint,
   ThemeMode,
-  TodoEntry,
 } from "../../lib/types";
 import type { PreviewDelegate } from "./useAttachmentPreview";
 import {
@@ -101,6 +98,7 @@ import type { AttachmentFindAdapter } from "./attachmentFind";
 import type { NoteFindMember } from "./noteVisitFind";
 import { dispatchNestedFileDrop } from "../../lib/useFileDropZone";
 import { dropPoints } from "./inboxDrop";
+import { usePopupTodos } from "./usePopupTodos";
 import { useTodoActions } from "./useTodoActions";
 import { useQuickReply, type ArmedDirective } from "./useQuickReply";
 import { useAnnotations, type AnnotationTarget } from "./useAnnotations";
@@ -124,12 +122,7 @@ import {
   shouldDeactivateOffscreenComposer,
   shouldRevealQuestionBeforeCmdEnter,
 } from "./composerDock";
-import {
-  LIVE_TODO_COLLAPSED_COUNT,
-  refreshWhatsNextTodos,
-  selectedWhatsNextTodos,
-  type LiveTodoLayout,
-} from "./whatsNextTodos";
+import { LIVE_TODO_COLLAPSED_COUNT, selectedWhatsNextTodos } from "./whatsNextTodos";
 import {
   inputMayShrinkTextarea,
   resizeTextareaToContent,
@@ -925,197 +918,49 @@ export function usePopupCore(scope?: PopupScope) {
   const single = computed(() => request.value?.single ?? false);
   // whats-next 提问（spec todo-whats-next D2/D7）：待办已是问题选项本体，折叠区不重复渲染 chip。
   const whatsNext = computed(() => request.value?.whatsNext ?? false);
-  // The todo options of this question are the project's live queue (docs/specs/todo-list-actions.md D9–D10):
-  // What's next, and a Stop confirmation of a project. The todos are rows of the question itself, so the folded
-  // "Todos" section is not drawn for it, and the rows carry the complete / delete / add actions.
-  const liveTodoOptions = computed(() => !!(request.value?.whatsNext || request.value?.todoQueue));
-  const liveTodoLayout = computed<LiveTodoLayout>(() => (request.value?.whatsNext ? "whatsNext" : "stop"));
-  // What the daemon made of a live queue's question: its options that carry no todo (the live todos go before or
-  // between them).
-  let liveStaticOptions: Question["predefinedOptions"] = [];
-
-  // ===== 待办下拉区（spec todo-whats-next D7，第 11 轮改版）=====
-  // 该提问项目的待办列表；直读 todos.json（经后端命令），渲染后异步加载不阻塞首屏。
-  // The origin Mac resolves remote claims. Local entries also have a lease deadline.
-  type PopupTodo = TodoEntry & { claimedBy?: string | null; threadCount?: number };
-  const todos = ref<PopupTodo[]>([]);
-  const todoClaims = shallowRef(new Map<string, string>());
-  // A remote list only includes the count, while local entries include the discussion itself.
-  const todoDiscussions = computed(() =>
-    new Map(todos.value.map((todo) => [todo.id, todo.thread?.length ?? todo.threadCount ?? 0])),
-  );
-  let claimDeadline: number | undefined;
-  // Move claimed choices behind available ones before folding. Leave the project queue
-  // (and the order used for mentions) intact.
-  const todoChoices = computed(() => {
-    const claims = todoClaims.value;
-    if (!claims.size) return todos.value;
-    return [...todos.value].sort((a, b) => Number(claims.has(a.id)) - Number(claims.has(b.id)));
+  const {
+    todos,
+    todoChoices,
+    todoClaims,
+    todoDiscussions,
+    todosOpen,
+    todoChosenIds,
+    todoChipsEnabled,
+    todoSectionVisible,
+    toggleTodo,
+    liveTodoOptions,
+    liveTodosCanFold,
+    liveTodosExpanded,
+    liveTodosCount,
+    toggleLiveTodosExpanded,
+    liveTodoLayout,
+    hasTodoList,
+    unpickTodo,
+    todosLoaded,
+    selectedTodos,
+    applyTodos,
+    loadTodos,
+    seedStaticOptions,
+    resetQueue,
+    resetPicks,
+    dispose: disposeTodos,
+  } = usePopupTodos({
+    request,
+    questions,
+    chosenByQ,
+    projectPath,
+    current,
+    total,
+    verticalMode,
+    isNote,
+    isConfirm,
+    selectOnly,
+    isRemote,
+    remoteBodyReady,
+    requestId: scope?.requestId,
+    t,
+    getTodoActions: () => todoActions,
   });
-  // The queue has been read once. Until then the section (or the add row of a live queue) stays out, so it does not
-  // flash in as an empty entry and then jump when the rows arrive.
-  const todosLoaded = ref(false);
-  const todosOpen = ref(false);
-  // Whether a live queue (What's next / Stop) lists all todos instead of only the first LIVE_TODO_COLLAPSED_COUNT.
-  const liveTodosExpanded = ref(false);
-  const liveTodosCount = computed(() => todos.value.length);
-  const liveTodosCanFold = computed(
-    () => liveTodoOptions.value && todosLoaded.value && todos.value.length > LIVE_TODO_COLLAPSED_COUNT,
-  );
-  function toggleLiveTodosExpanded() {
-    liveTodosExpanded.value = !liveTodosExpanded.value;
-    applyTodos(todos.value);
-  }
-  // Picks become links in the last answer.
-  const todoChosenIds = ref<string[]>([]);
-  const todoChosenSnapshots = ref<Record<string, TodoEntry>>({});
-  // 点选作答在严格选择（禁自由文本）之外都启用；选中文本恒并入**最后一题**的回答。
-  const todoChipsEnabled = computed(() => !isNote.value && !selectOnly.value);
-  // 跟在最后一个问题后面：折叠的「待办 N」区，项目没有待办时是一个「＋ 添加待办」入口（docs/specs/todo-list-actions.md D7）。
-  // 实时队列选项（whats-next / Stop）不显示（待办已是选项本体）；无项目 key（未知 workspace）时无法归属，隐藏；
-  // sequential 多题模式只在最后一题的面板显示；开发验证请求（非测试 profile）没有。
-  const todoSectionVisible = computed(
-    () =>
-      todosLoaded.value &&
-      !!projectPath.value &&
-      !!request.value &&
-      !isNote.value &&
-      !liveTodoOptions.value &&
-      (!request.value.message.development || !!request.value.message.development.testProfile) &&
-      (verticalMode.value || current.value === total.value - 1)
-  );
-  // The pane being shown has a todo list with an add row for the request's project: ⌘T goes there instead of the Todos window.
-  const hasTodoList = computed(
-    () =>
-      todosLoaded.value &&
-      !!projectPath.value &&
-      !!request.value &&
-      !isConfirm.value &&
-      (liveTodoOptions.value || todoSectionVisible.value)
-  );
-  const selectedTodos = computed(() =>
-    todoChosenIds.value
-      .map((id) => todoChosenSnapshots.value[id])
-      .filter((todo): todo is TodoEntry => !!todo)
-  );
-
-  /** Forget the local pick of a todo (it is being completed or deleted): the section's, or the live option's. */
-  function unpickTodo(id: string) {
-    todoChosenIds.value = todoChosenIds.value.filter((x) => x !== id);
-    delete todoChosenSnapshots.value[id];
-    if (!liveTodoOptions.value) return;
-    const option = questions.value[0]?.predefinedOptions.find((candidate) => candidate.todoId === id);
-    if (option) chosenByQ.value[0] = (chosenByQ.value[0] ?? []).filter((text) => text !== option.text);
-  }
-
-  /**
-   * Show the project's queue: the section's rows, or the live options of the question. Picks of todos that are gone
-   * (completed, deleted, here or anywhere else) go with them.
-   */
-  function applyTodos(latest: PopupTodo[]) {
-    todos.value = latest;
-    const claims = new Map<string, string>();
-    const now = Date.now();
-    let deadline = Infinity;
-    for (const { id, claim, claimedBy } of latest) {
-      if (claim && claim.leaseUntilMs > now) {
-        claims.set(id, claim.agentKind);
-        deadline = Math.min(deadline, claim.leaseUntilMs);
-      } else if (claimedBy) {
-        claims.set(id, claimedBy);
-      }
-    }
-    todoClaims.value = claims;
-    // An expiring lease has no matching file-change event.
-    window.clearTimeout(claimDeadline);
-    if (deadline < Infinity) {
-      claimDeadline = window.setTimeout(() => applyTodos(todos.value), deadline - now);
-    }
-    const asked = request.value;
-    if (liveTodoOptions.value && asked) {
-      const question = asked.questions[0];
-      if (!question) return;
-      const refreshed = refreshWhatsNextTodos(
-        question.predefinedOptions,
-        liveStaticOptions,
-        todoChoices.value,
-        chosenByQ.value[0] ?? [],
-        t("popup.todos.optionPrefix"),
-        (count) => t("common.attachmentBadge", { n: count }),
-        liveTodoLayout.value,
-        liveTodosExpanded.value,
-        todoActions.completingTodoIds.value,
-      );
-      question.predefinedOptions = refreshed.options;
-      chosenByQ.value[0] = refreshed.selectedOptions;
-      return;
-    }
-    // External deletes/completions must also clear stale local selections.
-    const liveIds = new Set(latest.map((todo) => todo.id));
-    todoChosenIds.value = todoChosenIds.value.filter((id) => liveIds.has(id));
-    for (const id of Object.keys(todoChosenSnapshots.value)) {
-      if (!liveIds.has(id)) delete todoChosenSnapshots.value[id];
-    }
-  }
-
-  let todoLoadGeneration = 0;
-  async function loadTodos() {
-    if (!projectPath.value || !request.value) return;
-    const generation = ++todoLoadGeneration;
-    try {
-      let latest: PopupTodo[];
-      if (isRemote.value) {
-        const reqId = scope?.requestId ?? request.value.id;
-        if (!reqId || !remoteBodyReady.value) return;
-        const remoteList = await popupRemoteTodosGet(reqId);
-        if (generation !== todoLoadGeneration) return;
-        latest = (remoteList.pending ?? []).map((item) => ({
-          id: item.id,
-          text: item.text,
-          createdAtMs: item.createdAtMs,
-          claimedBy: item.claimedBy,
-          threadCount: item.thread,
-          attachments: item.att
-            ? Array.from({ length: item.att }, (_, idx) => ({
-                id: `${item.id}-${idx}`,
-                name: "",
-                path: "",
-                sourcePath: "",
-                storage: "managed" as const,
-                size: 0,
-                isImage: false,
-                available: false,
-              }))
-            : undefined,
-        }));
-      } else {
-        latest = await todosList(projectPath.value);
-        if (generation !== todoLoadGeneration) return;
-      }
-      applyTodos(latest);
-      todosLoaded.value = true;
-    } catch {
-      /* 旧后端无此命令或远端暂不可达：待办区保持空 */
-    }
-  }
-
-  function toggleTodo(id: string) {
-    // A todo that is being completed is no choice any more.
-    if (!todoChipsEnabled.value || todoActions.isTodoCompleting(id)) return;
-    const i = todoChosenIds.value.indexOf(id);
-    if (i >= 0) {
-      todoChosenIds.value.splice(i, 1);
-      delete todoChosenSnapshots.value[id];
-    } else {
-      const todo = todos.value.find((entry) => entry.id === id);
-      if (!todo) return;
-      todoChosenSnapshots.value[id] = {
-        ...todo,
-        attachments: (todo.attachments ?? []).map((attachment) => ({ ...attachment })),
-      };
-      todoChosenIds.value.push(id);
-    }
-  }
 
   const currentQuestion = computed<Question | null>(
     () => questions.value[current.value] ?? null
@@ -2973,10 +2818,7 @@ export function usePopupCore(scope?: PopupScope) {
     const req = interaction.type === "ask" ? interaction.request : null;
     request.value = req;
     if (req?.async) scope?.updateNoteReplyMode?.(noteReplyMode.value);
-    const liveQuestion = req?.whatsNext || req?.todoQueue ? req.questions[0] : null;
-    liveStaticOptions = liveQuestion
-      ? liveQuestion.predefinedOptions.filter((option) => !option.todoId)
-      : [];
+    seedStaticOptions(req);
     confirmRequest.value = interaction.type === "confirm" ? interaction.request : null;
     permissionEdit.value = interaction.type === "confirm" ? init.popupEdit ?? null : null;
     permissionDiff.value = permissionEdit.value?.initialDiff
@@ -3017,20 +2859,14 @@ export function usePopupCore(scope?: PopupScope) {
     thumbsRefs.value = [];
     focusedQ.value = null;
     current.value = 0;
-    window.clearTimeout(claimDeadline);
-    todoClaims.value = new Map();
-    todos.value = [];
-    todosLoaded.value = false;
-    todosOpen.value = false;
-    liveTodosExpanded.value = false;
+    resetQueue();
     todoActions.resetTodoActions();
     quickReply.resetQuickReply();
     mention.resetTodoMention();
     annotations.resetAnnotations();
     attachmentAnnotations.reset();
     draftLoad.dismissDraftNotice();
-    todoChosenIds.value = [];
-    todoChosenSnapshots.value = {};
+    resetPicks();
     attach.loadThumbs();
     // 纵向模式（实验开关开 且 多题）：不自动聚焦、保持全部折叠、建哨兵观察。
     // 否则（单题 / 旧版顺序模式）：聚焦当前题输入框 + 校正高度。
@@ -3487,7 +3323,7 @@ export function usePopupCore(scope?: PopupScope) {
   }
 
   onBeforeUnmount(() => {
-    window.clearTimeout(claimDeadline);
+    disposeTodos();
     disposed = true;
     scope?.restoreFocus?.(null);
     scope?.draftReader?.(null);
