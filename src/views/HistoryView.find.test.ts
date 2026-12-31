@@ -196,9 +196,11 @@ describe("history window find over the record", () => {
     await flushPromises();
     expect(count(view)).toBe("2/7");
 
+    const findBar = view.get(".popup-find-bar").element;
     click(view.findAll(".entry")[1].element);
     await flushPromises();
-    expect(view.find(".popup-find-bar").exists()).toBe(true);
+    expect(view.find(".popup-find-bar").element).toBe(findBar);
+    expect(document.activeElement).toBe(view.get(".entry-list").element);
     expect(view.get<HTMLInputElement>(".popup-find-input").element.value).toBe("needle");
     expect(count(view)).toBe("1/1");
     expect(marks(view)).toBe(1);

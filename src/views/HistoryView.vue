@@ -134,18 +134,18 @@ function wordsOf(text: string) {
 
 const keywords = computed(() => wordsOf(query.value));
 const searchWords = computed(() => keywords.value.join(" "));
-const emptySearch = { words: [] as string[], bodyHits: new Map<string, Set<string>>() };
+const emptySearch = { words: [] as string[], bodyHits: new Map<string, Set<HistoryListEntry>>() };
 const settledSearch = shallowRef(emptySearch);
 const bodySearchPending = computed(() => searchWords.value !== settledSearch.value.words.join(" "));
 let bodySearchSeq = 0;
 
-// Indices belong to just one snapshot. Only publish the words once their matching IDs are ready.
+// Indices belong to just one snapshot. Keep exact entry references so duplicate IDs never merge hits.
 function settleBodySearch(words: string[], hitsByWord: number[][]) {
   bodySearchSeq++;
   const snapshot = entries.value;
   settledSearch.value = words.length ? {
     words,
-    bodyHits: new Map(words.map((word, i) => [word, new Set(hitsByWord[i].map(index => snapshot[index].id))])),
+    bodyHits: new Map(words.map((word, i) => [word, new Set(hitsByWord[i].map(index => snapshot[index]))])),
   } : emptySearch;
 }
 
@@ -1451,7 +1451,7 @@ onBeforeUnmount(() => {
 
         <!-- Right detail: the record, under the bar that searches it -->
         <div class="detail-column">
-          <div v-if="activeDetail && recordFind.findActive.value && recordFind.findScope.value === 'question'" class="detail-find">
+          <div v-if="activeIndex !== undefined && recordFind.findActive.value && recordFind.findScope.value === 'question'" class="detail-find">
             <FindBar
               :find="recordFind"
               :preview-open="panelShown"

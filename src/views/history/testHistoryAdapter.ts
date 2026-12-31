@@ -21,18 +21,34 @@ function projectEntry(entry: HistoryEntry, summary: string): HistoryListEntry {
     channel, deviceName, platform, action, async, awayReport, remote } = entry;
   const draft = draftOf(entry);
   const facts = attachmentFactsOf(entry);
+  const noteDelivery = noteReplyOf(entry)?.delivery;
   return {
-    id, timestampMs, project, source, agentKind, agentSessionId, sessionTitle, mcpInstanceId,
-    channel, deviceName, platform, action, summary, async, awayReport,
-    noteDelivery: noteReplyOf(entry)?.delivery,
-    draftClaimed: draft ? draft.claimedBy != null : null,
-    remote: remote && {
-      hostId: remote.hostId, hostName: remote.hostName, hostIcon: remote.hostIcon, outcome: remote.outcome, by: remote.by,
-    },
-    attachments: facts === NO_ATTACHMENTS ? null : {
-      question: facts.question, reply: facts.reply,
-      questionExts: [...facts.questionExts], replyExts: [...facts.replyExts],
-    },
+    id, timestampMs, project, source, channel, action, summary,
+    ...(agentKind != null ? { agentKind } : {}),
+    ...(agentSessionId != null ? { agentSessionId } : {}),
+    ...(sessionTitle != null ? { sessionTitle } : {}),
+    ...(mcpInstanceId != null ? { mcpInstanceId } : {}),
+    ...(deviceName != null ? { deviceName } : {}),
+    ...(platform != null ? { platform } : {}),
+    ...(async ? { async } : {}),
+    ...(awayReport ? { awayReport } : {}),
+    ...(noteDelivery ? { noteDelivery } : {}),
+    ...(draft ? { draftClaimed: draft.claimedBy != null } : {}),
+    ...(remote ? {
+      remote: {
+        hostId: remote.hostId,
+        hostName: remote.hostName,
+        ...(remote.hostIcon != null ? { hostIcon: remote.hostIcon } : {}),
+        outcome: remote.outcome,
+        ...(remote.by != null ? { by: remote.by } : {}),
+      },
+    } : {}),
+    ...(facts === NO_ATTACHMENTS ? {} : {
+      attachments: {
+        question: facts.question, reply: facts.reply,
+        questionExts: [...facts.questionExts], replyExts: [...facts.replyExts],
+      },
+    }),
   };
 }
 

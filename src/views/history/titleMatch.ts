@@ -77,10 +77,11 @@ export function searchHistory(
   rows: ReadonlyMap<string, HistoryRow>,
   labels: ReadonlyMap<string, string>,
   titles: ReturnType<typeof indexTitles>,
-  bodyHitsByWord: ReadonlyMap<string, ReadonlySet<string>>,
+  bodyHitsByWord: ReadonlyMap<string, ReadonlySet<HistoryListEntry>>,
 ) {
   const aliases = new Map<string, string>();
-  const entries = scope.filter(({ id }) => {
+  const entries = scope.filter((entry) => {
+    const { id } = entry;
     const { meta } = rows.get(id)!;
     const label = labels.get(id)!;
     const title = titles.get(id)!;
@@ -88,7 +89,7 @@ export function searchHistory(
     for (const word of keywords) {
       if (
         title.current.includes(word) || label.includes(word) || meta.includes(word) ||
-        (bodyHitsByWord.get(word)?.has(id) ?? false)
+        (bodyHitsByWord.get(word)?.has(entry) ?? false)
       ) continue;
       if (!title.recorded.includes(word)) return false;
       neededRecorded = true;

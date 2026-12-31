@@ -88,10 +88,11 @@ describe("formerTitlesAt", () => {
 
 describe("searchHistory", () => {
   const old = entry({ id: "old", timestampMs: 150, sessionTitle: "Unrelated draft" });
-  const entries = [old, entry({ id: "new", timestampMs: 250 })];
+  const fresh = entry({ id: "new", timestampMs: 250 });
+  const entries = [old, fresh];
   const rows = buildHistoryRows(entries);
   const labels = new Map(entries.map(e => [e.id, "translated"]));
-  const bodyHits = new Map([["body", new Set(["old", "new"])]]);
+  const bodyHits = new Map([["body", new Set(entries)]]);
   function search(keywords: string[], current = "Ship it") {
     return searchHistory(entries, keywords, rows, labels, indexTitles(entries, { [S1]: current }, timelines), bodyHits);
   }
@@ -111,13 +112,27 @@ describe("searchHistory", () => {
   });
 
   it("combines independent per-word hits with metadata and only uses an alias when necessary", () => {
-    const hits = new Map([["hopper", new Set(["old"])], ["report", new Set(["new"])]]);
+    const hits = new Map([["hopper", new Set([old])], ["report", new Set([fresh])]]);
     const titles = indexTitles(entries, {}, timelines);
     const result = searchHistory(entries, ["codex", "hopper"], rows, labels, titles, hits);
     expect(result.entries).toEqual([old]);
     expect(result.aliases.size).toBe(0);
     expect(searchHistory(entries, ["hopper", "report"], rows, labels, titles, hits).entries).toEqual([]);
     expect(searchHistory(entries, ["body"], rows, labels, titles, hits).entries).toEqual([]);
+  });
+
+  it("keeps per-word body hits isolated per occurrence even when entries share an id", () => {
+    const first = entry({ id: "dup", timestampMs: 250, project: "/work/AppA" });
+    const second = entry({ id: "dup", timestampMs: 150, project: "/work/AppB" });
+    const dupEntries = [first, second];
+    const dupRows = buildHistoryRows(dupEntries);
+    const dupLabels = new Map(dupEntries.map(e => [e.id, "translated"]));
+    const dupTitles = indexTitles(dupEntries, {}, timelines);
+    const dupHits = new Map([["alpha", new Set([first])], ["beta", new Set([second])]]);
+    expect(searchHistory(dupEntries, ["alpha", "beta"], dupRows, dupLabels, dupTitles, dupHits).entries).toEqual([]);
+    expect(searchHistory([first], ["beta"], dupRows, dupLabels, dupTitles, dupHits).entries).toEqual([]);
+    expect(searchHistory(dupEntries, ["alpha"], dupRows, dupLabels, dupTitles, dupHits).entries).toEqual([first]);
+    expect(searchHistory(dupEntries, ["beta"], dupRows, dupLabels, dupTitles, dupHits).entries).toEqual([second]);
   });
 });
 

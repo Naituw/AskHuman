@@ -253,6 +253,7 @@ export function usePopupTodos(deps: UsePopupTodosDeps) {
   }
 
   function dispose() {
+    todoLoadGeneration++;
     window.clearTimeout(claimDeadline);
   }
 

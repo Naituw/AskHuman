@@ -111,10 +111,12 @@ fn read_now(job: &NewJob) -> String {
 }
 
 /// Deterministic kernel FIFO gate so handback tests never race a wall-clock `sleep` against
-/// process startup under heavy parallel test load.
+/// process startup under heavy parallel test load, with bounded failsafes against hangs.
 struct FifoGate {
     path: PathBuf,
     released: bool,
+    cancel_tx: Option<std::sync::mpsc::Sender<()>>,
+    watchdog: Option<std::thread::JoinHandle<()>>,
 }
 
 impl FifoGate {
@@ -123,14 +125,44 @@ impl FifoGate {
         let c_path = std::ffi::CString::new(path.to_str().expect("UTF-8 fifo path")).unwrap();
         let rc = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
         assert_eq!(rc, 0, "mkfifo failed: {}", std::io::Error::last_os_error());
+        let (cancel_tx, cancel_rx) = std::sync::mpsc::channel();
+        let watch_path = path.clone();
+        let watchdog = std::thread::spawn(move || {
+            if matches!(
+                cancel_rx.recv_timeout(Duration::from_secs(15)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ) {
+                Self::try_open_nonblock(&watch_path);
+            }
+        });
         Self {
             path,
             released: false,
+            cancel_tx: Some(cancel_tx),
+            watchdog: Some(watchdog),
         }
+    }
+
+    fn try_open_nonblock(path: &std::path::Path) -> bool {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+            .is_ok()
     }
 
     fn path_str(&self) -> &str {
         self.path.to_str().expect("UTF-8 fifo path")
+    }
+
+    fn stop_watchdog(&mut self) {
+        if let Some(tx) = self.cancel_tx.take() {
+            let _ = tx.send(());
+        }
+        if let Some(handle) = self.watchdog.take() {
+            let _ = handle.join();
+        }
     }
 
     fn release(&mut self) {
@@ -138,19 +170,24 @@ impl FifoGate {
             return;
         }
         self.released = true;
-        // Blocking open rendezvouses with `cat '<fifo>'`; dropping the handle sends EOF.
-        let _ = std::fs::OpenOptions::new().write(true).open(&self.path);
+        self.stop_watchdog();
+        // Bounded non-blocking rendezvous so a killed reader cannot hang the test.
+        let unblocked = wait_until(Duration::from_secs(5), || {
+            Self::try_open_nonblock(&self.path)
+        });
+        assert!(
+            unblocked,
+            "no reader opened handback FIFO {}",
+            self.path.display()
+        );
     }
 }
 
 impl Drop for FifoGate {
     fn drop(&mut self) {
+        self.stop_watchdog();
         if !self.released {
-            use std::os::unix::fs::OpenOptionsExt;
-            let _ = std::fs::OpenOptions::new()
-                .write(true)
-                .custom_flags(libc::O_NONBLOCK)
-                .open(&self.path);
+            Self::try_open_nonblock(&self.path);
         }
     }
 }
