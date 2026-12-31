@@ -134,8 +134,12 @@ impl FifoGate {
             ) {
                 return;
             }
-            // Retry non-blocking opens until `cat '<fifo>'` arrives or the gate is cancelled/dropped.
-            while !Self::try_open_nonblock(&watch_path) {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            // Retry only ENXIO/EINTR until `cat '<fifo>'` arrives, bounded so a deleted FIFO exits.
+            while Instant::now() < deadline {
+                if !matches!(Self::try_open_nonblock(&watch_path), Ok(false)) {
+                    return;
+                }
                 if !matches!(
                     cancel_rx.recv_timeout(Duration::from_millis(50)),
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout)
@@ -152,13 +156,22 @@ impl FifoGate {
         }
     }
 
-    fn try_open_nonblock(path: &std::path::Path) -> bool {
+    fn try_open_nonblock(path: &std::path::Path) -> Result<bool, std::io::Error> {
         use std::os::unix::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new()
+        match std::fs::OpenOptions::new()
             .write(true)
             .custom_flags(libc::O_NONBLOCK)
             .open(path)
-            .is_ok()
+        {
+            Ok(_) => Ok(true),
+            Err(err)
+                if err.raw_os_error() == Some(libc::ENXIO)
+                    || err.kind() == std::io::ErrorKind::Interrupted =>
+            {
+                Ok(false)
+            }
+            Err(err) => Err(err),
+        }
     }
 
     fn path_str(&self) -> &str {
@@ -180,10 +193,23 @@ impl FifoGate {
         }
         self.released = true;
         self.stop_watchdog();
-        // Bounded non-blocking rendezvous so a killed reader cannot hang the test.
+        // Bounded non-blocking rendezvous so a killed reader or deleted FIFO cannot hang the test.
+        let mut open_err = None;
         let unblocked = wait_until(Duration::from_secs(5), || {
-            Self::try_open_nonblock(&self.path)
+            match Self::try_open_nonblock(&self.path) {
+                Ok(opened) => opened,
+                Err(err) => {
+                    open_err = Some(err);
+                    true
+                }
+            }
         });
+        if let Some(err) = open_err {
+            panic!(
+                "failed to open handback FIFO {}: {err}",
+                self.path.display()
+            );
+        }
         assert!(
             unblocked,
             "no reader opened handback FIFO {}",
@@ -196,7 +222,7 @@ impl Drop for FifoGate {
     fn drop(&mut self) {
         self.stop_watchdog();
         if !self.released {
-            Self::try_open_nonblock(&self.path);
+            let _ = Self::try_open_nonblock(&self.path);
         }
     }
 }

@@ -157,7 +157,7 @@ watch(searchWords, async text => {
   const words = keywords.value;
   const result = await historySearch(rev, words);
   if (disposed || seq !== bodySearchSeq || rev !== revision.value) return;
-  if (result.stale || result.revision !== rev) return reloadStale();
+  if (result.stale || result.revision !== rev) return reloadStale(result.revision);
   settleBodySearch(words, result.hitsByWord);
 }, { flush: "sync" });
 
@@ -583,7 +583,7 @@ watch(() => [activeId.value, revision.value] as const, async ([id, rev]) => {
   }
   const result = await request;
   if (disposed || seq !== detailSeq || rev !== revision.value || id !== activeId.value) return;
-  if (result.stale || result.revision !== rev) return reloadStale();
+  if (result.stale || result.revision !== rev) return reloadStale(result.revision);
   if (!sameHistoryValue(activeDetail.value, result.entry)) activeDetail.value = result.entry;
   if (!result.entry) reloadStale();
 });
@@ -661,11 +661,16 @@ let reloadAfterOpen = false;
 let initializing = true;
 let reloading = false;
 let staleRevision: string | null = null;
+let observedRevision: string | null = null;
 
-function reloadStale() {
-  // A list already in flight may be the new revision we need.
-  if (reloading) staleRevision = revision.value;
-  else void reload();
+function reloadStale(observed?: string) {
+  // A list already in flight may predate the newer revision a search or detail read just observed.
+  if (reloading) {
+    staleRevision = revision.value;
+    if (observed && observed !== revision.value) observedRevision = observed;
+  } else {
+    void reload();
+  }
 }
 
 const timeRevision = ref(0);
@@ -695,6 +700,7 @@ async function reload(request?: HistoryOpenRequest, initial = false) {
     snapshot: while (true) {
       reloadAfterOpen = false;
       staleRevision = null;
+      observedRevision = null;
       let words = wordsOf(snapshotQuery());
       const next = await historyList(words);
       if (seq !== loadSeq) return;
@@ -715,7 +721,10 @@ async function reload(request?: HistoryOpenRequest, initial = false) {
         hits = result.hitsByWord;
         latest = wordsOf(snapshotQuery());
       }
-      if (next.revision === staleRevision) continue;
+      if (
+        next.revision === staleRevision ||
+        (observedRevision !== null && next.revision !== observedRevision)
+      ) continue;
       projects.value = next.projects;
       entries.value = reconcileHistoryEntries(entries.value, next.entries);
       settleBodySearch(words, hits);

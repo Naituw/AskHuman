@@ -489,9 +489,10 @@ it.each(["detail", "search"])("coalesces stale responses into one fresh list whe
   vi.mocked(historySearch).mockReturnValueOnce(search.promise);
   render();
   await flushPromises();
+  const nextRevision = String(Number((await vi.mocked(historyList).mock.results[0].value).revision) + 1);
   await view.get(".search-input").setValue(" Report  2 ");
-  const staleDetail = () => detail.resolve({ revision: "newer", stale: true, entry: null });
-  const staleSearch = () => search.resolve({ revision: "newer", stale: true, hitsByWord: [] });
+  const staleDetail = () => detail.resolve({ revision: nextRevision, stale: true, entry: null });
+  const staleSearch = () => search.resolve({ revision: nextRevision, stale: true, hitsByWord: [] });
   if (first === "detail") staleDetail();
   else staleSearch();
   await flushPromises();
@@ -586,8 +587,9 @@ it("uses an in-flight refresh when the previous revision goes stale during a sea
   mocks.read.mockResolvedValueOnce([entry(0)]).mockReturnValueOnce(refreshed.promise);
   render();
   await flushPromises();
+  const nextRevision = String(Number((await vi.mocked(historyList).mock.results[0].value).revision) + 1);
   emit("history-updated");
-  vi.mocked(historySearch).mockResolvedValueOnce({ revision: "newer", stale: true, hitsByWord: [] });
+  vi.mocked(historySearch).mockResolvedValueOnce({ revision: nextRevision, stale: true, hitsByWord: [] });
   await view.get(".search-input").setValue("report 1");
   await flushPromises();
   expect(historyList).toHaveBeenCalledTimes(2);
@@ -609,4 +611,42 @@ it("moves selection to a surviving row when the requested detail has disappeared
   expect(view.findAll(".entry")).toHaveLength(1);
   expect(view.get(".entry.active").text()).toContain("Report 1");
   expect(view.get(".detail-id").text()).toBe("1");
+});
+
+it.each(["detail", "search"])("never publishes an intermediate in-flight revision after %s observes a newer one", async source => {
+  const intermediate = deferred<HistoryEntry[]>();
+  const latest = deferred<HistoryEntry[]>();
+  mocks.read
+    .mockResolvedValueOnce([entry(0), entry(1)])
+    .mockReturnValueOnce(intermediate.promise)
+    .mockReturnValueOnce(latest.promise);
+  render();
+  await flushPromises();
+  const baseRevision = Number((await vi.mocked(historyList).mock.results[0].value).revision);
+  const latestRevision = String(baseRevision + 2);
+  expect(view.get(".detail-id").text()).toBe("0");
+
+  // Start an in-flight reload that will resolve with intermediate revision `base + 1` (empty list),
+  // while a concurrent read on `base` already observes `base + 2`.
+  emit("history-updated");
+  if (source === "detail") {
+    vi.mocked(historyEntry).mockResolvedValueOnce({ revision: latestRevision, stale: true, entry: null });
+    await view.findAll(".entry")[1].trigger("click");
+  } else {
+    vi.mocked(historySearch).mockResolvedValueOnce({ revision: latestRevision, stale: true, hitsByWord: [] });
+    await view.get(".search-input").setValue("report 2");
+  }
+  await flushPromises();
+
+  intermediate.resolve([]);
+  await flushPromises();
+  // Must NOT commit empty intermediate revision `base + 1`; must loop and request `base + 2`.
+  expect(historyList).toHaveBeenCalledTimes(3);
+  expect(view.find(".empty").exists()).toBe(false);
+
+  latest.resolve([entry(2)]);
+  await flushPromises();
+  expect(historyList).toHaveBeenCalledTimes(3);
+  expect(view.findAll(".entry")).toHaveLength(1);
+  expect(view.get(".detail-id").text()).toBe("2");
 });
