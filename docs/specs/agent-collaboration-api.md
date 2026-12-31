@@ -1,6 +1,7 @@
 # 设计规格：Agent 协作、创建与动态托管接口（Agent Collaboration API）
 
-> 状态：**Phase 1–4 已完成实现，正在最终全量验证（2026-12-21 · D1–D13 全部落盘，分支 `feat/agent-collaboration`）**
+> 状态：**Phase 1–4 已完成实现（2026-12-21 · D1–D13 全部落盘，原分支 `feat/agent-collaboration`）**
+> **现行状态补充（2026-12-31，合入 `82fd7126` / `6c910068` / `90a272a9`）**：Agent 协作已从退役的「实验室」（原 `LabsPage.vue` 已删除）转正迁至 **设置 → Agents → 行为**（`agents/behavior`，[`AgentCollaborationCard.vue`](../../src/views/settings/AgentCollaborationCard.vue)），且 `agentCollaboration.enabled` 已改为**默认开启**（磁盘缺省时跟随版本默认值 `true`，执行 `AskHuman config unset agentCollaboration.enabled` 恢复跟随默认）。下文 D10、§2.4 示例与 §3 Phase 1 保留原始设计与落地阶段的历史记录。
 > Rev 2.2：**子会话自动关闭与显式关闭设计已确认**（见 §2.2、§2.4、§2.8）。
 > 关联待办：`0521a4d3-fae1-47b5-8f58-7a2d8e06ac15`（统一插话底座上线后，设计并开放 AskHuman CLI 允许 Agent 显式带身份向其他 Agent 发消息；经多轮对齐已扩展为完整的 Agent 间通信、子 Agent 创建、终端就地放置、进度观测与动态监督托管底座）
 > 关联既有文档：[`docs/specs/unified-agent-messaging.md`](unified-agent-messaging.md)、[`docs/specs/rex-multi-agent-orchestration.md`](rex-multi-agent-orchestration.md)、[`docs/specs/todo-collaboration.md`](todo-collaboration.md)、[`docs/architecture-invariants.md`](../architecture-invariants.md)
@@ -172,10 +173,10 @@ AskHuman agents dock [--json]
    }
    ```
    > 全部 7 家开箱默认都是 `"ask"`：既没有任何意外计费风险，也无需对 Cursor 做任何特殊判断；用户首次遇到时点一次「总是允许」或「总是拒绝」即可按自己习惯持久化。
-   - `allowYoloSpawn` 默认关闭。开启后可在**设置 → 实验室 → Agent 协作 → 高级**选择子会话默认权限。旧配置缺少 `defaultSpawnPermission` 时使用 `inherit`，选择 `agent-default` 可恢复原有的省略行为。
+   - `allowYoloSpawn` 默认关闭。开启后可在**设置 → Agents → 行为 → Agent 协作 → 高级**（原「设置 → 实验室」）选择子会话默认权限。旧配置缺少 `defaultSpawnPermission` 时使用 `inherit`，选择 `agent-default` 可恢复原有的省略行为。
    - `inheritWorktreeTrust` 默认开启。目标 Agent 已信任主检出目录或对应子目录时，关联 worktree 可继承信任（与下述 YOLO 干净目录自动信任相互独立）。显式不信任优先，其他 Agent 的信任记录不参与判断。
    - `maxChildrenPerParent`：缺省 `24`，限幅 `1..=64`；磁盘已显式保存的 `16` 仍为 `16`。
-   - `autoCloseGraceSecs`：在**设置 → 实验室 → Agent 协作 → 高级**中调整自动关闭宽限期，默认 `600` 秒（10 分钟），限幅 `0..=86400`；`0` 表示禁用自动关闭，仍可显式 `close`。
+   - `autoCloseGraceSecs`：在**设置 → Agents → 行为 → Agent 协作 → 高级**（原「设置 → 实验室」）中调整自动关闭宽限期，默认 `600` 秒（10 分钟），限幅 `0..=86400`；`0` 表示禁用自动关闭，仍可显式 `close`。
 2. **零二次审批保障**：
    - 宿主侧权限白名单（`permission_memory.rs` 的 `SELF_CALL_*` + Codex MCP `default_tools_approval_mode = "approve"`）自动放行合法格式的 `AskHuman agents ...` 调用，宿主不再弹无意义的 Shell 命令审批框；
    - Daemon 在执行 `spawn`、唤醒 `idle`/`ended` 会话（当目标策略为 `deny`/`ask` 时）或 `adopt` 前，按 **`pairs["from->to"]` → `targets[to]` → `defaultPolicy`** 顺序判定：

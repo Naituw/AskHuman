@@ -2,6 +2,8 @@
 
 2026-12-13 · 待办 8 · [常驻主窗口第 66–67 轮，D93–D97](persistent-popup-inbox.md)
 
+> **现行入口说明（2026-12-31）**：原实验室页 `LabsPage.vue` 已于 `6c910068` 退役。「Agent 留言」（默认开启）与子开关「像提问一样提醒留言」（`experimental.noteAlert`，仍默认关闭）现位于 **设置 → Agents → 行为**（[`AgentNotesCard.vue`](../../src/views/settings/AgentNotesCard.vue)）；常驻主窗口（`general.newWindowDesign`）已转正默认开启并位于 **设置 → 提问窗口**（[`PopupPage.vue`](../../src/views/settings/pages/PopupPage.vue)）。下文保留 2026-12-13 决策与验收记录。
+
 用户想在桌面上看得见留言到达，继续手上的工作。手机上则希望把无需答复的内容留到方便时查看。
 
 在发出留言的 Mac 上打开「设置 → 实验室 → Agent 留言」，显示「像提问一样提醒留言」，默认关。关闭接收时隐藏子开关，保留偏好。两种桌面模式继续合并多个请求，保留「常驻主窗口」实验开关。手机无需另设开关。

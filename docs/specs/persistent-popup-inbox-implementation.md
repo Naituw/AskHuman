@@ -1,6 +1,6 @@
 # 常驻主窗口实验版 · 实施与回归计划
 
-2026-12-12 · **A 版已接入，实验默认关闭** · [安装验证与历史功能清单](persistent-popup-inbox-verification.md) · [需求与决策 D1–D55](persistent-popup-inbox.md#3-讨论记录) · [第七稿交互原型](persistent-popup-inbox-demo.html)
+2026-12-12 · **历史实施记录（2026-12-31 注：常驻主窗口已转正为「设置 → 提问窗口 → 使用新窗口设计」默认开启，原实验室页 `LabsPage.vue` 已于 `6c910068` 退役）** · [安装验证与历史功能清单](persistent-popup-inbox-verification.md) · [需求与决策 D1–D55](persistent-popup-inbox.md#3-讨论记录) · [第七稿交互原型](persistent-popup-inbox-demo.html)
 
 [实施顺序](#2-建议的实施顺序) · [组件复用](#3-组件复用清单) · [自动化 A1–A5](#4-自动化回归) · [实机 M1–M8](#5-必须用安装后的应用验证) · [执行与回退](#6-执行记录和回退)
 
@@ -34,7 +34,7 @@
 - **保持一个请求队列。** 沿用[合并分发](../../src-tauri/src/daemon/runtime/mod.rs)与[宿主租约](../../src-tauri/src/daemon/popup_inbox.rs)。检查 `retire_idle`、`stop_idle`、Daemon 空闲退出和[热更新交接](../../src-tauri/src/daemon/runtime/live_update.rs)。区分可回收的隐藏预热窗与用户正在使用的空窗。覆盖空窗关闭同时来信、首条到达时用户正主动打开、旧宿主退出及新宿主接管。
 - **接通三种动作。** 普通切走或最小化保持原状。有待处理时主动关主窗进小窗，点小窗 × 仅隐藏到下一次真实来信。关闭最后一个空窗才进入空闲。系统关闭按钮、快捷键、原生预览转发和界面收起按钮共用相应判断。取消及批量取消保留现有范围确认。
 - **保证请求按时就绪。** 保留[布局完成 → 页面 ready → PopupReady](../architecture-invariants.md#popup-readiness)和审批的 `ConfirmReady`。首条在后台、无人点击、动画未结束、鼠标在另一应用按住，也应在现有 10 秒期限内完成就绪。恢复快照、补齐远端正文和重复事件不重播到达。
-- **隔离实验。** 在[实验室](../../src/views/settings/pages/LabsPage.vue)增加独立开关，沿用 [AgentNotesCard](../../src/views/settings/AgentNotesCard.vue)的保存方式，补[配置默认值](../../src-tauri/src/config.rs)、[前端类型](../../src/lib/types.ts)、文案和测试。旧配置缺字段时关闭。`experimental.enabled` 只控制实验项展示。已退役的独立弹窗模式不复用。[原有置顶、预热、逐题和发送偏好](../../src/views/settings/pages/PopupPage.vue)保持原值。
+- **隔离实验。** 在实验室（原 `src/views/settings/pages/LabsPage.vue`，已于 `6c910068` 退役，现已转正迁至[提问窗口设置](../../src/views/settings/pages/PopupPage.vue)）增加独立开关，沿用 [AgentNotesCard](../../src/views/settings/AgentNotesCard.vue) 的保存方式，补[配置默认值](../../src-tauri/src/config.rs)、[前端类型](../../src/lib/types.ts)、文案和测试。旧配置缺字段时关闭。`experimental.enabled` 只控制实验项展示。已退役的独立弹窗模式不复用。[原有置顶、预热、逐题和发送偏好](../../src/views/settings/pages/PopupPage.vue)保持原值。
 - **切换建议。** 区分已保存偏好和本轮生效界面。有未完成请求时显示「本轮处理完后生效」，等队列实际清空再切，避免中途迁移草稿。清空后按最新选择生效。用「开 → 关 → 再开」、重启、预热开关与热更新验证同一请求只交给一种界面。
 
 ### 第三批 · 把提醒、侧栏和窄屏接到同一份请求上

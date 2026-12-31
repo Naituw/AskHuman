@@ -1,5 +1,7 @@
 # 常驻主窗口实验版 · 安装验证与历史功能清单
 
+> **历史验证记录说明（2026-12-31）**：常驻主窗口已转正为「设置 → 提问窗口 → 使用新窗口设计」（默认开启），原实验室页 `LabsPage.vue` 已于 `6c910068` 退役；第 33 节所述的跨关窗记忆模块已于 `757dae52` 移除。下文保留当时逐轮实测与验收记录。
+
 [需求与 D1–D97 决策](persistent-popup-inbox.md) · [实施计划与 M1–M8 原始验收条件](persistent-popup-inbox-implementation.md) · [旧功能在新界面的位置](#3-历史功能在新界面的位置) · [旧用例对照](#4-旧界面用例的对照结果) · [第 40 轮复测](#6-空页拖窗状态栏与窗口换新) · [第 42 轮复测](#7-留言待办换新与窗口尺寸) · [第 43 轮复测](#8-透明工具区与附件连点) · [第 44 轮复测](#9-待办操作的位置) · [第 45 轮复测](#10-待办草稿与添加结果) · [第 46 轮复测](#11-待办操作分行与结束选项分组) · [第 47 轮复测](#12-待办标签宽度与添加入口颜色) · [第 48 轮复测](#13-添加行高度与图标间距) · [第 49 轮复测](#14-待办加号与首字对齐)
 
 **结论**　[第 18 节](#18-留言强度和自动来信的键盘焦点)更新留言强度、键盘焦点及 iOS 的验证结果。[第 17 节](#17-后台提问的飞入前置和键盘焦点)补充后台提问的两种提示、冷启动与键盘焦点验证。A 版已接入实际收件、作答和窗口管理。macOS 安装版跑通了从零条打开、后台来信、恢复原稿、处理最后一条到重新打开空窗的流程。正常作答无需一直把大窗置顶。只有消息小窗保持在其他窗口上方。旧界面仍为默认。本文区分本机实测、自动化与代码核对，跨设备及其他操作系统的未测项见第 2 节。
@@ -817,7 +819,7 @@ WKWebView 的截图里，去掉新规则时是一个浅蓝小方块，数字挤�
 
 **改动前。** 侧栏底部的「历史」打开历史窗口时选中当前页的会话，「待办」选中当前页的项目；窗口已经开着时也被改成这个范围。
 
-**改动。** 窗口的开法沿用原来的路：前端 `open_history`、`open_todos` 多一个 `keep` 参数（[`commands.rs`](../../src-tauri/src/commands.rs) 的 `route_open_window_as_left`），经 [`gui_host/mod.rs`](../../src-tauri/src/gui_host/mod.rs) 的 `host_open_as_left` 发给界面宿主，`OpenWindow` 消息里的 `keep` 只在为真时写出，旧版宿主读不到就当作普通打开。宿主在 [`app/mod.rs`](../../src-tauri/src/app/mod.rs) 里：窗口已存在就只提前，不存在就新建，地址带 `historyKeep=1` 或 `keep=1`。宿主连不上、由本进程自己建窗口时同样带标记。窗口页面据这个标记读自己的记忆，而不是按请求定范围：[`HistoryView.vue`](../../src/views/HistoryView.vue) 恢复范围、搜索词和附件条件，每次变化就写一次（[`history/viewMemory.ts`](../../src/views/history/viewMemory.ts)）；[`TodosView.vue`](../../src/views/TodosView.vue) 恢复上次选的项目或「全部待办」（[`todos/viewMemory.ts`](../../src/views/todos/viewMemory.ts)）。记忆放在 `localStorage`（`askhuman.history.view`、`askhuman.todos.view`），项目或会话已经不在、记忆读不出来时按没有记忆处理。[`PopupInboxView.vue`](../../src/views/PopupInboxView.vue) 里侧栏底部两个按钮改走这条路；行右键菜单仍是原来的定位。标题行的胶囊在 [`PopupNavbar.vue`](../../src/views/popup/PopupNavbar.vue)：项目名、历史图标、待办图标，窄到放不下时折进「⋯」。
+**改动。** 窗口的开法沿用原来的路：前端 `open_history`、`open_todos` 多一个 `keep` 参数（[`commands.rs`](../../src-tauri/src/commands.rs) 的 `route_open_window_as_left`），经 [`gui_host/mod.rs`](../../src-tauri/src/gui_host/mod.rs) 的 `host_open_as_left` 发给界面宿主，`OpenWindow` 消息里的 `keep` 只在为真时写出，旧版宿主读不到就当作普通打开。宿主在 [`app/mod.rs`](../../src-tauri/src/app/mod.rs) 里：窗口已存在就只提前，不存在就新建，地址带 `historyKeep=1` 或 `keep=1`。宿主连不上、由本进程自己建窗口时同样带标记。窗口页面据这个标记读自己的记忆，而不是按请求定范围：[`HistoryView.vue`](../../src/views/HistoryView.vue) 恢复范围、搜索词和附件条件，每次变化就写一次（原 `src/views/history/viewMemory.ts`，已于 `757dae52` 移除）；[`TodosView.vue`](../../src/views/TodosView.vue) 恢复上次选的项目或「全部待办」（原 `src/views/todos/viewMemory.ts`，已于 `757dae52` 移除）。记忆放在 `localStorage`（`askhuman.history.view`、`askhuman.todos.view`），项目或会话已经不在、记忆读不出来时按没有记忆处理。[`PopupInboxView.vue`](../../src/views/PopupInboxView.vue) 里侧栏底部两个按钮改走这条路；行右键菜单仍是原来的定位。标题行的胶囊在 [`PopupNavbar.vue`](../../src/views/popup/PopupNavbar.vue)：项目名、历史图标、待办图标，窄到放不下时折进「⋯」。
 
 **自动化。**
 

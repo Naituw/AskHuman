@@ -1,6 +1,8 @@
 # ask 调用的形状：whats_next 是特殊 Question，留言改叫 `no_reply`（设计讨论记录）
 
 > 状态：**设计与逐字措辞都已由用户确认（D1–D18），已在独立 Dev Worktree `../HumanInLoop-call-shapes`（分支 `refactor/ask-call-shapes`）里实现，单元测试与用新装二进制做的验证都通过（§9.1–9.3）；Codex 与 Grok 的真实 agent 验证已完成（§9.4）；用户决定其余 agent（Claude Code、Antigravity、Cursor）不验，记为已知未验证（§8-19），进入最后一次性提交（D10）。** 之后追加了 D19（§10）：兼容 agent 把 `AskHuman help` 当「看用法」的误用，已实现并验证（待办 #7，2026-12-16）。 又追加了 D20：HTML 预览的按需说明（CLI 的 `help html`；MCP 不设入口），已实现，待用户复核（2026-12-16）。 · 日期：2026-12-11 · 关联项目待办 #5
+> **现行默认说明（2026-12-31）**：留言开关 `experimental.agentNotes` 现已改为**默认开启**（[`config.rs`](../../src-tauri/src/config.rs)），入口位于 **设置 → Agents → 行为**（[`AgentNotesCard.vue`](../../src/views/settings/AgentNotesCard.vue)）。下文保留 2026-12-11 设计讨论时的历史记录。
+
 > 目的：记下这一轮讨论的脉络、已定的决定和没定的问题，免得后面遗忘。「已定」都来自用户在 AskHuman 里的回答（原话见 §8）；我推出来、用户没有单独确认的写成「推论」。
 > 标记：✅ 用户已定 · 🔶 推论（由已定模型推出，用户尚未单独确认）· ❓ 未决
 
