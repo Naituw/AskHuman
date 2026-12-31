@@ -1624,10 +1624,10 @@ fn help_with_collab(lang: Lang, collab: bool) -> String {
             "AskHuman agents — agent status + integrations (cursor | claude | codex | grok | pi | antigravity | dsh)\n\
 \n\
 {collab_line_en}  agents monitor [--json|--text]     Live agent status (opens a window when a GUI is available)\n\
-  agents title [-v] [--dry-run] [--] <title>  Name the current conversation: the title AskHuman shows, the Rex / tmux / Zellij / terminal title around the Agent, and the Agent's own list where it takes one (needs Settings → Agents → Session titles; never fails the Agent)\n\
+  agents title [-v] [--dry-run] [--] <title>  Name the current conversation: the title AskHuman shows, the Rex / tmux / Zellij / terminal title around the Agent, and the Agent's own list where it takes one (needs Settings → Agents → Behavior → Session titles; never fails the Agent)\n\
   agents title --clear [-v]          Drop the title set this way\n\
   agents title --history [--json]    How the current session's title changed over time\n\
-  agents find [--limit N] [--json] <keyword>...  Find sessions by any title they have had (not only the current one)\n\
+  agents find [--limit N] [--json] [--] <keyword>...  Find sessions by any title they have had (not only the current one)\n\
   agents mode <agent> [none|cli|mcp] Switch the integration mode (omit to query); auto-swaps products\n\
   agents mode codex mcp [--env NAME=VALUE] Repeatable; merge explicit environment overrides\n\
   agents update [<agent>]            Refresh each current mode's complete managed bundle\n\
@@ -1641,9 +1641,10 @@ fn help_with_collab(lang: Lang, collab: bool) -> String {
   agents show [<agent>]              Manual-integration prompt + paste paths + install status\n\
 \n\
   Modes: cli = rules + runtime + lifecycle where supported; mcp = rules/skill + MCP + lifecycle where supported; none = remove.\n\
+  Stop confirmation defaults on for all agents except Grok.\n\
   Grok only supports none | mcp (skill + MCP config); it has no CLI mode and no timeout hook.\n\
-  Pi only supports none | cli; its runtime artifact is a managed Extension and Stop defaults on.\n\
-  Antigravity supports none | cli | mcp on Unix as one AskHuman plugin shared by the app and agy; MCP is recommended; lifecycle tracking uses the plugin's hooks.\n\
+  Pi only supports none | cli; its runtime artifact is a managed Extension.\n\
+  Antigravity supports none | cli | mcp on macOS, Linux, and Windows as one AskHuman plugin shared by the app and agy; MCP is recommended; lifecycle tracking uses the plugin's hooks.\n\
   DeepSeek Harness (dsh) supports none | cli | mcp as one AskHuman plugin that every dsh host sharing the same dsh home loads (verified with dsh web); lifecycle tracking, messages into a session and new tasks all go through the plugin.\n\
   Codex receives its protocol from a SessionStart hook (no AGENTS.md block); delegated runs such as `codex exec` stay silent unless `agents delegated codex on`.\n\
   Legacy install/uninstall and per-artifact write flags have been removed."
@@ -1652,10 +1653,10 @@ fn help_with_collab(lang: Lang, collab: bool) -> String {
             "AskHuman agents —— agent 状态 + 集成（cursor | claude | codex | grok | pi | antigravity | dsh）\n\
 \n\
 {collab_line_zh}  agents monitor [--json|--text]     实时 agent 状态（有 GUI 时开窗）\n\
-  agents title [-v] [--dry-run] [--] <标题>  为当前会话命名：AskHuman 展示的标题、Agent 外层的 Rex / tmux / Zellij / 终端标题，以及 Agent 自身界面（有接收方式时）（需「设置 → Agents → 会话标题」开启；绝不让 Agent 报错）\n\
+  agents title [-v] [--dry-run] [--] <标题>  为当前会话命名：AskHuman 展示的标题、Agent 外层的 Rex / tmux / Zellij / 终端标题，以及 Agent 自身界面（有接收方式时）（需「设置 → Agents → 行为 → 会话标题」开启；绝不让 Agent 报错）\n\
   agents title --clear [-v]          撤销这样设置的标题\n\
   agents title --history [--json]    当前会话的标题变更历史\n\
-  agents find [--limit N] [--json] <关键词>...  按会话用过的任意标题（不止当前标题）查找会话\n\
+  agents find [--limit N] [--json] [--] <关键词>...  按会话用过的任意标题（不止当前标题）查找会话\n\
   agents mode <agent> [none|cli|mcp] 切换集成模式（省略则查询）；自动切换底层产物\n\
   agents mode codex mcp [--env NAME=VALUE] 可重复，合并显式环境变量\n\
   agents update [<agent>]            更新当前模式的完整托管产物包\n\
@@ -1669,9 +1670,10 @@ fn help_with_collab(lang: Lang, collab: bool) -> String {
   agents show [<agent>]              手动集成提示词 + 粘贴位置 + 安装状态\n\
 \n\
   模式: cli = 规则 + runtime + 受支持的生命周期；mcp = 规则/skill + MCP + 受支持的生命周期；none = 移除。\n\
+  除 Grok 外，所有 Agent 的结束确认（Stop）均默认开启。\n\
   Grok 仅支持 none | mcp（skill + MCP 配置）；无 CLI 模式、无超时 hook。\n\
-  Pi 仅支持 none | cli；运行时产物为托管 Extension，Stop 默认开启。\n\
-  Antigravity 在 Unix 支持 none | cli | mcp，以一个 AskHuman 插件的形式供 App 与 agy 共用；推荐 MCP；生命周期追踪走插件的 hooks。\n\
+  Pi 仅支持 none | cli；运行时产物为托管 Extension。\n\
+  Antigravity 在 macOS、Linux 和 Windows 支持 none | cli | mcp，以一个 AskHuman 插件的形式供 App 与 agy 共用；推荐 MCP；生命周期追踪走插件的 hooks。\n\
   DeepSeek Harness（dsh）支持 none | cli | mcp，以一个 AskHuman 插件的形式供共用同一 dsh 主目录的宿主加载（已在 dsh web 上验证）；生命周期追踪、向会话发消息与新建任务都经由该插件。\n\
   Codex 通过 SessionStart hook 注入协议（不再写 AGENTS.md 区块）；委派运行（如 codex exec）默认静默，可用 `agents delegated codex on` 放行。\n\
   旧 install/uninstall 与逐产物写 flags 已移除。"
@@ -1685,10 +1687,29 @@ fn agents_help_hides_collaboration_commands_when_disabled() {
         let off = help_with_collab(lang, false);
         let on = help_with_collab(lang, true);
         assert!(!off.contains("agents list|read|wait|send|spawn"));
-        assert!(
-            on.contains("agents list|read|wait|send|spawn|inbox|reply|adopt|detach|close|history")
-        );
+        assert!(on.contains(
+            "agents list|read|wait|send|spawn|inbox|reply|adopt|detach|close|history|dock"
+        ));
     }
+}
+
+#[test]
+fn agents_help_describes_title_settings_find_syntax_stop_defaults_and_platforms() {
+    let en = help_with_collab(Lang::En, false);
+    assert!(en.contains("Settings → Agents → Behavior → Session titles"));
+    assert!(en.contains("agents find [--limit N] [--json] [--] <keyword>..."));
+    assert!(en.contains("Stop confirmation defaults on for all agents except Grok."));
+    assert!(!en.contains("and Stop defaults on"));
+    assert!(en.contains("Antigravity supports none | cli | mcp on macOS, Linux, and Windows"));
+    assert!(!en.contains("on Unix"));
+
+    let zh = help_with_collab(Lang::Zh, false);
+    assert!(zh.contains("设置 → Agents → 行为 → 会话标题"));
+    assert!(zh.contains("agents find [--limit N] [--json] [--] <关键词>..."));
+    assert!(zh.contains("除 Grok 外，所有 Agent 的结束确认（Stop）均默认开启。"));
+    assert!(!zh.contains("Stop 默认开启"));
+    assert!(zh.contains("Antigravity 在 macOS、Linux 和 Windows 支持 none | cli | mcp"));
+    assert!(!zh.contains("在 Unix"));
 }
 
 fn print_line(s: &str) {

@@ -21,12 +21,16 @@ fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({
 const env = { ...process.env, HOME: temp };
 for (const name of Object.keys(env)) if (name.startsWith('ASKHUMAN_')) delete env[name];
 
-function run(...args) {
-  const output = spawnSync(binary, ['--instance', 'isolated', '--home', home, ...args], {
+function runDirect(...args) {
+  const output = spawnSync(binary, args, {
     cwd: temp, env, encoding: 'utf8', timeout: 20000, maxBuffer: 4 * 1024 * 1024,
   });
   assert.equal(output.error, undefined, `${args.join(' ')}: ${output.error}`);
   return { status: output.status, stdout: output.stdout, stderr: output.stderr };
+}
+
+function run(...args) {
+  return runDirect('--instance', 'isolated', '--home', home, ...args);
 }
 
 // `a` printed what `b` prints, text and exit code alike.
@@ -51,6 +55,12 @@ try {
   assertSame(run('help', 'TODO'), run('todo', 'help'), 'help TODO');
   assertSame(run('help', 'todo', 'add'), run('todo', 'help', 'add'), 'help todo add');
 
+  // `cursor` is dispatched before `--instance` routing and forwards `cursor help` to `cursor-agent`,
+  // so `help cursor` prints what direct `cursor --help` prints.
+  const cursorHelp = runDirect('cursor', '--help');
+  assertSame(run('help', 'cursor'), cursorHelp, 'help cursor');
+  assertSame(run('help', 'CURSOR'), cursorHelp, 'help CURSOR');
+
   // The HTML guide: one text whatever the case, and not the help for asking.
   const htmlGuide = run('help', 'html');
   assert.equal(htmlGuide.status, 0, htmlGuide.stderr);
@@ -63,7 +73,7 @@ try {
   assert.match(agentHelp.stdout, /`[^`\n]*AskHuman[^`\n]* help html`/);
 
   // Subcommands with no help of their own, and anything else: how to ask, like the bare word.
-  for (const word of ['mcp', 'cursor', 'nonsense']) {
+  for (const word of ['mcp', 'nonsense']) {
     assertSame(run('help', word), agentHelp, `help ${word}`);
   }
 

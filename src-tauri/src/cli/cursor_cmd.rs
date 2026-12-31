@@ -3,12 +3,16 @@ use std::ffi::OsString;
 
 const USAGE: &str = "Usage: AskHuman cursor [-- <Cursor arguments>]\n       AskHuman cursor shortcut <name>\n\nLaunch the macOS Cursor CLI with experimental session protection.\nThe protection patches the Node-based CLI; where cursor-agent is the Grok Build TUI (Cursor 3.33+), it starts as it is.\nThe shortcut is written to ~/.local/bin and forwards all arguments.";
 
+pub(super) fn usage() -> &'static str {
+    USAGE
+}
+
 pub fn run(args: Vec<OsString>) -> Result<i32> {
     if matches!(
         args.first().and_then(|arg| arg.to_str()),
         Some("--help" | "-h")
     ) {
-        println!("{USAGE}");
+        super::print_line(USAGE);
         return Ok(0);
     }
     #[cfg(target_os = "macos")]

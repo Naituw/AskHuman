@@ -383,44 +383,84 @@ fn value_to_plain(v: &Value) -> String {
 fn help(lang: Lang) -> String {
     cfgio::t(
         lang,
-        "AskHuman config — generic key/value over ~/.askhuman/config.json (fallback; prefer 'channel' for IM setup)\n\
-\n\
-  config show [--json]            Print effective config (secrets shown as ●●●)\n\
-  config get <key>                Print one value (dotted camelCase key)\n\
-  config set <key> <value>        Set a non-secret key (e.g. general.language zh)\n\
-  config set <key> --from-env <VAR>|--from-file <path>|--from-stdin   Set a secret key (→ keychain)\n\
-  config unset <key>              Reset a key to its default (secret → cleared)\n\
-  config reset <key>              Alias for config unset\n\
-  config path                     Print the config file path\n\
-  config sync                     Read a preference sync request as JSON on stdin\n\
-\n\
-  Keys: general.* / channels.<name>.* / channels.autoActivation / agentCollaboration.* / sessionTitle.*\n\
-  Inbox: general.newWindowDesign / experimental.inboxMiniStyle / experimental.inboxRaiseOnAsk / experimental.inboxSystemNotifications\n\
-  Secret keys: channels.dingding.clientSecret, channels.feishu.appSecret,\n\
-               channels.telegram.botToken, channels.slack.botToken, channels.slack.appToken,\n\
-               channels.ios.password",
-        "AskHuman config —— 对 ~/.askhuman/config.json 的通用键值（兜底；渠道配置优先用 'channel'）\n\
-\n\
-  config show [--json]            打印生效配置（密钥显示为 ●●●）\n\
-  config get <键>                 打印某个值（点号小驼峰键）\n\
-  config set <键> <值>            设置非密钥键（如 general.language zh）\n\
-  config set <键> --from-env <变量>|--from-file <路径>|--from-stdin   设置密钥键（→ 钥匙串）\n\
-  config unset <键>               重置为默认（密钥 → 清除）\n\
-  config reset <键>               同 config unset\n\
-  config path                     打印配置文件路径\n\
-  config sync                     从标准输入读取偏好同步 JSON 请求\n\
-\n\
-  键：general.* / channels.<渠道>.* / channels.autoActivation / agentCollaboration.* / sessionTitle.*\n\
-  主窗口：general.newWindowDesign / experimental.inboxMiniStyle / experimental.inboxRaiseOnAsk / experimental.inboxSystemNotifications\n\
-  密钥键：channels.dingding.clientSecret、channels.feishu.appSecret、\n\
-          channels.telegram.botToken、channels.slack.botToken、channels.slack.appToken、\n\
-          channels.ios.password",
+        concat!(
+            "AskHuman config — generic key/value over ~/.askhuman/config.json (fallback; prefer 'channel' for IM setup)\n",
+            "\n",
+            "  config show [--json]            Print effective config (alias: list; secrets shown as ●●●)\n",
+            "  config get <key>                Print one value (dotted camelCase key)\n",
+            "  config set <key> <value>        Set a non-secret key (e.g. general.language zh)\n",
+            "  config set <key> --from-env <VAR>|--from-file <path>|--from-stdin   Set a secret key (→ keychain)\n",
+            "  config unset <key>              Reset a key to its default (secret → cleared)\n",
+            "  config reset <key>              Alias for config unset\n",
+            "  config path                     Print the config file path\n",
+            "  config sync                     Read a preference sync request as JSON on stdin\n",
+            "\n",
+            "  Keys: general.* / channels.<name>.* / channels.autoActivation / agentCollaboration.* / sessionTitle.*\n",
+            "        agentTasks.* / permissions.* / experimental.* / todoSync.* / codexDesktop.* / cursorDesktop.* / antigravityDesktop.* / dshHost.*\n",
+            "  Inbox: general.newWindowDesign / experimental.inboxMiniStyle / experimental.inboxRaiseOnAsk / experimental.inboxSystemNotifications\n",
+            "  Secret keys: channels.dingding.clientSecret, channels.feishu.appSecret,\n",
+            "               channels.telegram.botToken, channels.slack.botToken, channels.slack.appToken,\n",
+            "               channels.ios.password",
+        ),
+        concat!(
+            "AskHuman config —— 对 ~/.askhuman/config.json 的通用键值（兜底；渠道配置优先用 'channel'）\n",
+            "\n",
+            "  config show [--json]            打印生效配置（别名：list；密钥显示为 ●●●）\n",
+            "  config get <键>                 打印某个值（点号小驼峰键）\n",
+            "  config set <键> <值>            设置非密钥键（如 general.language zh）\n",
+            "  config set <键> --from-env <变量>|--from-file <路径>|--from-stdin   设置密钥键（→ 钥匙串）\n",
+            "  config unset <键>               重置为默认（密钥 → 清除）\n",
+            "  config reset <键>               同 config unset\n",
+            "  config path                     打印配置文件路径\n",
+            "  config sync                     从标准输入读取偏好同步 JSON 请求\n",
+            "\n",
+            "  键：general.* / channels.<渠道>.* / channels.autoActivation / agentCollaboration.* / sessionTitle.*\n",
+            "      agentTasks.* / permissions.* / experimental.* / todoSync.* / codexDesktop.* / cursorDesktop.* / antigravityDesktop.* / dshHost.*\n",
+            "  主窗口：general.newWindowDesign / experimental.inboxMiniStyle / experimental.inboxRaiseOnAsk / experimental.inboxSystemNotifications\n",
+            "  密钥键：channels.dingding.clientSecret、channels.feishu.appSecret、\n",
+            "          channels.telegram.botToken、channels.slack.botToken、channels.slack.appToken、\n",
+            "          channels.ios.password",
+        ),
     )
 }
 
 /// stdout 输出一行（BrokenPipe 静默；见 `cli::print_line`）。
 fn print_line(s: &str) {
     super::print_line(s);
+}
+
+#[cfg(test)]
+mod help_tests {
+    use super::*;
+
+    #[test]
+    fn covers_all_config_namespaces() {
+        let config = serde_json::json!(AppConfig::default());
+        for lang in [Lang::En, Lang::Zh] {
+            let text = help(lang);
+            for k in config.as_object().unwrap().keys() {
+                let namespace = if k == "channels" {
+                    "channels.<".to_owned()
+                } else {
+                    format!("{k}.*")
+                };
+                assert!(text.contains(&namespace), "missing {namespace} in {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn documents_show_and_list_alias() {
+        for (lang, alias, cont) in [
+            (Lang::En, "alias: list", "        agentTasks.*"),
+            (Lang::Zh, "别名：list", "      agentTasks.*"),
+        ] {
+            let text = help(lang);
+            assert!(text.contains("config show [--json]"));
+            assert!(text.contains(alias));
+            assert!(text.lines().any(|line| line.starts_with(cont)), "{text}");
+        }
+    }
 }
 
 #[cfg(all(test, unix))]

@@ -256,6 +256,7 @@ fn run_help_request(request: help::HelpRequest, lang: Lang) -> ! {
                 HelpTopic::Away => away_cmd::dispatch(&args, lang),
                 HelpTopic::Channel => channel_cmd::dispatch(&args, lang),
                 HelpTopic::Config => config_cmd::dispatch(&args, lang),
+                HelpTopic::Cursor => print_line(cursor_cmd::usage()),
                 HelpTopic::Daemon => crate::daemon::dispatch(&args),
                 HelpTopic::Dev => dev_cmd::dispatch(&args, lang),
                 HelpTopic::Doctor => doctor::dispatch(&args, lang),
