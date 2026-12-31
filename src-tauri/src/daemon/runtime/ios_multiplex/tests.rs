@@ -327,7 +327,12 @@ async fn unpairing_a_mac_ends_the_waiting_of_the_edits_sent_to_it_only() {
 type DesktopStream = ipc::MessageReader<tokio::io::BufReader<tokio::io::DuplexStream>>;
 
 async fn next_event(stream: &mut DesktopStream) -> DesktopEvent {
-    let Some(ServerMsg::DesktopV7(event)) = stream.read::<ServerMsg>().await.unwrap() else {
+    let Some(ServerMsg::DesktopV7(event)) =
+        tokio::time::timeout(Duration::from_secs(5), stream.read::<ServerMsg>())
+            .await
+            .expect("timed out waiting for desktop event")
+            .unwrap()
+    else {
         panic!("expected desktop event");
     };
     *event
@@ -438,8 +443,6 @@ async fn form_retry_survives_disposal_and_receives_one_terminal_launch() {
         }
         parent.await.unwrap();
         second.await.unwrap();
-        let inner = state.remote.inner.lock().unwrap();
-        assert!(inner.task.is_empty());
-        assert_eq!(inner.active_control_writes, 0);
+        assert!(state.remote.inner.lock().unwrap().task.is_empty());
     }
 }

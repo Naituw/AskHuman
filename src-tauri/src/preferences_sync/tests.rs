@@ -519,6 +519,8 @@ fn theme_choice(state: &mut State, config: &Value, action: &str) -> Request {
 #[test]
 fn three_devices_merge_disjoint_edits_and_pin_one_conflict_across_restarts() {
     let _lock = process_env_lock();
+    let home = tempfile::tempdir().unwrap();
+    let _target = pin_isolated_target(home.path());
     for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
         let dir = tempfile::tempdir().unwrap();
         let mut devices = [THEME, TITLE, "general.alwaysOnTop"].map(|key| {
@@ -591,6 +593,8 @@ fn three_devices_merge_disjoint_edits_and_pin_one_conflict_across_restarts() {
 #[test]
 fn concurrent_third_publish_invalidates_only_the_reviewed_theme() {
     let _lock = process_env_lock();
+    let home = tempfile::tempdir().unwrap();
+    let _target = pin_isolated_target(home.path());
     let dir = tempfile::tempdir().unwrap();
     let [mut x, mut y, mut z] = [json!({}), json!({}), json!({})];
     let mut a = join(dir.path(), &mut x);
@@ -627,6 +631,8 @@ fn concurrent_third_publish_invalidates_only_the_reviewed_theme() {
 #[test]
 fn duplicate_device_files_allow_identical_and_obsolete_revisions_only() {
     let _lock = process_env_lock();
+    let home = tempfile::tempdir().unwrap();
+    let _target = pin_isolated_target(home.path());
     let dir = tempfile::tempdir().unwrap();
     let mut devices = [(); 3].map(|_| {
         let mut cfg = json!({});
