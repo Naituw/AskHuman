@@ -5,7 +5,6 @@ import {
 } from "./mermaidLimits";
 
 export {
-  MERMAID_MAX_DIAGRAMS,
   MERMAID_MAX_EDGES,
   MERMAID_MAX_TEXT_SIZE,
 } from "./mermaidLimits";

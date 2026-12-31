@@ -4,7 +4,6 @@ import type {
   AttachmentAnnotationGroup,
   AttachmentAnnotationTarget,
   DiffSide,
-  ImageMark,
   ImageMarkGeometry,
   TextAttachmentEntry,
 } from "./types";
@@ -39,7 +38,7 @@ export function targetKey(target: AttachmentAnnotationTarget): string {
   }
 }
 
-export function basenameOf(path: string): string {
+function basenameOf(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean);
   return parts[parts.length - 1] ?? path;
 }
@@ -182,21 +181,6 @@ export function extractDiffSelectionLocation(
     lineEnd: Math.max(s, e ?? s),
     diffSide,
   };
-}
-
-/** Counts total individual annotations/marks across attachment groups. */
-export function countAttachmentGroups(groups?: ReadonlyArray<AttachmentAnnotationGroup> | null): number {
-  if (!groups?.length) return 0;
-  let total = 0;
-  for (const g of groups) {
-    total += g.kind === "image" ? g.marks.length : g.entries.length;
-  }
-  return total;
-}
-
-/** Human-readable short summary of one image mark's geometry kind. */
-export function markKindKey(mark: Pick<ImageMark, "geometry">): "box" | "arrow" | "pin" {
-  return mark.geometry.kind;
 }
 
 /** Formats attachment annotation groups as readable plain text (used for history copy). */

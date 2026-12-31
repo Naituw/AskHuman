@@ -183,14 +183,6 @@ export function findAllRanges(
   return out;
 }
 
-export function isFindMark(el: Node): el is HTMLElement {
-  return (
-    el.nodeType === Node.ELEMENT_NODE &&
-    ((el as HTMLElement).hasAttribute(MARK_ATTR) ||
-      (el as HTMLElement).hasAttribute(MARK_CONT_ATTR))
-  );
-}
-
 /** Plain text under `root` using the same skip rules as applyFindMarks. */
 export function collectFindableText(root: HTMLElement): string {
   return collectCandidates(root)
@@ -478,4 +470,4 @@ export function setCurrentFindMark(
   return current;
 }
 
-export { MARK_CLASS, MARK_CURRENT, MARK_ATTR };
+export { MARK_ATTR };

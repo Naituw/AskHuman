@@ -56,5 +56,3 @@ export function useHistoryFind(deps: {
     registerAttachmentFind: (adapter: AttachmentFindAdapter | null) => session.registerAttachmentFind(participant.id, adapter),
   };
 }
-
-export type HistoryFind = ReturnType<typeof useHistoryFind>;

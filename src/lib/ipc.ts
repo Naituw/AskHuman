@@ -1263,12 +1263,6 @@ export const forkTaskLaunch = (payload: {
     ...(payload.pastedImages?.length ? { pastedImages: payload.pastedImages } : {}),
   });
 
-export interface CodexDesktopStatus {
-  supported: boolean; enabled: boolean; installed: boolean; connected: boolean;
-  error?: string; installation?: { app: string; home: string };
-  sessions: { id: string; title: string; cwd: string; connected: boolean; active: boolean; error?: string }[];
-}
-
 /** Running-chat protection of one window; counts only, never a chat id or content. */
 export interface CursorRetentionStatus {
   state: "active" | "notApplicable" | "unavailable" | "pending" | string;

@@ -6,8 +6,6 @@ import { optionDisplayText } from "./optionDisplay";
 import type { AttachmentFindAdapter } from "./attachmentFind";
 import { useFindSession, type FindParticipant, type FindSegment } from "./useFindSession";
 
-export type { FindMatch, FindSegment } from "./useFindSession";
-
 type PopupFindDeps = {
   contentRef: Ref<HTMLElement | null>;
   isConfirm: Ref<boolean>;
