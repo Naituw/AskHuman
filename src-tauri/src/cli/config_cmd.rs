@@ -264,19 +264,12 @@ fn edit_config(
         &op, ConfigPatchOp::Set { path, value: Value::Bool(true) } if path == "agentTasks.enabled"
     );
     let allow_section_remove = matches!(&op, ConfigPatchOp::Remove { .. });
-    let mut ops = vec![op];
-    if enabling_tasks {
-        ops.push(ConfigPatchOp::Set {
-            path: "general.daemonLifecycle".into(),
-            value: json!(DaemonLifecycleMode::KeepAlive),
-        });
-    }
-    let touches_broker_ports = ops.iter().any(|op| {
-        matches!(
-            op.path(),
-            "channels" | "channels.ios" | "channels.ios.port" | "channels.ios.wsPort"
-        )
-    });
+    let key = op.path();
+    let touches_broker_ports = matches!(
+        key,
+        "channels" | "channels.ios" | "channels.ios.port" | "channels.ios.wsPort"
+    );
+    let ops = std::slice::from_ref(&op);
     let validate = |after: &AppConfig| -> Result<(), String> {
         cfgio::validate_task_lifecycle(after)?;
         if touches_broker_ports {
@@ -285,8 +278,11 @@ fn edit_config(
         Ok(())
     };
     // Reject invalid edits before starting the daemon or migrating sync state. Recheck under lock.
-    let (before, after) =
-        config_store::preflight_ops(&ops, allow_section_remove, |_, after| validate(after))?;
+    let (before, after) = config_store::preflight_ops_with(
+        |before| config_store::settings_ops(before, ops),
+        allow_section_remove,
+        |_, after| validate(after),
+    )?;
     if enabling_tasks
         || crate::cursor_desktop::configured(&before.cursor_desktop)
         || crate::cursor_desktop::configured(&after.cursor_desktop)
@@ -297,16 +293,19 @@ fn edit_config(
     let path = crate::paths::config_file();
     let lock = crate::file_lock::FileLock::exclusive(&path.with_extension("lock"))
         .map_err(|e| e.to_string())?;
-    let outcome = config_store::edit_raw_locked(
+    let outcome = config_store::edit_raw_locked_with(
         &path,
         true,
         false,
-        &ops,
+        |before| config_store::settings_ops(before, ops),
         &[],
         allow_section_remove,
         |before, after| {
             validate(after)?;
-            if enabling_tasks {
+            if enabling_tasks
+                || (after.agent_tasks.enabled
+                    && before.general.daemon_lifecycle != DaemonLifecycleMode::KeepAlive)
+            {
                 crate::integrations::login_item::sync_daemon(true).map_err(|e| e.to_string())?;
             }
             sync_new_window_launcher(
@@ -326,7 +325,6 @@ fn edit_config(
         crate::app::popup_size::discard_pending_geometry();
     }
     // A directly edited axis wins over remembered geometry even when its config value is unchanged.
-    let key = ops[0].path();
     let width = (key == "channels.popup.width" || (old.width - new.width).abs() > f64::EPSILON)
         .then_some(new.width);
     let height = (key == "channels.popup.height" || (old.height - new.height).abs() > f64::EPSILON)
@@ -811,6 +809,63 @@ mod tests {
         remove("agentCollaboration.pairs.CLAUDE->codex");
         remove(style);
         assert_eq!(disk(), seed);
+    }
+
+    #[test]
+    fn config_edits_repair_legacy_task_lifecycle() {
+        use crate::config_store::ConfigPatchOp::Remove;
+
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "config_edits_repair_legacy_task_lifecycle",
+            );
+        }
+        testutil::throwaway_home();
+        let path = crate::paths::config_file();
+        let raw = || crate::config_store::read_raw_strict_at(&path).unwrap();
+        let lifecycle = "general.daemonLifecycle";
+        let error = "agentTasks.enabled requires general.daemonLifecycle = keepalive";
+        let remove = |key: &str| Remove { path: key.into() };
+        let save = |op| {
+            edit_config(op, Lang::En, || panic!("unexpected daemon start")).unwrap();
+        };
+        for mode in [None, Some("activity"), Some("keepalive")] {
+            let mut seed = json!({"agentTasks":{"enabled":true}});
+            if let Some(mode) = mode {
+                seed["general"] = json!({"daemonLifecycle":mode});
+            }
+            let reset = || crate::config_store::write_raw_to(&path, &seed).unwrap();
+            reset();
+            for result in [
+                set(&args(&[lifecycle, "activity"]), Lang::En),
+                unset(&args(&[lifecycle]), Lang::En),
+                unset(&args(&["general"]), Lang::En),
+            ] {
+                assert_eq!(result.unwrap_err(), error);
+            }
+            assert_eq!(raw(), seed);
+            if mode == Some("keepalive") {
+                continue;
+            }
+            save(set_op("general.language", "zh").unwrap());
+            assert_eq!(
+                raw()["general"],
+                json!({"language":"zh","daemonLifecycle":"keepalive"})
+            );
+            let mut themed = seed.clone();
+            themed["general"]["theme"] = json!("dark");
+            crate::config_store::write_raw_to(&path, &themed).unwrap();
+            save(remove("general.theme"));
+            assert_eq!(raw()["general"], json!({"daemonLifecycle":"keepalive"}));
+            reset();
+            save(set_op("agentTasks.enabled", "off").unwrap());
+            assert_eq!(raw()["agentTasks"]["enabled"], false);
+            assert_eq!(raw()["general"], seed["general"]);
+            reset();
+            save(remove("agentTasks.enabled"));
+            assert_eq!(raw()["general"], seed["general"]);
+        }
     }
 
     #[test]

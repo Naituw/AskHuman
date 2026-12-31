@@ -2,7 +2,7 @@
 //! 脱敏、交互输入与异步运行时助手。仅供 `cli/{config_cmd,channel_cmd,agents_cmd,doctor}` 复用。
 
 use crate::config::AppConfig;
-pub use crate::config_store::get_path;
+pub use crate::config_store::{get_path, validate_task_lifecycle};
 use crate::config_store::{SecretEdit, SecretOp};
 use crate::i18n::Lang;
 use crate::secrets;
@@ -52,15 +52,6 @@ pub fn block_on<F: std::future::Future>(fut: F) -> F::Output {
         .build()
         .expect("failed to build tokio runtime")
         .block_on(fut)
-}
-
-pub fn validate_task_lifecycle(after: &AppConfig) -> Result<(), String> {
-    if after.agent_tasks.enabled
-        && after.general.daemon_lifecycle != crate::config::DaemonLifecycleMode::KeepAlive
-    {
-        return Err("agentTasks.enabled requires general.daemonLifecycle = keepalive".into());
-    }
-    Ok(())
 }
 
 /// Return daemon status on every supported desktop platform.

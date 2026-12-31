@@ -5151,15 +5151,6 @@ pub fn quick_reply_defaults() -> QuickReplyDefaults {
     }
 }
 
-fn validate_tasks_lifecycle(config: &AppConfig) -> Result<(), String> {
-    if config.agent_tasks.enabled
-        && config.general.daemon_lifecycle != crate::config::DaemonLifecycleMode::KeepAlive
-    {
-        return Err("agentTasks.enabled requires general.daemonLifecycle = keepalive".into());
-    }
-    Ok(())
-}
-
 fn prepare_settings_save(
     ops: Vec<crate::config_store::ConfigPatchOp>,
 ) -> Result<(Vec<crate::config_store::ConfigPatchOp>, bool), String> {
@@ -5188,21 +5179,11 @@ fn prepare_settings_save(
     let enabling_agent_tasks = effective_ops.iter().any(|op| {
         matches!(op, ConfigPatchOp::Set { path, value } if path == "agentTasks.enabled" && value == true)
     });
-    if enabling_agent_tasks {
-        let keepalive = ConfigPatchOp::Set {
-            path: "general.daemonLifecycle".into(),
-            value: serde_json::json!("keepalive"),
-        };
-        if !effective_ops.contains(&keepalive) {
-            effective_ops.push(keepalive);
-        }
-    }
-
-    // Preview the same patch that will be revalidated against the latest config under lock.
-    let (before, provisional) =
-        config_store::preflight_ops(&effective_ops, false, |_, provisional| {
-            validate_tasks_lifecycle(provisional)
-        })?;
+    let (before, provisional) = config_store::preflight_ops_with(
+        |before| config_store::settings_ops(before, &effective_ops),
+        false,
+        |_, provisional| config_store::validate_task_lifecycle(provisional),
+    )?;
     // The daemon also needs to be ready when turning off an existing Cursor guard.
     let needs_daemon = enabling_agent_tasks
         || crate::cursor_desktop::configured(&before.cursor_desktop)
@@ -5267,15 +5248,15 @@ fn save_settings_sync(
         let path = crate::paths::config_file();
         let _lock = crate::file_lock::FileLock::exclusive(&path.with_extension("lock"))
             .map_err(|error| error.to_string())?;
-        let outcome = config_store::edit_raw_locked(
+        let outcome = config_store::edit_raw_locked_with(
             &path,
             true,
             false,
-            &ops,
+            |before| config_store::settings_ops(before, &ops),
             &secret_edits,
             false,
             |before, provisional| {
-                validate_tasks_lifecycle(provisional)?;
+                config_store::validate_task_lifecycle(provisional)?;
                 if provisional.agent_tasks.enabled {
                     crate::integrations::login_item::sync_daemon(true)
                         .map_err(|e| e.to_string())?;
@@ -9601,6 +9582,80 @@ mod tests {
         .unwrap();
         save_settings_sync(ops, SecretActions::default()).unwrap();
         assert_eq!(raw(), latest);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn settings_repair_legacy_task_lifecycle() {
+        use crate::config_store::ConfigPatchOp::Remove;
+        use crate::onboarding::testutil;
+        use serde_json::json;
+
+        if !testutil::in_child() {
+            return testutil::run_in_child(module_path!(), "settings_repair_legacy_task_lifecycle");
+        }
+        testutil::throwaway_home();
+        let path = crate::paths::config_file();
+        let raw = || crate::config_store::read_raw_strict_at(&path).unwrap();
+        let lifecycle = "general.daemonLifecycle";
+        let error = "agentTasks.enabled requires general.daemonLifecycle = keepalive";
+        let remove = |key: &str| Remove { path: key.into() };
+        let save = |op| {
+            let (ops, needs_daemon) = prepare_settings_save(vec![op]).unwrap();
+            assert!(!needs_daemon);
+            save_settings_sync(ops, SecretActions::default()).unwrap();
+        };
+        for mode in [None, Some("activity"), Some("keepalive")] {
+            let mut seed = json!({"agentTasks":{"enabled":true}});
+            if let Some(mode) = mode {
+                seed["general"] = json!({"daemonLifecycle":mode});
+            }
+            let reset = || crate::config_store::write_raw_to(&path, &seed).unwrap();
+            reset();
+            let activity = set_setting(lifecycle, json!("activity"));
+            for ops in [
+                vec![activity.clone()],
+                vec![remove(lifecycle)],
+                vec![activity, set_setting("agentTasks.enabled", json!(true))],
+            ] {
+                assert_eq!(prepare_settings_save(ops.clone()).unwrap_err(), error);
+                assert_eq!(
+                    save_settings_sync(ops, SecretActions::default()).unwrap_err(),
+                    error
+                );
+            }
+            assert!(prepare_settings_save(vec![remove("general")]).is_err());
+            assert!(save_settings_sync(vec![remove("general")], SecretActions::default()).is_err());
+            assert_eq!(raw(), seed);
+            if mode == Some("keepalive") {
+                continue;
+            }
+            save(set_setting("general.language", json!("zh")));
+            assert_eq!(
+                raw()["general"],
+                json!({"language":"zh","daemonLifecycle":"keepalive"})
+            );
+            let mut themed = seed.clone();
+            themed["general"]["theme"] = json!("dark");
+            crate::config_store::write_raw_to(&path, &themed).unwrap();
+            save(remove("general.theme"));
+            assert_eq!(raw()["general"], json!({"daemonLifecycle":"keepalive"}));
+            reset();
+            save(set_setting("agentTasks.enabled", json!(false)));
+            assert_eq!(raw()["agentTasks"]["enabled"], false);
+            assert_eq!(raw()["general"], seed["general"]);
+            reset();
+            save(remove("agentTasks.enabled"));
+            assert_eq!(raw()["general"], seed["general"]);
+        }
+        let (pending, _) = prepare_settings_save(vec![remove("general.theme")]).unwrap();
+        crate::config_store::write_raw_to(&path, &json!({"agentTasks":{"enabled":true}})).unwrap();
+        let (repair, _) = prepare_settings_save(vec![remove("general.theme")]).unwrap();
+        save_settings_sync(pending, SecretActions::default()).unwrap();
+        assert_eq!(raw()["general"]["daemonLifecycle"], "keepalive");
+        crate::config_store::write_raw_to(&path, &json!({})).unwrap();
+        save_settings_sync(repair, SecretActions::default()).unwrap();
+        assert_eq!(raw(), json!({}));
     }
 
     #[cfg(unix)]

@@ -5,7 +5,7 @@ use crate::config::{harden_dir, harden_file, AppConfig, SECRET_SPECS};
 use crate::{file_lock::FileLock, paths, secrets};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{fs, io, path::Path, sync::LazyLock};
+use std::{borrow::Cow, fs, io, path::Path, sync::LazyLock};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
@@ -468,6 +468,22 @@ pub fn write_raw_to(path: &Path, raw: &Value) -> io::Result<()> {
 }
 
 fn apply_secret(raw: &mut Value, edit: &SecretEdit) -> Result<bool, String> {
+    apply_secret_with(
+        raw,
+        edit,
+        secrets::set,
+        secrets::delete,
+        secrets::writes_disabled(),
+    )
+}
+
+fn apply_secret_with(
+    raw: &mut Value,
+    edit: &SecretEdit,
+    set_secret: impl FnOnce(&str, &str) -> Result<(), secrets::Unavailable>,
+    delete_secret: impl FnOnce(&str) -> Result<(), secrets::Unavailable>,
+    writes_disabled: bool,
+) -> Result<bool, String> {
     let account = edit.account;
     match &edit.op {
         SecretOp::Unchanged => return Ok(false),
@@ -476,17 +492,22 @@ fn apply_secret(raw: &mut Value, edit: &SecretEdit) -> Result<bool, String> {
             return Ok(false);
         }
         SecretOp::Set(value) => {
-            if secrets::set(account, value).is_err() {
+            if set_secret(account, value).is_err() {
                 set_path(raw, account, Value::String(value.clone()));
                 return Ok(false);
             }
         }
         SecretOp::Clear { strict } => {
-            if *strict && !secrets::writes_disabled() {
-                secrets::delete(account)
-                    .map_err(|_| format!("failed to clear credential {account} from keychain"))?;
-            } else {
-                let _ = secrets::delete(account);
+            if delete_secret(account).is_err()
+                && *strict
+                && !writes_disabled
+                && get_path(raw, account)
+                    .and_then(Value::as_str)
+                    .is_none_or(str::is_empty)
+            {
+                return Err(format!(
+                    "failed to clear credential {account} from keychain"
+                ));
             }
         }
     }
@@ -557,6 +578,40 @@ fn edit_locked<Ops: AsRef<[ConfigPatchOp]>>(
     })
 }
 
+/// Derive the implicit repair from each snapshot so a concurrent disable stays unpinned.
+pub(crate) fn settings_ops<'a>(
+    before: &AppConfig,
+    ops: &'a [ConfigPatchOp],
+) -> Cow<'a, [ConfigPatchOp]> {
+    let mut enabled = before.agent_tasks.enabled;
+    for op in ops {
+        match op.path() {
+            "general" | "general.daemonLifecycle" => return Cow::Borrowed(ops),
+            "agentTasks" | "agentTasks.enabled" => {
+                enabled = matches!(op, ConfigPatchOp::Set { value, .. } if value == true);
+            }
+            _ => {}
+        }
+    }
+    let mut ops = Cow::Borrowed(ops);
+    if enabled && before.general.daemon_lifecycle != crate::config::DaemonLifecycleMode::KeepAlive {
+        ops.to_mut().push(ConfigPatchOp::Set {
+            path: "general.daemonLifecycle".into(),
+            value: json!("keepalive"),
+        });
+    }
+    ops
+}
+
+pub fn validate_task_lifecycle(after: &AppConfig) -> Result<(), String> {
+    if after.agent_tasks.enabled
+        && after.general.daemon_lifecycle != crate::config::DaemonLifecycleMode::KeepAlive
+    {
+        return Err("agentTasks.enabled requires general.daemonLifecycle = keepalive".into());
+    }
+    Ok(())
+}
+
 /// Side-effect-free validation of proposed ops against the current disk configuration
 /// before starting the daemon or triggering one-time sync base migration.
 pub fn preflight_ops(
@@ -564,11 +619,19 @@ pub fn preflight_ops(
     allow_section_remove: bool,
     check: impl FnOnce(&AppConfig, &AppConfig) -> Result<(), String>,
 ) -> Result<(AppConfig, AppConfig), String> {
+    preflight_ops_with(|_| ops, allow_section_remove, check)
+}
+
+pub(crate) fn preflight_ops_with<Ops: AsRef<[ConfigPatchOp]>>(
+    build_ops: impl FnOnce(&AppConfig) -> Ops,
+    allow_section_remove: bool,
+    check: impl FnOnce(&AppConfig, &AppConfig) -> Result<(), String>,
+) -> Result<(AppConfig, AppConfig), String> {
     crate::development::routing::require_config_writes()?;
     let before_raw = read_raw_strict_primary().map_err(|e| e.to_string())?;
     let before = decode_strict(&before_raw)?;
     let mut after_raw = before_raw;
-    for op in ops {
+    for op in build_ops(&before).as_ref() {
         let op = validate_leaf_op(op, allow_section_remove)?;
         if is_secret_path(op.path()) {
             return Err(format!("{} requires a secret edit", op.path()));
@@ -751,6 +814,39 @@ pub fn apply_prune_paths(raw: &mut Value, paths: &[String]) {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn unavailable_keychain_allows_clearing_only_plaintext_or_best_effort() {
+        let account = secrets::ACCOUNT_IOS_BROKER_PASSWORD;
+        let apply = |raw: &mut Value, op| {
+            apply_secret_with(
+                raw,
+                &SecretEdit { account, op },
+                |_, _| Err(secrets::Unavailable),
+                |_| Err(secrets::Unavailable),
+                false,
+            )
+        };
+        let mut raw = json!({});
+        let strict = SecretOp::Clear { strict: true };
+        assert_eq!(apply(&mut raw, SecretOp::Set("fixture".into())), Ok(false));
+        assert_eq!(get_path(&raw, account), Some(&json!("fixture")));
+        assert_eq!(apply(&mut raw, strict.clone()), Ok(true));
+        assert_eq!(raw, json!({}));
+
+        for original in [json!({}), json!({"channels":{"ios":{"password":""}}})] {
+            let mut raw = original.clone();
+            assert_eq!(
+                apply(&mut raw, strict.clone()),
+                Err(format!(
+                    "failed to clear credential {account} from keychain"
+                ))
+            );
+            assert_eq!(raw, original);
+            assert_eq!(apply(&mut raw, SecretOp::Clear { strict: false }), Ok(true));
+            assert_eq!(raw, json!({}));
+        }
+    }
 
     fn set(path: &str, value: Value) -> ConfigPatchOp {
         ConfigPatchOp::Set {
