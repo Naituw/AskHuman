@@ -36,7 +36,12 @@ export function reconcileHistoryEntries<T extends { id: string }>(previous: T[],
   const byId = new Map(previous.map(entry => [entry.id, entry]));
   const entries = next.map(entry => {
     const old = byId.get(entry.id);
-    return old && sameHistoryValue(old, entry) ? old : entry;
+    if (old && sameHistoryValue(old, entry)) {
+      // Never alias two duplicate-ID entries onto the same object reference.
+      byId.delete(entry.id);
+      return old;
+    }
+    return entry;
   });
   return entries.length === previous.length && entries.every((entry, i) => entry === previous[i]) ? previous : entries;
 }

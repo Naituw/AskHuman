@@ -128,11 +128,20 @@ impl FifoGate {
         let (cancel_tx, cancel_rx) = std::sync::mpsc::channel();
         let watch_path = path.clone();
         let watchdog = std::thread::spawn(move || {
-            if matches!(
+            if !matches!(
                 cancel_rx.recv_timeout(Duration::from_secs(15)),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout)
             ) {
-                Self::try_open_nonblock(&watch_path);
+                return;
+            }
+            // Retry non-blocking opens until `cat '<fifo>'` arrives or the gate is cancelled/dropped.
+            while !Self::try_open_nonblock(&watch_path) {
+                if !matches!(
+                    cancel_rx.recv_timeout(Duration::from_millis(50)),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    return;
+                }
             }
         });
         Self {
