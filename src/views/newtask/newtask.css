@@ -57,9 +57,6 @@
 /* Sections: a small caption over what it asks for. */
 .nt-section { display: flex; flex-direction: column; gap: 8px; }
 .nt-label { font-size: 12px; font-weight: 600; color: var(--text-secondary); }
-.nt-sublabel { font-size: 11.5px; color: var(--text-secondary); }
-.nt-sublabel:empty { display: none; }
-.nt-options-header { display: flex; align-items: center; justify-content: space-between; }
 .nt-refresh-options {
   padding: 0; border: 0; background: none; color: var(--text-secondary); font: inherit; font-size: 12px; cursor: pointer;
 }
@@ -171,7 +168,6 @@ select.nt-select:disabled { opacity: 0.55; }
 .nt-choice-sub { display: block; margin-top: 1px; color: var(--text-secondary); font-size: 11px; }
 /* The tag before a todo: the amber marker of Feishu and DingTalk task cards (IM D29). */
 .nt-todo-tag { color: #ff9f0a; font-weight: 600; margin-right: 2px; }
-.nt-file-count { margin-left: 6px; color: var(--text-secondary); font-size: inherit; white-space: nowrap; }
 .nt-selected-files { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 2px; }
 .nt-selected-file {
   max-width: 220px; overflow: hidden; padding: 3px 8px; border-radius: 6px; background: var(--ws-hover, color-mix(in srgb, var(--text-primary) 6%, transparent));
@@ -185,16 +181,13 @@ select.nt-select:disabled { opacity: 0.55; }
 /* Agents. */
 .nt-agent-loading { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-secondary); padding: 6px 2px; }
 .nt-agent-badge { flex: none; }
-.nt-agent-main { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .nt-agent-name { font-size: 13px; font-weight: 600; }
-.nt-agent-sub { font-size: 11px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nt-agent-issues { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11px; }
 .nt-issue.ok { color: var(--text-secondary); opacity: 0.6; }
 .nt-issue.bad { color: #ff453a; text-decoration: none; }
 .nt-issue.bad:hover { text-decoration: underline; }
 
 /* Skills. */
-.nt-skills { display: flex; flex-wrap: wrap; gap: 6px; }
 .nt-skill-chip, .nt-add-skill {
   display: inline-flex; align-items: center; gap: 5px; max-width: 100%; height: 24px; padding: 0 9px; border: 0; border-radius: 999px;
   color: var(--text-primary); background: var(--ws-hover, color-mix(in srgb, var(--text-primary) 6%, transparent)); font: inherit; font-size: 11.5px; cursor: pointer;
@@ -207,17 +200,6 @@ select.nt-select:disabled { opacity: 0.55; }
 .nt-add-skill { color: var(--text-secondary); }
 
 /* The way a task is started. */
-.nt-footer {
-  flex: 0 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 11px var(--nt-gutter) 14px;
-  background: var(--ws-paper);
-  box-shadow: inset 0 var(--hairline) 0 var(--ws-rule);
-}
-.nt-footer > * { width: 100%; max-width: 680px; margin-inline: auto; }
-.nt-footer-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .nt-btn {
   appearance: none;
   flex: 0 0 auto;

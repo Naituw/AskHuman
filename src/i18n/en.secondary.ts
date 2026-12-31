@@ -41,7 +41,6 @@ export default {
         ios: "Multi-Device",
         tasks: "Agent tasks",
         channelAttention: "A channel is incomplete or has a problem",
-        updateAvailable: "A new version is available",
         updateShort: "Update",
       },
       search: {
@@ -212,8 +211,6 @@ export default {
       daemonLifecycleKeepalive: "Always running",
       daemonLifecycleHint:
         "In \"On demand\" mode, the service starts when an Agent becomes active or asks a question and exits after a period of inactivity. In \"Always running\" mode, it stays open to receive IM messages and starts automatically where supported. This uses a small amount of system resources. Use a different IM bot on each device.",
-      daemonLifecycleLockedByTasks:
-        "Fixed to \"Always running\" by \"Allow creating Agent tasks from phone or IM\". After that is turned off, it can be switched back to \"On demand\".",
     },
     permissionRules: {
       title: "Codex conversation grants",
@@ -1039,8 +1036,6 @@ export default {
       full: "The menu shows at most {max} replies",
       restore: "Restore the defaults",
       drag: "Drag to reorder",
-      moveUp: "Move up",
-      moveDown: "Move down",
       remove: "Delete",
     },
     // The "Away mode" card (docs/specs/special-replies.md D26).
@@ -1343,7 +1338,6 @@ export default {
     done: {
       title: "All set",
       lead: "Check what is configured. Your background and startup choices are saved when you click Done.",
-      summaryTitle: "Configured",
       agents: "Connected Agents",
       channels: "Remote channels",
       noneYet: "None yet",
@@ -2045,7 +2039,6 @@ export default {
     modelLabel: "Model",
     modelDefault: "Default",
     agentOwnSetting: "Agent's own setting",
-    defaultMeans: "Default uses: {model}",
     modelsUnavailable: "The model list could not be read. The Agent's default model will be used.",
     searchModels: "Search model names or IDs…",
     effortLabel: "Reasoning effort",
@@ -2070,10 +2063,6 @@ export default {
       skillUnavailable: "A selected skill is no longer available. Refresh the skill list and remove any unavailable skills.",
       markInvalid: "The target device does not accept this task's mark. Check its symbol and label.",
     },
-    cursorModelLabel: "Cursor model",
-    cursorModelDefault: "Follow Cursor's default",
-    cursorModelsUnavailable:
-      "Cursor's model list could not be read, so only Cursor's default model can be used.",
     cursorMaxRequiredMark: "Needs Max",
     cursorMaxNotRequiredMark: "No Max needed",
     cursorMaxUnknownMark: "unknown",

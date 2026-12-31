@@ -41,7 +41,6 @@ export default {
         ios: "多设备互联",
         tasks: "Agent 任务",
         channelAttention: "有渠道配置不完整或出现故障",
-        updateAvailable: "有新版本",
         updateShort: "可更新",
       },
       search: {
@@ -212,8 +211,6 @@ export default {
       daemonLifecycleKeepalive: "常驻",
       daemonLifecycleHint:
         "选择「按需启动」时，后台服务在 Agent 开始活动或提问时启动，空闲一段时间后自动退出。选择「常驻」时，后台服务保持运行，随时接收 IM 消息，并在系统支持时自动启动。这会持续占用少量系统资源。多台设备同时使用时，建议为各设备配置不同的 IM 机器人。",
-      daemonLifecycleLockedByTasks:
-        "已被「允许从手机 / IM 创建 Agent 任务」固定为常驻；取消允许后，可改回「按需启动」。",
     },
     permissionRules: {
       title: "Codex 对话授权",
@@ -1031,8 +1028,6 @@ export default {
       full: "菜单最多显示 {max} 条",
       restore: "恢复默认",
       drag: "拖动排序",
-      moveUp: "上移",
-      moveDown: "下移",
       remove: "删除",
     },
     away: {
@@ -1332,7 +1327,6 @@ export default {
     done: {
       title: "设置完成",
       lead: "请核对已完成的配置。后台与启动方式的选择将在点击「完成」时保存。",
-      summaryTitle: "已配置",
       agents: "接入的 Agent",
       channels: "远程回答渠道",
       noneYet: "暂无",
@@ -2020,7 +2014,6 @@ export default {
     modelLabel: "模型",
     modelDefault: "默认",
     agentOwnSetting: "Agent 自己的设置",
-    defaultMeans: "默认使用：{model}",
     modelsUnavailable: "未能读取模型清单，将沿用 Agent 默认模型。",
     searchModels: "搜索模型名称或 ID…",
     effortLabel: "思考强度",
@@ -2045,9 +2038,6 @@ export default {
       skillUnavailable: "有已选 Skill 已不可用，请刷新列表并移除不可用项。",
       markInvalid: "目标设备不接受这个任务的标记，请检查标记的符号和标签。",
     },
-    cursorModelLabel: "Cursor 模型",
-    cursorModelDefault: "沿用 Cursor 默认",
-    cursorModelsUnavailable: "未能读取 Cursor 的模型清单，只能使用 Cursor 的默认模型。",
     cursorMaxRequiredMark: "需要 Max",
     cursorMaxNotRequiredMark: "不需要 Max",
     cursorMaxUnknownMark: "未知",
