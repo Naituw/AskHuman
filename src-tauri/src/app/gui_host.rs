@@ -3598,10 +3598,13 @@ fn apply_config(app: &AppHandle, cfg: AppConfig, solid_bg: Option<tauri::window:
     }
     {
         use tauri::Emitter;
-        if let Err(error) = app.emit("settings-updated", &cfg.general) {
+        if let Err(error) = app.emit("settings-updated", &cfg.general.clone().for_display()) {
             eprintln!("[gui-host] emit settings update: {error}");
         }
-        if let Err(error) = app.emit("agent-collaboration-updated", &cfg.agent_collaboration) {
+        if let Err(error) = app.emit(
+            "agent-collaboration-updated",
+            &cfg.agent_collaboration.clone().for_display(),
+        ) {
             eprintln!("[gui-host] emit agent collaboration update: {error}");
         }
     }

@@ -29,7 +29,9 @@ fn state() -> Result<Option<State>> {
     if !file.try_exists()? {
         return Ok(None);
     }
-    store::read(&file).map(Some)
+    let mut state: State = store::read(&file)?;
+    state.retire_removed_keys();
+    Ok(Some(state))
 }
 
 pub fn active() -> bool {
@@ -81,9 +83,8 @@ pub fn watch_settings(app: tauri::AppHandle) {
             let Some(window) = app.get_webview_window(label) else {
                 continue;
             };
-            let Ok((_, mut cfg)) = local() else { continue };
-            cfg.session_title = cfg.session_title.for_display();
-            let data = json!(cfg);
+            let Ok((_, cfg)) = local() else { continue };
+            let data = json!(cfg.for_display());
             let mut update = engine::Values::new();
             for &key in fields::STANDARD.iter().chain(fields::OPTIONAL) {
                 let value = key.split('.').fold(&data, |v, part| &v[part]);

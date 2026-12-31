@@ -2391,7 +2391,7 @@ fn reserve_slot(
     pending.prune();
     let cfg = state.config.lock().unwrap();
     let rules = &cfg.agent_collaboration;
-    if !rules.enabled {
+    if !rules.enabled() {
         return Err("agentCollaborationDisabled");
     }
     if close_blocked(state) {
@@ -3161,7 +3161,7 @@ pub(super) async fn handle(
     request: CollabRequest,
 ) -> Result<Value, String> {
     let cfg = AppConfig::load_without_secrets();
-    if !cfg.agent_collaboration.enabled {
+    if !cfg.agent_collaboration.enabled() {
         let previous = std::mem::replace(
             &mut state.config.lock().unwrap().agent_collaboration,
             cfg.agent_collaboration.clone(),
@@ -3326,7 +3326,7 @@ pub(super) fn task_supervisor(state: &ServerState, task: &TaskRequest) -> Option
         || is_daemon_owned_native_id(task.native_request_id.as_deref())
         || (task.native_request_id.is_some() && !task.ask_user_question)
         || task.message.development.is_some()
-        || !state.config.lock().unwrap().agent_collaboration.enabled
+        || !state.config.lock().unwrap().agent_collaboration.enabled()
     {
         return None;
     }
@@ -4105,7 +4105,7 @@ pub(super) fn defer_stop(state: &ServerState, task: &TaskRequest) -> bool {
         return false;
     };
     let _routing = state.collab_supervision.routing.lock().unwrap();
-    state.config.lock().unwrap().agent_collaboration.enabled
+    state.config.lock().unwrap().agent_collaboration.enabled()
         && (active_supervisor(state, &session).is_some()
             || has_working_children(state, &session.1)
             || !pointer_items(state, &session).is_empty())
@@ -4178,7 +4178,7 @@ async fn stop_decision_with(
     let session = task_session(task).unwrap();
     let cancel = || StopOutcome::Reply(json!({"action":"cancel"}).to_string());
     let immediate = |routing: &mut Routing| {
-        if !state.config.lock().unwrap().agent_collaboration.enabled {
+        if !state.config.lock().unwrap().agent_collaboration.enabled() {
             return Some(("disabled", cancel()));
         }
         let items = pointer_items(state, &session);
@@ -4454,7 +4454,7 @@ pub(super) fn turn_ended_under_routing(
     let Some(sup) = active_supervisor(state, &child) else {
         return TurnEndOutcome::default();
     };
-    if !state.config.lock().unwrap().agent_collaboration.enabled {
+    if !state.config.lock().unwrap().agent_collaboration.enabled() {
         return TurnEndOutcome::default();
     }
     let mut notified = false;
@@ -4510,7 +4510,7 @@ fn arm_auto_close(state: &ServerState, kind: AgentKind, id: &str) -> bool {
     state.agents.arm_due_at_if_eligible(
         kind,
         id,
-        rules.enabled,
+        rules.enabled(),
         rules.auto_close_grace_secs,
         completed,
     )
@@ -4527,8 +4527,8 @@ pub(super) fn reconcile_schedules(
     previous: &AgentCollaborationConfig,
     new: &AgentCollaborationConfig,
 ) {
-    if (previous.enabled, previous.auto_close_grace_secs)
-        == (new.enabled, new.auto_close_grace_secs)
+    if (previous.enabled(), previous.auto_close_grace_secs)
+        == (new.enabled(), new.auto_close_grace_secs)
     {
         return;
     }
@@ -4536,9 +4536,9 @@ pub(super) fn reconcile_schedules(
         let _routing = state.collab_supervision.routing.lock().unwrap();
         state.close_coord.invalidate_all_probes();
         state.agents.reconcile_auto_close_schedules(
-            new.enabled,
+            new.enabled(),
             new.auto_close_grace_secs,
-            !previous.enabled || previous.auto_close_grace_secs == 0,
+            !previous.enabled() || previous.auto_close_grace_secs == 0,
             now_secs(),
         )
     };
@@ -5003,7 +5003,7 @@ fn approved_completion(record: &AgentRecord) -> bool {
 }
 
 fn auto_candidate(record: &AgentRecord, cfg: &AgentCollaborationConfig) -> bool {
-    AgentRegistry::static_auto_close_eligible(record, cfg.enabled, cfg.auto_close_grace_secs)
+    AgentRegistry::static_auto_close_eligible(record, cfg.enabled(), cfg.auto_close_grace_secs)
         && approved_completion(record)
 }
 
@@ -5067,7 +5067,7 @@ pub(super) fn sweep_due_auto_closes(state: &Arc<ServerState>) {
         let cfg = state.config.lock().unwrap();
         let rules = &cfg.agent_collaboration;
         state.agents.due_auto_close_candidates(
-            rules.enabled,
+            rules.enabled(),
             rules.auto_close_grace_secs,
             now_secs(),
         )
@@ -5612,7 +5612,7 @@ pub(super) fn gui_adopt_session(
     supervisor: AgentKind,
     sid: &str,
 ) -> Value {
-    if !state.config.lock().unwrap().agent_collaboration.enabled {
+    if !state.config.lock().unwrap().agent_collaboration.enabled() {
         return error("agentCollaborationDisabled");
     }
     let child = (agent, id.to_owned());
@@ -8248,7 +8248,7 @@ mod supervision_tests {
         {
             let mut cfg = state.config.lock().unwrap();
             cfg.channels.popup.enabled = false;
-            cfg.agent_collaboration.enabled = true;
+            cfg.agent_collaboration.enabled = Some(true);
         }
         state.draining.store(false, Ordering::SeqCst);
         state.agents.upsert_working(parent, SID, None, None);
@@ -8662,7 +8662,7 @@ mod supervision_tests {
     async fn parked_antigravity_supervisor_wakes_without_creating_untagged_hook_entries() {
         let dir = tempfile::tempdir().unwrap();
         let state = super::super::test_state(dir.path());
-        state.config.lock().unwrap().agent_collaboration.enabled = true;
+        state.config.lock().unwrap().agent_collaboration.enabled = Some(true);
         let root = "ag-sup";
         let sup = (AgentKind::Antigravity, root.to_string());
         state
@@ -8730,7 +8730,7 @@ mod supervision_tests {
         use crate::agents::result::{TurnOutcome, TurnResult};
         let dir = tempfile::tempdir().unwrap();
         let state = super::super::test_state(dir.path());
-        state.config.lock().unwrap().agent_collaboration.enabled = true;
+        state.config.lock().unwrap().agent_collaboration.enabled = Some(true);
         let root = "ag-sub-sup";
         let sup = (AgentKind::Antigravity, root.to_string());
         state
@@ -10129,7 +10129,7 @@ mod supervision_tests {
             turn_ended(&state, CHILD, "third", false);
             state.interject.submit("other", "keep me", vec![]);
             let mut disk = state.config_snapshot();
-            disk.agent_collaboration.enabled = false;
+            disk.agent_collaboration.enabled = Some(false);
             disk.save_to(&crate::paths::config_file()).unwrap();
             match path {
                 "watcher" => super::super::on_config_changed(&state).await,
@@ -10422,7 +10422,8 @@ mod supervision_tests {
         let state = super::super::test_state(dir.path());
         state.agents.upsert_working(PARENT, SID, None, None);
         state.agents.upsert_working(CHILD, "first", None, None);
-        assert!(!state.config.lock().unwrap().agent_collaboration.enabled);
+        state.config.lock().unwrap().agent_collaboration.enabled = Some(false);
+        assert!(!state.config.lock().unwrap().agent_collaboration.enabled());
         let rejected = gui_adopt_session(&state, CHILD, "first", PARENT, SID);
         assert_eq!(rejected["ok"], false);
         assert_eq!(rejected["code"], "agentCollaborationDisabled");
@@ -11537,7 +11538,7 @@ mod supervision_tests {
             let (old, new) = {
                 let mut cfg = state.config.lock().unwrap();
                 let old = cfg.agent_collaboration.clone();
-                cfg.agent_collaboration.enabled = enabled;
+                cfg.agent_collaboration.enabled = Some(enabled);
                 cfg.agent_collaboration.auto_close_grace_secs = grace;
                 (old, cfg.agent_collaboration.clone())
             };

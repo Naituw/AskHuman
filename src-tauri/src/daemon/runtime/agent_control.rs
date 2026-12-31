@@ -3631,7 +3631,7 @@ pub(super) mod tests {
         use AgentKind::{Antigravity, Pi};
         let dir = tempfile::tempdir().unwrap();
         let state = state(dir.path());
-        state.config.lock().unwrap().agent_collaboration.enabled = true;
+        state.config.lock().unwrap().agent_collaboration.enabled = Some(true);
         let sid = "parked-sup";
         let sup = (Antigravity, sid.to_owned());
         state.agents.upsert_working(Antigravity, sid, None, None);
@@ -7058,7 +7058,7 @@ pub(super) mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let state = state(dir.path());
-        state.config.lock().unwrap().agent_collaboration.enabled = true;
+        state.config.lock().unwrap().agent_collaboration.enabled = Some(true);
         let supervisor = (AgentKind::Claude, "parent".to_owned());
         let child = AgentKind::Codex;
         let sid = "desktop";

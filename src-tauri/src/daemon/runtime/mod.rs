@@ -128,7 +128,7 @@ fn idle_exit_due(state: &Arc<ServerState>, timeout: Duration) -> bool {
         && !{
             let cfg = state.config.lock().unwrap();
             let rules = &cfg.agent_collaboration;
-            rules.enabled && rules.auto_close_grace_secs > 0
+            rules.enabled() && rules.auto_close_grace_secs > 0
                 && state.agents.has_pending_auto_close_deadline(true, rules.auto_close_grace_secs)
         }
         && state.agents.working_count() == 0
@@ -4172,7 +4172,7 @@ async fn handle_submit_confirm_recoverable(
         crate::development::relay::start_confirm(entry.clone(), relay_task, popup_ok);
     }
     if !popup_enabled
-        && config.channels.auto_activation
+        && config.channels.auto_activation()
         && im_candidates.contains(&"ios")
         && im_candidates.len() > 1
     {
@@ -4256,7 +4256,8 @@ async fn handle_submit_confirm_recoverable(
             .await;
         }
     }
-    if config.channels.auto_activation && !entry.development.as_ref().is_some_and(|info| info.relay)
+    if config.channels.auto_activation()
+        && !entry.development.as_ref().is_some_and(|info| info.relay)
     {
         if let Some(winner) = entry.coordinator.winner_channel_id() {
             if entry.coordinator.mac_winner.load(Ordering::SeqCst) {
@@ -4440,7 +4441,7 @@ async fn run_internal_collab_confirm(
         }
     }
     if !popup_enabled
-        && config.channels.auto_activation
+        && config.channels.auto_activation()
         && im_candidates.contains(&"ios")
         && im_candidates.len() > 1
     {
@@ -4479,7 +4480,7 @@ async fn run_internal_collab_confirm(
         }
     };
 
-    if config.channels.auto_activation {
+    if config.channels.auto_activation() {
         if let Some(winner) = entry.coordinator.winner_channel_id() {
             if entry.coordinator.mac_winner.load(Ordering::SeqCst) {
                 inbound::activate_slot(state, "popup", false).await;
@@ -5092,7 +5093,7 @@ async fn handle_submit_recoverable(
     ));
     // 「自动激活」开启时：每次提问按「工作中」兜底登记会话（无 turn hook 也能驱动入站监听 / 切槽）；
     // 开关关时保持旧行为（仅刷新已追踪会话的活动，尊重「未装 hook = 不追踪」，不污染注册表）。
-    let auto = AppConfig::load_without_secrets().channels.auto_activation;
+    let auto = AppConfig::load_without_secrets().channels.auto_activation();
     // 方案5(b)：家族 + 会话来自 CLI 的 env 探测（即时、零 ps）；进程 pid 改由 daemon 从 `caller_pid`
     // 异步 walk（见下 spawn_agent_resolve）。这里先用「能即时拿到的」刷新一次（env 有家族+会话 →
     // 按 session 刷新，pid 此刻通常为 None；旧 CLI 仍可能带 pid），async 完成后再补 pid / MCP 兜底。
@@ -6879,7 +6880,7 @@ async fn attach_im_channels(
     let popup_available = popup_available
         || parallel_dev_relay
         || (only.is_none()
-            && config.channels.auto_activation
+            && config.channels.auto_activation()
             && !available.is_empty()
             && select_im_delivery_candidates(true, &available, active.as_deref(), &watching, true)
                 .is_empty()
@@ -6890,7 +6891,7 @@ async fn attach_im_channels(
         Some(id) => scoped_candidates(id, &available),
         None => with_ios(
             select_im_delivery_candidates(
-                config.channels.auto_activation && !relay_without_popup,
+                config.channels.auto_activation() && !relay_without_popup,
                 &available,
                 active.as_deref(),
                 &watching,
@@ -7118,7 +7119,7 @@ fn confirm_im_candidates(
         .is_some_and(|info| info.relay && !info.local_popup);
     let mut candidates = with_ios(
         select_im_delivery_candidates(
-            config.channels.auto_activation && !relay_without_popup,
+            config.channels.auto_activation() && !relay_without_popup,
             &available,
             active.as_deref(),
             &watching,
@@ -7640,7 +7641,7 @@ fn refresh_inbox_config_from_disk(state: &Arc<ServerState>) -> AppConfig {
         disk.agent_collaboration.clone(),
     );
     collab::reconcile_schedules(state, &previous, &disk.agent_collaboration);
-    if previous.enabled && !disk.agent_collaboration.enabled {
+    if previous.enabled() && !disk.agent_collaboration.enabled() {
         collab::promote_all_supervised_to_human(state);
     }
     let (general, inbox_changed) = {
@@ -7660,7 +7661,10 @@ fn refresh_inbox_config_from_disk(state: &Arc<ServerState>) -> AppConfig {
         inbox.inbox_mini_style = disk.experimental.inbox_mini_style;
         inbox.inbox_raise_on_ask = disk.experimental.inbox_raise_on_ask;
         inbox.inbox_system_notifications = disk.experimental.inbox_system_notifications;
-        (serde_json::to_value(&config.general).ok(), inbox_changed)
+        (
+            serde_json::to_value(config.general.clone().for_display()).ok(),
+            inbox_changed,
+        )
     };
     broadcast_popup_config(state, general, &disk.experimental);
     if cfg!(target_os = "macos") && inbox_changed {
@@ -7680,11 +7684,11 @@ async fn on_config_changed(state: &Arc<ServerState>) {
     // invalidated must see the new credentials, never connect with the old ones.
     let old = std::mem::replace(&mut *state.config.lock().unwrap(), new.clone());
     collab::reconcile_schedules(state, &old.agent_collaboration, &new.agent_collaboration);
-    if old.agent_collaboration.enabled && !new.agent_collaboration.enabled {
+    if old.agent_collaboration.enabled() && !new.agent_collaboration.enabled() {
         collab::promote_all_supervised_to_human(state);
     }
-    let old_general = serde_json::to_value(&old.general).ok();
-    let new_general = serde_json::to_value(&new.general).ok();
+    let old_general = serde_json::to_value(old.general.clone().for_display()).ok();
+    let new_general = serde_json::to_value(new.general.clone().for_display()).ok();
     let general_changed = old_general != new_general;
     let channels_changed =
         serde_json::to_value(&old.channels).ok() != serde_json::to_value(&new.channels).ok();

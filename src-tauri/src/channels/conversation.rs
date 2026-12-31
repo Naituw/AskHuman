@@ -237,7 +237,7 @@ fn question_title(
 pub fn auto_activation() -> bool {
     crate::config::AppConfig::load_without_secrets()
         .channels
-        .auto_activation
+        .auto_activation()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

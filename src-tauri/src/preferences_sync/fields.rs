@@ -45,7 +45,6 @@ pub const OPTIONAL: &[&str] = &[
     "general.collaborationStyle",
     "general.collaborationStyleCustomText",
     "general.agentCollaborationStyles",
-    "experimental.enabled",
     "experimental.agentNotes",
     "experimental.noteAlert",
     "general.menuBarIcon",
@@ -60,6 +59,8 @@ pub const OPTIONAL: &[&str] = &[
 pub const STYLES: &str = "general.agentCollaborationStyles";
 pub const STYLE: &str = "general.collaborationStyle";
 pub const TITLE: &str = "sessionTitle.enabled";
+pub const HISTORY_LIMIT: &str = "general.historyLimit";
+pub const AUTO_ACTIVATION: &str = "channels.autoActivation";
 pub const REPLIES: &str = "general.quickReplies";
 
 #[test]
@@ -119,7 +120,9 @@ pub fn put(config: &mut Value, key: &str, value: &Value) {
         return;
     }
     let (prefix, name) = key.rsplit_once('.').unwrap();
-    if value.is_null() && (key == TITLE || prefix == STYLES) {
+    if value.is_null()
+        && (key == TITLE || key == HISTORY_LIMIT || key == AUTO_ACTIVATION || prefix == STYLES)
+    {
         if let Some(map) = config
             .pointer_mut(&format!("/{}", prefix.replace('.', "/")))
             .and_then(Value::as_object_mut)
@@ -221,8 +224,14 @@ pub fn impact(key: &str, old: &Value, new: &Value, cfg: &AppConfig) -> Result<Im
             risk.blocked = Some("tasks")
         }
         "general.historyLimit" | "general.todoHistoryLimit" => {
-            let limit = new.as_u64().unwrap() as usize;
-            if limit > 0 {
+            let default_limit = if key == "general.historyLimit" {
+                crate::config::DEFAULT_HISTORY_LIMIT as u64
+            } else {
+                100
+            };
+            let old_limit = old.as_u64().unwrap_or(default_limit) as usize;
+            let limit = new.as_u64().unwrap_or(default_limit) as usize;
+            if limit > 0 && limit != old_limit {
                 risk.count = if key == "general.historyLimit" {
                     crate::history::count().saturating_sub(limit)
                 } else {

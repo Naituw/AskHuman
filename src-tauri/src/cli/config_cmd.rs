@@ -91,6 +91,9 @@ fn get(args: &[String], lang: Lang) -> Result<String, String> {
 }
 
 const TITLE_SWITCH: &str = "sessionTitle.enabled";
+const HISTORY_LIMIT_KEY: &str = "general.historyLimit";
+const AUTO_ACTIVATION_KEY: &str = "channels.autoActivation";
+const COLLAB_SWITCH: &str = "agentCollaboration.enabled";
 
 fn config_lock() -> Result<crate::file_lock::FileLock, String> {
     crate::file_lock::FileLock::exclusive(&crate::paths::config_file().with_extension("lock"))
@@ -140,9 +143,13 @@ fn set(args: &[String], lang: Lang) -> Result<(), String> {
     let prev_cursor_bg = cfg.cursor_desktop.suppress_background_completion_follow_up;
     let prev_session_title = cfg.session_title.clone();
     let prev_new_window_design = cfg.general.new_window_design;
-    // Only materialize the optional scalar on a direct edit, never on unrelated writes.
-    if key == TITLE_SWITCH {
-        cfg.session_title = cfg.session_title.for_display();
+    // Materialize only the single targeted sparse scalar so unrelated omitted fields stay sparse.
+    match key.as_str() {
+        TITLE_SWITCH => cfg.session_title.enabled = Some(cfg.session_title.enabled()),
+        HISTORY_LIMIT_KEY => cfg.general.history_limit = Some(cfg.general.history_limit()),
+        AUTO_ACTIVATION_KEY => cfg.channels.auto_activation = Some(cfg.channels.auto_activation()),
+        COLLAB_SWITCH => cfg.agent_collaboration.enabled = Some(cfg.agent_collaboration.enabled()),
+        _ => {}
     }
     let mut v = editable_config(&cfg);
     let existing = cfgio::get_path(&v, &key)
@@ -238,22 +245,26 @@ fn unset(args: &[String], lang: Lang) -> Result<(), String> {
     let prev_cursor_bg = cfg.cursor_desktop.suppress_background_completion_follow_up;
     let prev_session_title = cfg.session_title.clone();
     let prev_new_window_design = cfg.general.new_window_design;
-    if key == TITLE_SWITCH {
-        cfg.session_title.enabled = None;
-    } else {
-        let defaults = editable_config(&AppConfig::default());
-        let def = cfgio::get_path(&defaults, key)
-            .ok_or_else(|| {
-                cfgio::t(
-                    lang,
-                    &format!("unknown config key: {key}"),
-                    &format!("未知配置键: {key}"),
-                )
-            })?
-            .clone();
-        let mut v = editable_config(&cfg);
-        cfgio::set_path(&mut v, key, def)?;
-        cfg = serde_json::from_value(v).map_err(|e| e.to_string())?;
+    match key.as_str() {
+        TITLE_SWITCH => cfg.session_title.enabled = None,
+        HISTORY_LIMIT_KEY => cfg.general.history_limit = None,
+        AUTO_ACTIVATION_KEY => cfg.channels.auto_activation = None,
+        COLLAB_SWITCH => cfg.agent_collaboration.enabled = None,
+        _ => {
+            let defaults = editable_config(&AppConfig::default());
+            let def = cfgio::get_path(&defaults, key)
+                .ok_or_else(|| {
+                    cfgio::t(
+                        lang,
+                        &format!("unknown config key: {key}"),
+                        &format!("未知配置键: {key}"),
+                    )
+                })?
+                .clone();
+            let mut v = editable_config(&cfg);
+            cfgio::set_path(&mut v, key, def)?;
+            cfg = serde_json::from_value(v).map_err(|e| e.to_string())?;
+        }
     }
     if cursor_was_configured || crate::cursor_desktop::configured(&cfg.cursor_desktop) {
         cfgio::block_on(crate::client::ensure_running()).map_err(|error| error.to_string())?;
@@ -489,6 +500,58 @@ mod tests {
         uistate::update(|state| state.onboarding.background_decided = false);
         assert!(set(&args(&["general.menuBarIcon", "sideways"]), Lang::En).is_err());
         assert!(!uistate::load().onboarding.background_decided);
+    }
+
+    #[test]
+    fn sparse_defaults_materialize_only_targeted_leaf_and_unset_restores_omission() {
+        if !testutil::in_child() {
+            testutil::run_in_child(
+                module_path!(),
+                "sparse_defaults_materialize_only_targeted_leaf_and_unset_restores_omission",
+            );
+            return;
+        }
+        let read_disk = || -> Value {
+            serde_json::from_slice(&std::fs::read(crate::paths::config_file()).unwrap()).unwrap()
+        };
+        assert_eq!(get(&args(&[TITLE_SWITCH]), Lang::En).unwrap(), "true");
+        assert_eq!(get(&args(&[HISTORY_LIMIT_KEY]), Lang::En).unwrap(), "2000");
+        assert_eq!(
+            get(&args(&[AUTO_ACTIVATION_KEY]), Lang::En).unwrap(),
+            "true"
+        );
+        assert_eq!(get(&args(&[COLLAB_SWITCH]), Lang::En).unwrap(), "true");
+
+        // Setting one sparse leaf must not pin any of the other three sparse fields on disk.
+        set(&args(&[HISTORY_LIMIT_KEY, "500"]), Lang::En).unwrap();
+        let disk = read_disk();
+        assert_eq!(
+            cfgio::get_path(&disk, HISTORY_LIMIT_KEY),
+            Some(&Value::from(500))
+        );
+        assert!(cfgio::get_path(&disk, TITLE_SWITCH).is_none());
+        assert!(cfgio::get_path(&disk, AUTO_ACTIVATION_KEY).is_none());
+        assert!(cfgio::get_path(&disk, COLLAB_SWITCH).is_none());
+
+        // Setting a value equal to the release default writes an explicit override on disk.
+        set(&args(&[AUTO_ACTIVATION_KEY, "true"]), Lang::En).unwrap();
+        set(&args(&[COLLAB_SWITCH, "false"]), Lang::En).unwrap();
+        let disk = read_disk();
+        assert_eq!(
+            cfgio::get_path(&disk, AUTO_ACTIVATION_KEY),
+            Some(&Value::Bool(true))
+        );
+        assert_eq!(
+            cfgio::get_path(&disk, COLLAB_SWITCH),
+            Some(&Value::Bool(false))
+        );
+        assert!(cfgio::get_path(&disk, TITLE_SWITCH).is_none());
+
+        // Unsetting each sparse field removes it from disk again.
+        for key in [HISTORY_LIMIT_KEY, AUTO_ACTIVATION_KEY, COLLAB_SWITCH] {
+            unset(&args(&[key]), Lang::En).unwrap();
+            assert!(cfgio::get_path(&read_disk(), key).is_none(), "{key}");
+        }
     }
 }
 

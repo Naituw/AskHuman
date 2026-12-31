@@ -95,15 +95,20 @@ fn cloud_preview_does_not_create_a_folder_or_replace_an_incomplete_profile() {
 #[test]
 fn allowlist_only_roundtrips_known_units() {
     assert_eq!(fields::STANDARD.len(), 36);
-    assert_eq!(fields::OPTIONAL.len(), 15);
+    assert_eq!(fields::OPTIONAL.len(), 14);
     let keys = fields::keys(&fields::OPTIONAL.iter().map(|k| k.to_string()).collect());
-    assert_eq!(keys.len(), 56);
+    assert_eq!(keys.len(), 55);
     let cfg = json!(AppConfig::default());
     for key in keys {
         let v = fields::get(&cfg, &key);
         assert!(fields::supported(&key, &v), "{key}: {v}");
         assert!(
-            !v.is_null() || key == TITLE || key == REPLIES || key.starts_with(fields::STYLES),
+            !v.is_null()
+                || key == TITLE
+                || key == fields::HISTORY_LIMIT
+                || key == fields::AUTO_ACTIVATION
+                || key == REPLIES
+                || key.starts_with(fields::STYLES),
             "{key}"
         );
     }
@@ -300,11 +305,114 @@ fn a_new_revision_on_one_key_does_not_discard_other_reviewed_choices() {
 
 #[test]
 fn restoring_defaults_must_not_overwrite_a_local_extension_or_pin_the_title() {
-    let mut raw = json!({"sessionTitle":{"enabled":true,"future":1},"general":{"futureKey":true}});
+    let mut raw = json!({
+        "sessionTitle": {"enabled": true, "future": 1},
+        "general": {"futureKey": true, "historyLimit": 200},
+        "channels": {"autoActivation": false, "autoEndWatch": true}
+    });
     fields::put(&mut raw, TITLE, &Value::Null);
+    fields::put(&mut raw, fields::HISTORY_LIMIT, &Value::Null);
+    fields::put(&mut raw, fields::AUTO_ACTIVATION, &Value::Null);
     fields::put(&mut raw, THEME, &json!("light"));
     assert_eq!(
         raw,
-        json!({"sessionTitle":{"future":1},"general":{"futureKey":true,"theme":"light"}})
+        json!({
+            "sessionTitle": {"future": 1},
+            "general": {"futureKey": true, "theme": "light"},
+            "channels": {"autoEndWatch": true}
+        })
     );
+}
+
+#[test]
+fn legacy_sparse_base_upgrade_never_publishes_false_reset_to_paired_device() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a_raw = json!({});
+    let mut b_raw = json!({
+        "general": {"historyLimit": 200},
+        "channels": {"autoActivation": false}
+    });
+    let mut a = join(dir.path(), &mut a_raw);
+    let mut b = join(dir.path(), &mut b_raw);
+
+    // Simulate pre-upgrade bindings where both devices opted into both keys and stored legacy defaults in base.
+    for state in [&mut a, &mut b] {
+        state.optional.insert(fields::HISTORY_LIMIT.into());
+        state.optional.insert(fields::AUTO_ACTIVATION.into());
+        state.sparse_defaults_normalized = false;
+        state.base.insert(
+            fields::HISTORY_LIMIT.into(),
+            engine::Base {
+                clock: Clock::new(),
+                value: json!(200),
+                previous: None,
+            },
+        );
+        state.base.insert(
+            fields::AUTO_ACTIVATION.into(),
+            engine::Base {
+                clock: Clock::new(),
+                value: json!(false),
+                previous: None,
+            },
+        );
+    }
+
+    // Device A (omitted keys) upgrades and checks: must re-anchor base to null without publishing.
+    check(&mut a, &mut a_raw);
+    assert!(a.sparse_defaults_normalized);
+    assert!(!a.published.contains_key(fields::HISTORY_LIMIT));
+    assert!(!a.published.contains_key(fields::AUTO_ACTIVATION));
+    assert_eq!(a.base[fields::HISTORY_LIMIT].value, Value::Null);
+    assert_eq!(a.base[fields::AUTO_ACTIVATION].value, Value::Null);
+
+    // Device B (explicit 200 / false) upgrades and checks: explicit overrides stay intact.
+    check(&mut b, &mut b_raw);
+    assert!(b.sparse_defaults_normalized);
+    assert_eq!(fields::get(&b_raw, fields::HISTORY_LIMIT), json!(200));
+    assert_eq!(fields::get(&b_raw, fields::AUTO_ACTIVATION), json!(false));
+
+    // A later intentional unset on Device B MUST propagate as a reset (one-time normalization does not swallow it).
+    b_raw["general"]
+        .as_object_mut()
+        .unwrap()
+        .remove("historyLimit");
+    check(&mut b, &mut b_raw);
+    assert_eq!(b.published[fields::HISTORY_LIMIT].value, Value::Null);
+}
+
+#[test]
+fn history_limit_reset_impact_handles_null_without_panicking() {
+    let cfg = AppConfig::default();
+    let same_effective =
+        fields::impact(fields::HISTORY_LIMIT, &json!(2000), &Value::Null, &cfg).unwrap();
+    assert_eq!(same_effective.confirm, None);
+    assert_eq!(same_effective.count, 0);
+
+    let reset_from_higher =
+        fields::impact(fields::HISTORY_LIMIT, &json!(5000), &Value::Null, &cfg).unwrap();
+    assert_eq!(reset_from_higher.blocked, None);
+}
+
+#[test]
+fn retiring_experimental_enabled_cleans_binding_without_weakening_unknown_key_validation() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = store::candidate(dir.path().to_path_buf()).unwrap();
+    let retired = "experimental.enabled".to_string();
+    s.optional.insert(retired.clone());
+    s.optional.insert(fields::HISTORY_LIMIT.into());
+    s.pending.insert(retired.clone());
+    s.pins.insert(retired.clone());
+    s.base.insert(retired.clone(), engine::Base::default());
+    s.original.insert(retired.clone(), json!(true));
+    s.undo.insert(retired.clone(), json!(false));
+    s.retire_removed_keys();
+    assert!(!s.optional.contains(&retired));
+    assert!(s.optional.contains(fields::HISTORY_LIMIT));
+    assert!(!s.pending.contains(&retired));
+    assert!(!s.pins.contains(&retired));
+    assert!(!s.base.contains_key(&retired));
+    assert!(!s.original.contains_key(&retired));
+    assert!(!s.undo.contains_key(&retired));
+    assert!(!fields::OPTIONAL.contains(&retired.as_str()));
 }

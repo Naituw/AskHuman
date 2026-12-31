@@ -44,7 +44,6 @@ export const labels: Record<string, [string, string]> = {
   "general.collaborationStyle": ["协作风格与自定义内容", "Collaboration style and text"],
   "general.collaborationStyleCustomText": ["自定义协作内容", "Custom instructions"],
   "general.agentCollaborationStyles": ["各 Agent 协作风格与自定义内容", "Per-agent styles and text"],
-  "experimental.enabled": ["显示实验室", "Show Labs"],
   "experimental.agentNotes": ["允许 Agent 留言", "Allow agent notes"],
   "experimental.noteAlert": ["像提问一样提醒留言", "Alert me to notes like questions"],
   "general.menuBarIcon": ["菜单栏图标", "Menu bar icon"],

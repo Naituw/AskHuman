@@ -2330,7 +2330,7 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let state = super::super::test_state(dir.path());
-        state.config.lock().unwrap().agent_collaboration.enabled = true;
+        state.config.lock().unwrap().agent_collaboration.enabled = Some(true);
         let trees = &state.antigravity_trees;
         trees.look_in(dir.path());
         let step = task_step("Timer: 4h, Prompt: Check CI", 0, true);
@@ -2513,7 +2513,7 @@ mod tests {
         use AgentKind::{Antigravity, Pi};
 
         let state = super::super::test_state(home);
-        state.config.lock().unwrap().agent_collaboration.enabled = true;
+        state.config.lock().unwrap().agent_collaboration.enabled = Some(true);
         state.antigravity_trees.look_in(home);
         task_transcript(home);
         state.agents.upsert_working(Antigravity, ROOT, None, None);
@@ -2934,7 +2934,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let state = super::super::test_state(dir.path());
-        state.config.lock().unwrap().agent_collaboration.enabled = true;
+        state.config.lock().unwrap().agent_collaboration.enabled = Some(true);
         state.antigravity_trees.look_in(dir.path());
         let path = dir.path().join(format!(
             ".gemini/antigravity-cli/brain/{ROOT}/.system_generated/logs/transcript_full.jsonl"

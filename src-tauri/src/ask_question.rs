@@ -152,7 +152,7 @@ fn run_inner(agent: Option<&str>) -> Option<String> {
     // computer-wide Pause (`mute_all`) never sidelines a supervised child's native question.
     if !crate::config::AppConfig::load_without_secrets()
         .agent_collaboration
-        .enabled
+        .enabled()
         && session_id
             .as_deref()
             .is_some_and(crate::daemon::away::session_muted)

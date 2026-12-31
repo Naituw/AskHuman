@@ -181,7 +181,7 @@ describe("preference sync", () => {
     const toggle = wrapper.get(".sx-group-act button");
     const switches = wrapper.findAll<HTMLInputElement>(".switch input");
     expect(optionalPreferences).toContain("experimental.noteAlert");
-    expect(switches).toHaveLength(14);
+    expect(switches).toHaveLength(13);
     await toggle.trigger("click");
     expect(switches.every((s) => s.element.checked)).toBe(true);
     await switches[0].setValue(false);
@@ -418,7 +418,7 @@ describe("preference sync", () => {
     });
     expect(config.general).toEqual({ theme: "light", language: "zh" });
     expect(config.channels.ios.password).toBe("draft");
-    expect(Object.keys(labels)).toHaveLength(51);
+    expect(Object.keys(labels)).toHaveLength(50);
   });
   it("shows edits to custom instructions in order", () => {
     expect(

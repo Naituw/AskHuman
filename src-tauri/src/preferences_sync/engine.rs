@@ -42,6 +42,20 @@ pub struct State {
     pub written: i64,
     pub applied: i64,
     pub issues: BTreeMap<String, String>,
+    #[serde(default)]
+    pub sparse_defaults_normalized: bool,
+}
+
+const RETIRED_EXPERIMENTAL_ENABLED: &str = "experimental.enabled";
+
+const LEGACY_SPARSE_DEFAULT_KEYS: [&str; 2] = [fields::AUTO_ACTIVATION, fields::HISTORY_LIMIT];
+
+fn is_legacy_sparse_default(key: &str, value: &Value) -> bool {
+    match key {
+        fields::AUTO_ACTIVATION => value == &json!(false),
+        fields::HISTORY_LIMIT => value == &json!(200),
+        _ => false,
+    }
 }
 
 #[derive(Default, Debug, Deserialize)]
@@ -141,6 +155,19 @@ pub struct Plan {
 }
 
 impl State {
+    /// Remove the retired `"experimental.enabled"` key from pre-existing local bindings.
+    pub fn retire_removed_keys(&mut self) {
+        self.optional.remove(RETIRED_EXPERIMENTAL_ENABLED);
+        self.pending.remove(RETIRED_EXPERIMENTAL_ENABLED);
+        self.deferred.remove(RETIRED_EXPERIMENTAL_ENABLED);
+        self.base.remove(RETIRED_EXPERIMENTAL_ENABLED);
+        self.seen.remove(RETIRED_EXPERIMENTAL_ENABLED);
+        self.pins.remove(RETIRED_EXPERIMENTAL_ENABLED);
+        self.undo.remove(RETIRED_EXPERIMENTAL_ENABLED);
+        self.published.remove(RETIRED_EXPERIMENTAL_ENABLED);
+        self.original.remove(RETIRED_EXPERIMENTAL_ENABLED);
+    }
+
     pub fn plan(
         &mut self,
         req: &Request,
@@ -160,6 +187,20 @@ impl State {
         let restore = req.mode == "restore";
         let undo = req.mode == "undo";
         let applying = req.op == "apply" || auto;
+        if !self.sparse_defaults_normalized {
+            for key in LEGACY_SPARSE_DEFAULT_KEYS {
+                if get(raw, key).is_null() {
+                    if let Some(base) = self.base.get_mut(key) {
+                        if is_legacy_sparse_default(key, &base.value) {
+                            base.value = Value::Null;
+                        }
+                    }
+                }
+            }
+            if applying {
+                self.sparse_defaults_normalized = true;
+            }
+        }
         let mut undo_values = Values::new();
         let keys = if restore {
             fields::keys(&fields::OPTIONAL.iter().map(|s| s.to_string()).collect())

@@ -1624,7 +1624,7 @@ impl Runtime {
                 continue;
             };
             let popup_available = popup
-                || (config.channels.auto_activation
+                || (config.channels.auto_activation()
                     && mac_admitted(state, &entry.request_id).await);
             let candidates = confirm_im_candidates(&entry, state, &config, popup_available);
             let retry: Vec<_> = candidates

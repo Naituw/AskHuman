@@ -778,7 +778,7 @@ impl AskServer {
             if !config.session_title.enabled() {
                 withdraw_session_title(&mut server.tool_router);
             }
-            server.configure_collaboration(config.agent_collaboration.enabled);
+            server.configure_collaboration(config.agent_collaboration.enabled());
         }
         server
     }

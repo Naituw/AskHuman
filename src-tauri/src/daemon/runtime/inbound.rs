@@ -1683,7 +1683,7 @@ pub(super) async fn handle_inbound(state: &Arc<ServerState>, channel_id: &str, t
     use crate::autochannel::{classify, help_view, Command, Parsed};
     let lang = Lang::current();
     let config = state.config_snapshot();
-    let auto = config.channels.auto_activation;
+    let auto = config.channels.auto_activation();
     // `/watch` 渠道门控（spec docs/specs/im-watch.md）：决定 help 是否列 watch 命令。
     let watch_cmd = crate::watch::channel_supported(channel_id);
     // 命令展示前缀：Slack 客户端拦截 `/` 输入，提示用 `!`；其余渠道 `/`。
@@ -2021,7 +2021,7 @@ pub(super) async fn activate_slot(
             // 「按需发送」子开关：活跃槽从某 IM 切走时自动结束该渠道的全部 watch（D1/D2，
             // spec docs/specs/im-auto-end-watch.md）。卡片定格「已切换到 {new} · 自动结束关注」，
             // 不额外发文字（D4，反激活提示已发）。
-            if end_previous_watch && cfg.channels.auto_activation && cfg.channels.auto_end_watch {
+            if end_previous_watch && cfg.channels.auto_activation() && cfg.channels.auto_end_watch {
                 let targets: Vec<WatchEntry> = state
                     .watch
                     .subs
@@ -2060,7 +2060,7 @@ pub(super) async fn activate_channel_on_action(
     config: &AppConfig,
     lang: Lang,
 ) {
-    if !config.channels.auto_activation {
+    if !config.channels.auto_activation() {
         return;
     }
     let (switched, n) = set_active_channel(state, channel_id).await;
@@ -3141,7 +3141,7 @@ mod help_transport_tests {
         ));
         {
             let mut settings = state.config.lock().unwrap();
-            settings.channels.auto_activation = false;
+            settings.channels.auto_activation = Some(false);
             settings.channels.telegram = config;
         }
         let task: TaskRequest = serde_json::from_value(serde_json::json!({

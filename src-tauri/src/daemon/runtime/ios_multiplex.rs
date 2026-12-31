@@ -692,7 +692,7 @@ impl RemoteBridge {
         outcome: &wire::ResolvedOutcome,
         sent: Option<&wire::AnswerSubmit>,
     ) {
-        let limit = state.config_snapshot().general.history_limit;
+        let limit = state.config_snapshot().general.history_limit();
         if limit == 0 || !entry.shown.load(Ordering::SeqCst) {
             return;
         }

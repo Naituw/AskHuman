@@ -889,7 +889,7 @@ mod tests {
         for kind in [AgentKind::Claude, AgentKind::Antigravity] {
             let dir = tempfile::tempdir().unwrap();
             let state = test_state(dir.path());
-            state.config.lock().unwrap().agent_collaboration.enabled = true;
+            state.config.lock().unwrap().agent_collaboration.enabled = Some(true);
             collab::freeze_wakes(&state);
             let note = idle_parent(&state, kind);
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();

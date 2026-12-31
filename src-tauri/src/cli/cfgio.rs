@@ -119,8 +119,7 @@ pub fn parse_bool(s: &str) -> Result<bool, String> {
 
 /// 取「不含密钥真值」的配置 `Value`，并把各密钥键替换为 `●●●`（已设）/ 空串（未设）。
 pub fn redacted_value() -> Value {
-    let mut cfg = AppConfig::load_without_secrets();
-    cfg.session_title = cfg.session_title.for_display();
+    let cfg = AppConfig::load_without_secrets().for_display();
     redact(&cfg, secret_is_set)
 }
 
@@ -400,7 +399,7 @@ mod tests {
 
     #[test]
     fn path_get_set_on_config() {
-        let cfg = AppConfig::default();
+        let cfg = AppConfig::default().for_display();
         let mut v = serde_json::to_value(&cfg).unwrap();
         assert_eq!(
             get_path(&v, "channels.telegram.apiBaseUrl")

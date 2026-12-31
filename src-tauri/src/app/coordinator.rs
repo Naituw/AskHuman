@@ -843,7 +843,7 @@ impl Coordinator {
         }
         // Load only non-secret config to avoid Keychain access on every recorded reply.
         let config = crate::config::AppConfig::load_without_secrets();
-        let limit = config.general.history_limit;
+        let limit = config.general.history_limit();
         if limit == 0 {
             return;
         }

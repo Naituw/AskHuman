@@ -24,7 +24,7 @@ use crate::ios::wire::{self, SESSION_HISTORY_PAGE_MAX};
 fn history_enabled() -> bool {
     crate::config::AppConfig::load_without_secrets()
         .general
-        .history_limit
+        .history_limit()
         > 0
 }
 

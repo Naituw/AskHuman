@@ -2793,7 +2793,7 @@ pub async fn popup_session_history(
     let page = tauri::async_runtime::spawn_blocking(move || {
         let history_enabled = crate::config::AppConfig::load_without_secrets()
             .general
-            .history_limit
+            .history_limit()
             > 0;
         if !history_enabled {
             return PopupSessionHistoryPage::Local {
@@ -4191,7 +4191,7 @@ pub async fn agents_init() -> Result<AgentsInit, String> {
             new_task_supported: crate::integrations::agent_start::has_launcher(
                 config.agent_tasks.terminal,
             ),
-            agent_collaboration_enabled: config.agent_collaboration.enabled,
+            agent_collaboration_enabled: config.agent_collaboration.enabled(),
         }
     })
     .await
@@ -5013,9 +5013,7 @@ pub struct SecretActions {
 #[tauri::command]
 pub async fn get_settings() -> Result<SettingsPayload, String> {
     tauri::async_runtime::spawn_blocking(|| {
-        let mut config = AppConfig::load();
-        config.session_title = config.session_title.for_display();
-        config.agent_collaboration = config.agent_collaboration.sanitize();
+        let mut config = AppConfig::load().for_display();
         // Presence is derived from the resolved value (keychain first, plaintext fallback).
         let secrets_present = SecretsPresent {
             dingding_secret: !config.channels.dingding.client_secret.is_empty(),
@@ -5071,9 +5069,7 @@ fn redact_settings_secrets(config: &mut AppConfig) -> SecretsPresent {
 #[tauri::command]
 pub async fn get_settings_fast() -> Result<FastSettingsPayload, String> {
     blocking_command(|| {
-        let mut config = AppConfig::load_without_secrets();
-        config.session_title = config.session_title.for_display();
-        config.agent_collaboration = config.agent_collaboration.sanitize();
+        let mut config = AppConfig::load_without_secrets().for_display();
         redact_settings_secrets(&mut config);
         Ok(FastSettingsPayload {
             everyday_integrations_read_only:
@@ -5127,6 +5123,25 @@ pub fn quick_reply_defaults() -> QuickReplyDefaults {
 fn keep_unedited_window_design(config: &mut AppConfig, previous: &AppConfig, changed: &[String]) {
     if !changed.iter().any(|key| key == "general.newWindowDesign") {
         config.general.new_window_design = previous.general.new_window_design;
+    }
+}
+
+// Keep sparse defaults unpinned on unrelated saves and prevent stale drafts from overwriting CLI edits.
+fn preserve_sparse_defaults(
+    config: &mut AppConfig,
+    previous: &AppConfig,
+    changed: Option<&[String]>,
+) {
+    let edited = |key: &str| changed.is_none_or(|keys| keys.iter().any(|k| k == key));
+    if !edited("general.historyLimit")
+        || previous.general.history_limit() == config.general.history_limit()
+    {
+        config.general.history_limit = previous.general.history_limit;
+    }
+    if !edited("channels.autoActivation")
+        || previous.channels.auto_activation() == config.channels.auto_activation()
+    {
+        config.channels.auto_activation = previous.channels.auto_activation;
     }
 }
 
@@ -5205,6 +5220,7 @@ fn save_settings_sync(
             &previous,
             changed_preferences.as_deref().unwrap_or_default(),
         );
+        preserve_sparse_defaults(&mut config, &previous, changed_preferences.as_deref());
         if let Some(changed) = changed_preferences {
             crate::preferences_sync::keep_unedited(&mut config, &previous, &changed)?;
         }
@@ -5290,7 +5306,7 @@ fn save_settings_sync(
     if cursor_bg_changed {
         crate::cursor_desktop::sync_protection_artifacts();
     }
-    Ok((config.general, config.agent_tasks.enabled))
+    Ok((config.general.for_display(), config.agent_tasks.enabled))
 }
 
 /// 权限授权管理面板（spec codex-permission-remember §6.3）：设置前端唯一入口，全部操作
@@ -6577,7 +6593,7 @@ fn save_collaboration_style_sync(
         })
         .collect();
     Ok(CollaborationStyleSaved {
-        general: after.general,
+        general: after.general.for_display(),
         results: apply_collaboration_targets(&targets),
     })
 }
@@ -6633,6 +6649,7 @@ fn save_agent_collaboration_settings_sync(
     AppConfig::update_agent_collaboration(|current| {
         current.apply_settings(&previous.unwrap_or_default(), settings);
     })
+    .map(crate::config::AgentCollaborationConfig::for_display)
     .map_err(|error| error.to_string())
 }
 
@@ -9401,6 +9418,40 @@ mod tests {
     }
 
     #[test]
+    fn save_settings_keeps_sparse_defaults_unpinned_and_preserves_cli_edits() {
+        let disk = AppConfig::default();
+        let mut form = disk.clone().for_display();
+        form.general.theme = ThemeMode::Dark;
+        preserve_sparse_defaults(&mut form, &disk, None);
+        assert_eq!(form.general.history_limit, None);
+        assert_eq!(form.channels.auto_activation, None);
+
+        // Stale draft must not overwrite a CLI edit omitted from changed_preferences.
+        let mut cli_disk = AppConfig::default();
+        cli_disk.general.history_limit = Some(500);
+        cli_disk.channels.auto_activation = Some(false);
+        let mut stale = AppConfig::default().for_display();
+        preserve_sparse_defaults(&mut stale, &cli_disk, Some(&["general.theme".into()]));
+        assert_eq!(stale.general.history_limit, Some(500));
+        assert_eq!(stale.channels.auto_activation, Some(false));
+
+        // Explicit edits in changed_preferences apply cleanly.
+        let mut edited = AppConfig::default().for_display();
+        edited.general.history_limit = Some(1000);
+        edited.channels.auto_activation = Some(false);
+        preserve_sparse_defaults(
+            &mut edited,
+            &disk,
+            Some(&[
+                "general.historyLimit".into(),
+                "channels.autoActivation".into(),
+            ]),
+        );
+        assert_eq!(edited.general.history_limit, Some(1000));
+        assert_eq!(edited.channels.auto_activation, Some(false));
+    }
+
+    #[test]
     fn todo_project_ranking_keeps_finished_workspace_in_place() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("todos.json");
@@ -9866,7 +9917,8 @@ mod tests {
         assert_eq!(saved.pairs.len(), 1);
         assert_eq!(saved.pairs["claude->codex"], CollabPolicy::Deny);
         let disk = AppConfig::try_load_without_secrets().unwrap();
-        assert_eq!(disk.agent_collaboration, saved);
+        assert_eq!(disk.agent_collaboration.enabled, None);
+        assert_eq!(disk.agent_collaboration.for_display(), saved);
         assert_eq!(disk.channels.telegram.bot_token, "test-fallback");
     }
 
@@ -9883,7 +9935,7 @@ mod tests {
         }
         let previous = save_agent_collaboration_settings_sync(
             AgentCollaborationConfig {
-                enabled: true,
+                enabled: Some(true),
                 pairs: [("claude->pi".into(), Deny), ("pi->codex".into(), Ask)].into(),
                 targets: [("pi".into(), Ask)].into(),
                 ..Default::default()
@@ -9898,13 +9950,18 @@ mod tests {
         })
         .unwrap();
         let mut edited = previous.clone();
-        edited.enabled = false;
+        edited.enabled = Some(false);
         edited.pairs.remove("claude->pi");
         let saved = save_agent_collaboration_settings_sync(edited, Some(previous)).unwrap();
-        assert!(!saved.enabled);
+        assert_eq!(saved.enabled, Some(false));
         assert_eq!(saved.pairs, [("codex->pi".into(), Allow)].into());
         assert_eq!(saved.targets["pi"], Allow);
-        assert_eq!(AppConfig::load_without_secrets().agent_collaboration, saved);
+        assert_eq!(
+            AppConfig::load_without_secrets()
+                .agent_collaboration
+                .for_display(),
+            saved
+        );
     }
 
     #[cfg(unix)]
@@ -9950,7 +10007,7 @@ mod tests {
         let grok_file = crate::paths::grok_skill_md();
         let has_rule =
             |path: &std::path::Path| std::fs::read_to_string(path).unwrap().contains(RULE);
-        assert!(!has_rule(&cursor_file) && !has_rule(&grok_file));
+        assert!(has_rule(&cursor_file) && has_rule(&grok_file));
         let applied = |saved: &SessionTitleSaved| {
             let mut agents: Vec<_> = saved
                 .results
@@ -9967,22 +10024,10 @@ mod tests {
         settings.record_history = false;
         let saved = save_session_title_settings_sync(settings, None).unwrap();
         assert!(saved.results.is_empty());
-        assert_eq!(saved.session_title.enabled, Some(false));
+        assert_eq!(saved.session_title.enabled, Some(true));
         assert_eq!(
             AppConfig::load_without_secrets().session_title.enabled,
             None
-        );
-
-        let on = SessionTitleConfig {
-            enabled: Some(true),
-            ..Default::default()
-        };
-        let saved = save_session_title_settings_sync(on, None).unwrap();
-        assert_eq!(applied(&saved), ["cursor", "grok"]);
-        assert!(has_rule(&cursor_file) && has_rule(&grok_file));
-        assert_eq!(
-            AppConfig::load_without_secrets().session_title.enabled,
-            Some(true)
         );
 
         // The master switch off removes the rule from every integrated Agent and is stored.
@@ -10000,14 +10045,27 @@ mod tests {
         );
         assert!(!crate::prompts::cli_reference().contains(RULE));
 
-        // Back on with one Agent's row off: that Agent keeps no rule, the others get it again.
+        // Turning it back on restores the rule for every integrated Agent and persists Some(true).
+        let on = SessionTitleConfig {
+            enabled: Some(true),
+            ..Default::default()
+        };
+        let saved = save_session_title_settings_sync(on, None).unwrap();
+        assert_eq!(applied(&saved), ["cursor", "grok"]);
+        assert!(has_rule(&cursor_file) && has_rule(&grok_file));
+        assert_eq!(
+            AppConfig::load_without_secrets().session_title.enabled,
+            Some(true)
+        );
+
+        // Back on with one Agent's row off: only that Agent's rule is removed.
         let mut one_off = SessionTitleConfig {
             enabled: Some(true),
             ..Default::default()
         };
         one_off.per_agent.cursor = false;
         let saved = save_session_title_settings_sync(one_off, None).unwrap();
-        assert_eq!(applied(&saved), ["grok"]);
+        assert_eq!(applied(&saved), ["cursor"]);
         assert!(!has_rule(&cursor_file));
         assert!(has_rule(&grok_file));
 

@@ -203,8 +203,10 @@ pub struct GeneralConfig {
     /// Per-family preferences. Missing entries inherit the default style and text.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub agent_collaboration_styles: BTreeMap<String, AgentCollaborationStyle>,
-    /// 回复历史保留条数上限。默认 200；`0` 表示停止新增记录（但保留并仍可查看旧记录）。
-    pub history_limit: u32,
+    /// Maximum number of reply history entries to retain. `None` follows the release default
+    /// (`DEFAULT_HISTORY_LIMIT = 2000`); `Some(0)` stops recording new entries while preserving existing ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_limit: Option<u32>,
     /// 待办执行历史保留条数（按项目各留 N 条，第 16 轮定案）。默认 100；`0` 同 history_limit
     /// 语义：停止新增记录，既有历史保留。
     pub todo_history_limit: u32,
@@ -249,7 +251,21 @@ pub fn sanitize_quick_replies(list: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// Default reply history retention limit when `general.historyLimit` is omitted.
+pub const DEFAULT_HISTORY_LIMIT: u32 = 2000;
+
 impl GeneralConfig {
+    /// Effective reply history retention limit (`DEFAULT_HISTORY_LIMIT` when omitted).
+    pub fn history_limit(&self) -> u32 {
+        self.history_limit.unwrap_or(DEFAULT_HISTORY_LIMIT)
+    }
+
+    /// Materialize sparse general defaults for UI and CLI display boundaries.
+    pub fn for_display(mut self) -> Self {
+        self.history_limit = Some(self.history_limit());
+        self
+    }
+
     /// The quick replies the menu offers: the user's list when there is one, else the factory five in
     /// the given language.
     pub fn effective_quick_replies(&self, lang: crate::i18n::Lang) -> Vec<String> {
@@ -306,12 +322,7 @@ impl Default for AwayConfig {
     }
 }
 
-/// 回复历史默认保留条数。
-fn default_history_limit() -> u32 {
-    200
-}
-
-/// 待办执行历史默认保留条数（每项目）。
+/// Default per-project todo execution history retention limit.
 fn default_todo_history_limit() -> u32 {
     100
 }
@@ -331,7 +342,7 @@ impl Default for GeneralConfig {
             collaboration_style: CollaborationStyle::Aligned,
             collaboration_style_custom_text: String::new(),
             agent_collaboration_styles: BTreeMap::new(),
-            history_limit: default_history_limit(),
+            history_limit: None,
             todo_history_limit: default_todo_history_limit(),
             popup_sound: String::new(),
             menu_bar_icon: MenuBarIconMode::Always,
@@ -646,15 +657,28 @@ pub struct ChannelsConfig {
     pub feishu: FeishuChannelConfig,
     pub slack: SlackChannelConfig,
     pub ios: IosChannelConfig,
-    /// 「IM 渠道按需发送」开关（默认关 = 旧「每次提问全发所有启用 IM」行为；显式配置的用户设置保持原值）。
-    /// 开启后：仅当前活跃槽对应的 IM 收提问卡片；在 agent 工作期间于某 IM 发 `/here`（或「这里」）
-    /// 即把该渠道设为活跃槽。配置字段独立于 `experimental`，显式写入的用户选择跨版本保留。
-    pub auto_activation: bool,
+    /// On-demand IM delivery switch. `None` follows the release default (`true`); explicit on-disk
+    /// choices (`true`/`false`) are preserved across upgrades.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_activation: Option<bool>,
     /// 「自动结束 watch」——「按需发送」的子开关（**默认开**，仅 `auto_activation` 开时生效）。
     /// 开启后：当某真实 IM 渠道**不再是活跃槽**（活跃槽切到本地弹窗或别的 IM）时，自动结束该渠道上的
     /// 全部 watch（卡片就地定格「已切换到 XX · 自动结束关注」），省去回到电脑后手动 `/unwatch`。
     /// 见 `docs/specs/im-auto-end-watch.md`。
     pub auto_end_watch: bool,
+}
+
+impl ChannelsConfig {
+    /// Effective on-demand IM delivery flag (`true` when omitted).
+    pub fn auto_activation(&self) -> bool {
+        self.auto_activation.unwrap_or(true)
+    }
+
+    /// Materialize sparse channel defaults for UI and CLI display boundaries.
+    pub fn for_display(mut self) -> Self {
+        self.auto_activation = Some(self.auto_activation());
+        self
+    }
 }
 
 impl Default for ChannelsConfig {
@@ -666,8 +690,8 @@ impl Default for ChannelsConfig {
             feishu: FeishuChannelConfig::default(),
             slack: SlackChannelConfig::default(),
             ios: IosChannelConfig::default(),
-            auto_activation: false,
-            // 子开关默认开：老配置缺该字段时（容器级 `#[serde(default)]` 回退到此）按开处理。
+            auto_activation: None,
+            // Sub-switch defaults to true when missing in older config files.
             auto_end_watch: true,
         }
     }
@@ -727,10 +751,18 @@ impl AppConfig {
         Self::load_without_secrets().experimental.agent_notes
     }
 
-    /// Whether the Labs Agent-collaboration switch is on. Read straight from the config file for
-    /// CLI help/subcommands and the MCP server without touching the keychain.
+    /// Whether Agent collaboration is enabled. Read directly from config without touching keychain.
     pub fn agent_collaboration_enabled() -> bool {
-        Self::load_without_secrets().agent_collaboration.enabled
+        Self::load_without_secrets().agent_collaboration.enabled()
+    }
+
+    /// Materialize all sparse defaults for UI, CLI display, and event boundaries.
+    pub fn for_display(mut self) -> Self {
+        self.general = self.general.for_display();
+        self.channels = self.channels.for_display();
+        self.session_title = self.session_title.for_display();
+        self.agent_collaboration = self.agent_collaboration.sanitize().for_display();
+        self
     }
 }
 
@@ -961,7 +993,7 @@ impl Default for SessionTitleConfig {
 
 impl SessionTitleConfig {
     pub fn enabled(&self) -> bool {
-        self.enabled.unwrap_or(false)
+        self.enabled.unwrap_or(true)
     }
 
     /// The UI and CLI show a concrete switch even when there is no stored preference.
@@ -1025,10 +1057,6 @@ fn default_collab_inherit_worktree_trust() -> bool {
     true
 }
 
-fn default_collab_enabled() -> bool {
-    false
-}
-
 fn default_collab_max_depth() -> u8 {
     4
 }
@@ -1055,8 +1083,9 @@ pub enum DefaultSpawnPermission {
 #[serde(rename_all = "camelCase", default)]
 pub struct AgentCollaborationConfig {
     /// Master switch for Agent Collaboration CLI/MCP endpoints and MCP `agents` tool listing.
-    #[serde(default = "default_collab_enabled")]
-    pub enabled: bool,
+    /// `None` follows the release default (`true`); explicit choices persist across upgrades.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
     /// Fallback policy when neither `pairs["from->to"]` nor `targets[to]` matches. Uniformly `ask`.
     #[serde(default)]
     pub default_policy: CollabPolicy,
@@ -1095,7 +1124,7 @@ pub struct AgentCollaborationConfig {
 impl Default for AgentCollaborationConfig {
     fn default() -> Self {
         Self {
-            enabled: default_collab_enabled(),
+            enabled: None,
             default_policy: CollabPolicy::Ask,
             targets: std::collections::BTreeMap::new(),
             pairs: std::collections::BTreeMap::new(),
@@ -1112,6 +1141,17 @@ impl Default for AgentCollaborationConfig {
 }
 
 impl AgentCollaborationConfig {
+    /// Effective master switch (`true` when omitted).
+    pub fn enabled(&self) -> bool {
+        self.enabled.unwrap_or(true)
+    }
+
+    /// Materialize the sparse master switch for UI, CLI display, and event boundaries.
+    pub fn for_display(mut self) -> Self {
+        self.enabled = Some(self.enabled());
+        self
+    }
+
     /// Apply only the changes made in Settings to the latest configuration on disk.
     pub fn apply_settings(&mut self, previous: &Self, mut next: Self) {
         macro_rules! preserve_unchanged {
@@ -1121,7 +1161,9 @@ impl AgentCollaborationConfig {
                 }
             };
         }
-        preserve_unchanged!(enabled);
+        if previous.enabled() == next.enabled() {
+            next.enabled = self.enabled;
+        }
         preserve_unchanged!(default_policy);
         preserve_unchanged!(adopt_policy);
         preserve_unchanged!(max_depth);
@@ -1505,13 +1547,13 @@ mod tests {
     }
 
     #[test]
-    fn session_title_defaults_off_without_changing_the_subordinate_switches() {
+    fn session_title_defaults_on_without_changing_the_subordinate_switches() {
         let cfg = AppConfig::default().session_title;
-        assert!(cfg.enabled.is_none() && !cfg.enabled());
+        assert!(cfg.enabled.is_none() && cfg.enabled());
         assert!(cfg.sync_terminal && cfg.sync_native && cfg.record_history);
         for kind in crate::agents::AgentKind::ALL {
             assert!(cfg.per_agent.get(kind), "{kind:?}");
-            assert!(!cfg.rule_for(kind), "{kind:?}");
+            assert!(cfg.rule_for(kind), "{kind:?}");
         }
     }
 
@@ -1520,7 +1562,7 @@ mod tests {
         let old: AppConfig =
             serde_json::from_str(r#"{"sessionTitle":{"recordHistory":false}}"#).unwrap();
         assert!(!old.session_title.record_history);
-        assert!(!old.session_title.enabled());
+        assert!(old.session_title.enabled.is_none() && old.session_title.enabled());
         assert!(serde_json::to_value(&old).unwrap()["sessionTitle"]
             .get("enabled")
             .is_none());
@@ -1577,7 +1619,8 @@ mod tests {
         assert_eq!(c.general.window_effect, WindowEffect::Blur);
         assert_eq!(c.general.speech_language, "auto");
         assert_eq!(c.general.speech_shortcut, "cmd+d");
-        assert_eq!(c.general.history_limit, 200);
+        assert_eq!(c.general.history_limit, None);
+        assert_eq!(c.general.history_limit(), DEFAULT_HISTORY_LIMIT);
         assert_eq!(c.general.menu_bar_icon, MenuBarIconMode::Always);
         assert!(c.general.popup_prewarm);
         assert!(c.channels.popup.enabled);
@@ -1612,8 +1655,9 @@ mod tests {
         assert_eq!((c.channels.ios.port, c.channels.ios.ws_port), (8883, 8084));
         assert!(c.channels.ios.host.is_empty() && c.channels.ios.password.is_empty());
         assert!(!c.channels.ios.insecure_local);
-        // 「按需发送」默认关；子开关「自动结束 watch」默认开。
-        assert!(!c.channels.auto_activation);
+        // On-demand IM delivery defaults to true when omitted; auto_end_watch defaults to true.
+        assert_eq!(c.channels.auto_activation, None);
+        assert!(c.channels.auto_activation());
         assert!(c.channels.auto_end_watch);
         assert!(!c.agent_tasks.enabled);
         assert_eq!(c.agent_tasks.permission_prompt, AgentTaskPermission::Ask);
@@ -1893,7 +1937,8 @@ mod tests {
         // 老配置文件缺 `autoEndWatch` 字段 → 容器级 `#[serde(default)]` 回退到 ChannelsConfig::default() 的 true。
         let json = r#"{"channels":{"autoActivation":true}}"#;
         let c: AppConfig = serde_json::from_str(json).unwrap();
-        assert!(c.channels.auto_activation);
+        assert_eq!(c.channels.auto_activation, Some(true));
+        assert!(c.channels.auto_activation());
         assert!(c.channels.auto_end_watch);
     }
 
@@ -1994,14 +2039,49 @@ mod tests {
     }
 
     #[test]
-    fn missing_auto_activation_defaults_to_false_but_explicit_true_is_preserved() {
-        let missing = r#"{"channels":{}}"#;
-        let c: AppConfig = serde_json::from_str(missing).unwrap();
-        assert!(!c.channels.auto_activation);
+    fn sparse_defaults_follow_release_defaults_when_omitted_and_preserve_explicit_values() {
+        let omitted: AppConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(omitted.general.history_limit, None);
+        assert_eq!(omitted.general.history_limit(), 2000);
+        assert_eq!(omitted.channels.auto_activation, None);
+        assert!(omitted.channels.auto_activation());
+        assert_eq!(omitted.session_title.enabled, None);
+        assert!(omitted.session_title.enabled());
+        assert_eq!(omitted.agent_collaboration.enabled, None);
+        assert!(omitted.agent_collaboration.enabled());
 
-        let explicit_true = r#"{"channels":{"autoActivation":true}}"#;
-        let c: AppConfig = serde_json::from_str(explicit_true).unwrap();
-        assert!(c.channels.auto_activation);
+        // Sparse disk JSON omits unset fields while display JSON materializes concrete values.
+        let disk_json = serde_json::to_value(&omitted).unwrap();
+        assert!(disk_json["general"].get("historyLimit").is_none());
+        assert!(disk_json["channels"].get("autoActivation").is_none());
+        assert!(disk_json["sessionTitle"].get("enabled").is_none());
+        assert!(disk_json["agentCollaboration"].get("enabled").is_none());
+
+        let display_json = serde_json::to_value(omitted.for_display()).unwrap();
+        assert_eq!(display_json["general"]["historyLimit"], 2000);
+        assert_eq!(display_json["channels"]["autoActivation"], true);
+        assert_eq!(display_json["sessionTitle"]["enabled"], true);
+        assert_eq!(display_json["agentCollaboration"]["enabled"], true);
+
+        // Explicit old or new values stay persisted verbatim across round-trips.
+        let explicit: AppConfig = serde_json::from_str(
+            r#"{"general":{"historyLimit":200},"channels":{"autoActivation":false},"sessionTitle":{"enabled":false},"agentCollaboration":{"enabled":false}}"#,
+        )
+        .unwrap();
+        assert_eq!(explicit.general.history_limit, Some(200));
+        assert_eq!(explicit.general.history_limit(), 200);
+        assert_eq!(explicit.channels.auto_activation, Some(false));
+        assert!(!explicit.channels.auto_activation());
+        assert_eq!(explicit.session_title.enabled, Some(false));
+        assert!(!explicit.session_title.enabled());
+        assert_eq!(explicit.agent_collaboration.enabled, Some(false));
+        assert!(!explicit.agent_collaboration.enabled());
+
+        let saved = serde_json::to_value(&explicit).unwrap();
+        assert_eq!(saved["general"]["historyLimit"], 200);
+        assert_eq!(saved["channels"]["autoActivation"], false);
+        assert_eq!(saved["sessionTitle"]["enabled"], false);
+        assert_eq!(saved["agentCollaboration"]["enabled"], false);
     }
 
     #[test]
@@ -2113,20 +2193,22 @@ mod tests {
         let primary = dir.path().join("missing.json");
         let legacy = dir.path().join("legacy-missing.json");
         let cfg = AppConfig::try_load_without_secrets_from(&primary, Some(&legacy)).unwrap();
-        assert!(!cfg.session_title.enabled());
-        assert!(!cfg.agent_collaboration.enabled);
+        assert!(cfg.session_title.enabled());
+        assert!(cfg.agent_collaboration.enabled());
     }
 
     #[test]
-    fn agent_collaboration_defaults_off_independently_of_labs_visibility() {
-        assert!(!AppConfig::default().agent_collaboration.enabled);
+    fn agent_collaboration_defaults_on_independently_of_labs_visibility() {
+        assert_eq!(AppConfig::default().agent_collaboration.enabled, None);
+        assert!(AppConfig::default().agent_collaboration.enabled());
         let labs_only: AppConfig =
             serde_json::from_str(r#"{"experimental":{"enabled":true}}"#).unwrap();
         assert!(labs_only.experimental.enabled);
-        assert!(!labs_only.agent_collaboration.enabled);
-        let explicit_on: AppConfig =
-            serde_json::from_str(r#"{"agentCollaboration":{"enabled":true}}"#).unwrap();
-        assert!(explicit_on.agent_collaboration.enabled);
+        assert!(labs_only.agent_collaboration.enabled());
+        let explicit_off: AppConfig =
+            serde_json::from_str(r#"{"agentCollaboration":{"enabled":false}}"#).unwrap();
+        assert_eq!(explicit_off.agent_collaboration.enabled, Some(false));
+        assert!(!explicit_off.agent_collaboration.enabled());
     }
 
     #[test]
@@ -2206,7 +2288,7 @@ mod tests {
 
     #[test]
     fn stale_collaboration_settings_only_replace_edited_fields() {
-        let previous = AgentCollaborationConfig::default();
+        let previous = AgentCollaborationConfig::default().for_display();
         let mut disk = AgentCollaborationConfig {
             default_policy: CollabPolicy::Deny,
             adopt_policy: CollabPolicy::Allow,
@@ -2219,16 +2301,19 @@ mod tests {
             ..Default::default()
         };
         let mut expected = disk.clone();
-        let mut next = previous.clone();
-        next.enabled = true;
-        disk.apply_settings(&previous, next);
-        expected.enabled = true;
-        assert_eq!(disk, expected);
-
+        // Saving an unrelated field must not pin disk's sparse `enabled: None`.
         let mut next = previous.clone();
         next.auto_close_grace_secs = 0;
         disk.apply_settings(&previous, next);
         expected.auto_close_grace_secs = 0;
+        assert_eq!(disk, expected);
+        assert_eq!(disk.enabled, None);
+
+        // Explicitly toggling the master switch writes Some(false).
+        let mut next = previous.clone();
+        next.enabled = Some(false);
+        disk.apply_settings(&previous, next);
+        expected.enabled = Some(false);
         assert_eq!(disk, expected);
     }
 

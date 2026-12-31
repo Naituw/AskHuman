@@ -249,13 +249,23 @@ const values: Record<string, string> = {
   enter: "Enter",
 };
 function display(value: Preference, key: string): string {
-  if (value == null)
-    return key === "sessionTitle.enabled" ? tr("关闭 · 跟随版本", "Off · app default") : tr("跟随默认", "Default");
+  if (value == null) {
+    if (key === "sessionTitle.enabled" || key === "channels.autoActivation")
+      return tr("开启 · 跟随版本", "On · app default");
+    if (key === "general.historyLimit") return tr("2000 · 跟随版本", "2000 · app default");
+    return tr("跟随默认", "Default");
+  }
   if (typeof value === "boolean")
     return (
       (value ? tr("开启", "On") : tr("关闭", "Off")) +
-      (key === "sessionTitle.enabled" ? tr(" · 已固定", " · explicit") : "")
+      (key === "sessionTitle.enabled" || key === "channels.autoActivation"
+        ? tr(" · 已固定", " · explicit")
+        : "")
     );
+  if (typeof value === "number" && key === "general.historyLimit")
+    return value === 0
+      ? tr("0（停止新增）", "0 (stop recording)")
+      : `${value}${tr(" · 已固定", " · explicit")}`;
   if (Array.isArray(value)) return value.map((s, i) => i + 1 + ". " + s).join("\n") || tr("空列表", "Empty list");
   if (typeof value === "object") return [display(value.style, key), value.customText].filter(Boolean).join("\n");
   if (value === "") return tr("无", "None");
@@ -418,13 +428,15 @@ function describe(r: PreferenceRow) {
   const local = tr("本机", "Here");
   if (r.key === "general.quickReplies" || r.key.toLowerCase().includes("collaborationstyle")) return "";
   const summarize = (device: string, v: Preference) => {
-    if (r.key === "sessionTitle.enabled") {
-      if (v == null) return device + tr("跟随版本关闭", " off by default");
+    if (r.key === "sessionTitle.enabled" || r.key === "channels.autoActivation") {
+      if (v == null) return device + tr("跟随版本开启", " on by default");
       return device + (v ? tr("已开启", " on") : tr("已关闭", " off"));
     }
     if (typeof v === "boolean") return device + (v ? tr("已开启", " on") : tr("已关闭", " off"));
-    if (r.key.endsWith("istoryLimit"))
+    if (r.key.endsWith("istoryLimit")) {
+      if (v == null) return device + tr("跟随版本保留 2000 条", " keeps 2000 by default");
       return device + (v === 0 ? tr("停止新增", " stops recording") : tr("保留 " + v + " 条", " keeps " + v));
+    }
     return device + tr("为", " · ") + display(v, r.key);
   };
   return [summarize(local, r.local), ...r.candidates.map((c) => summarize(c.item.author, c.effective))].join(
