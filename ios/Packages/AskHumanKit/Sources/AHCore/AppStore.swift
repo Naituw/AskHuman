@@ -764,7 +764,11 @@ public final class AppStore {
                     sentHere = epoch == requestNavigationEpoch
                 } else if case .sending = prior {
                     sentHere = accepted && (epoch == nil || epoch == requestNavigationEpoch)
-                } else { sentHere = false }
+                } else {
+                    // The state stream can skip .sending. An answer from this visit still counts,
+                    // but an unnamed cancellation can also come from the agent.
+                    sentHere = event.outcome == .answered && event.by == nil && epoch == requestNavigationEpoch
+                }
                 if pages[pageID]?.sentHere != true || (sentHere && canTick && pages[pageID]?.haptic == false) {
                     pages[pageID] = (end, operation, sentHere, event.receivedOnly, canTick)
                 }

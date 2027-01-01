@@ -444,6 +444,31 @@ final class NoteReceiptTests: RequestPageTestCase {
         await assertReceiptAndPill(false)
     }
 
+    private func interjectBeforeSendingSnapshot(answeredBy other: String? = nil) async throws {
+        let a = note(1)
+        await openWithNext([a], hold: true)
+        await backend.beforePageSendingSnapshot { [weak backend] item in
+            await backend?.simulateFinished(requestId: item.requestId, macId: item.macId, outcome: .answered, by: other)
+        }
+        form(a).setText("One reply", question: 0)
+        try await store.send(form(a), item: a, noteAction: .interject)
+    }
+
+    func testSingleInterjectReceiptWhenSendingSnapshotIsSkipped() async throws {
+        try await interjectBeforeSendingSnapshot()
+        await assertReceiptAndPill(false)
+        XCTAssertEqual(store.sentTick, 1)
+    }
+
+    func testOtherPhoneWinsBeforeSingleInterjectSendingSnapshot() async throws {
+        try await interjectBeforeSendingSnapshot(answeredBy: "Other phone")
+        let id = note(1).id
+        await eventually { self.store.finished[id]?.by == "Other phone" }
+        XCTAssertNil(store.receipt)
+        XCTAssertEqual(store.inboxPath, [id])
+        XCTAssertEqual(store.sentTick, 0)
+    }
+
     func testSingleWakeReceipt() async throws {
         var a = note(1)
         a.view?.ask?.replyMode = NoteReplyMode.wake.rawValue
