@@ -72,12 +72,12 @@ pub(crate) trait Block {
 
 /// How much of the end of the dump is read. A screen is a few kilobytes, and a terminal keeps up
 /// to 64 MiB of scrollback in front of it, none of which is wanted.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 const TAIL_BYTES: u64 = 96 * 1024;
 
 /// The dump of a terminal is cut to its last `TAIL_BYTES` bytes at a line start. `parts` are the
 /// answers of `format` with `max_bytes` set and of the `blob_read`s that followed it.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 pub(crate) fn tail_of(content: &str, from_start: bool) -> &str {
     if from_start {
         return content;
@@ -86,10 +86,10 @@ pub(crate) fn tail_of(content: &str, from_start: bool) -> &str {
     content.find('\n').map_or("", |at| &content[at + 1..])
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) use live::RexBlock;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod live {
     use super::*;
     use crate::integrations::rex::{resolve_binary, rex_server_command};
@@ -413,7 +413,7 @@ mod live {
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn known_targets_reject_remote_servers_and_invalid_ids_before_binary_lookup() {
         for (server, session, block, reason) in [

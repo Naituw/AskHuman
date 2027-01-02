@@ -291,7 +291,7 @@ impl ContainerEnv {
             }
         };
         let mut path = None;
-        let rex = cfg!(target_os = "macos")
+        let rex = cfg!(any(target_os = "macos", target_os = "linux"))
             .then(|| find_process_env_with(pid, "REX_BLOCK"))
             .flatten();
         if let Some(found) = rex {

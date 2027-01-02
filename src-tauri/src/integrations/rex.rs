@@ -1,4 +1,4 @@
-//! Rex terminal launch bridge (macOS).
+//! Rex terminal launch bridge (macOS and Linux).
 //!
 //! Launches CLI Agent tasks, directory shells, and terminal self-tests via the `rex` CLI without
 //! AppleScript keystroke injection. Sessions are mapped lazily in `~/.askhuman/rex-sessions.json`
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::process::Command;
 
 const MAX_TAB_LABEL_CHARS: usize = 32;
@@ -173,15 +173,27 @@ fn is_executable_file(path: &Path) -> bool {
     }
 }
 
-/// Whether Rex CLI is available on this machine (macOS only).
+/// Whether Rex CLI is available on this machine (macOS and Linux).
 pub fn is_available() -> bool {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         resolve_binary().is_some()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         false
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn rex_unavailable_message() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "Rex CLI is unavailable. Install or open Rex.app first."
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "Rex CLI is unavailable. Install Rex first."
     }
 }
 
@@ -411,14 +423,14 @@ pub(crate) fn parse_created_target(raw: &[u8]) -> CreatedTarget {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn run_rex(rex_bin: &Path, args: &[&str], action: &str) -> Result<Vec<u8>> {
     let mut cmd = Command::new(rex_bin);
     cmd.args(args);
     run_rex_command(cmd, action)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) fn run_rex_command(mut cmd: Command, action: &str) -> Result<Vec<u8>> {
     crate::development::routing::scrub_external_command_env(&mut cmd);
     let out = cmd
@@ -427,7 +439,7 @@ pub(crate) fn run_rex_command(mut cmd: Command, action: &str) -> Result<Vec<u8>>
     rex_stdout(out, action)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn rex_stdout(out: std::process::Output, action: &str) -> Result<Vec<u8>> {
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -442,7 +454,7 @@ fn rex_stdout(out: std::process::Output, action: &str) -> Result<Vec<u8>> {
 }
 
 /// Only the selected server may supply the block. With no selection, use the local default.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(super) fn rex_server_command(rex_bin: &Path, server: Option<&str>) -> Command {
     let mut cmd = super::terminal_focus::rex_command(rex_bin, server);
     crate::development::routing::scrub_external_command_env(&mut cmd);
@@ -450,7 +462,8 @@ pub(super) fn rex_server_command(rex_bin: &Path, server: Option<&str>) -> Comman
     cmd
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub(crate) fn run_rex_bounded(
     server: Option<&str>,
     args: &[&str],
@@ -466,7 +479,8 @@ pub(crate) fn run_rex_bounded(
     run_bounded(cmd, timeout)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 fn run_bounded(mut cmd: Command, timeout: std::time::Duration) -> Result<Vec<u8>> {
     use std::process::Stdio;
     use std::sync::mpsc;
@@ -494,13 +508,13 @@ fn run_bounded(mut cmd: Command, timeout: std::time::Duration) -> Result<Vec<u8>
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn list_live_sessions(rex_bin: &Path) -> Result<Vec<RexSession>> {
     let out = run_rex(rex_bin, &["session", "ls", "--json"], "session ls")?;
     parse_session_list(&out)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn discover_unique_session_by_pwd(
     rex_bin: &Path,
     live_sessions: &[RexSession],
@@ -563,7 +577,7 @@ fn discover_unique_session_by_pwd(
     unique_session_matching_pwd(workspace_key, &session_pwds)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn resolve_session_plan(
     rex_bin: &Path,
     mode: RexSessionMode,
@@ -598,7 +612,7 @@ fn resolve_session_plan(
     initial
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn apply_binding(
     map_path: &Path,
     map: &mut RexSessionMap,
@@ -636,7 +650,7 @@ pub enum RexLaunchFocus {
 }
 
 impl RexLaunchFocus {
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", target_os = "linux", test))]
     pub(crate) fn window_focus_flag(self) -> &'static str {
         match self {
             Self::Background => "--focus=false",
@@ -653,7 +667,7 @@ pub struct CreatedRexTerminal {
     pub block_id: Option<String>,
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 fn task_terminal_args<'a>(
     plan: &'a SessionPlan,
     record: &'a LaunchRecord,
@@ -692,7 +706,7 @@ fn task_terminal_args<'a>(
     (action, args)
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 fn created_task_terminal(plan: &SessionPlan, raw: &[u8]) -> Result<CreatedRexTerminal> {
     let created = parse_created_target(raw);
     let session_id = match plan {
@@ -713,7 +727,7 @@ fn created_task_terminal(plan: &SessionPlan, raw: &[u8]) -> Result<CreatedRexTer
 }
 
 /// Open a CLI Agent launch record in Rex.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn open_task_terminal(
     record: &LaunchRecord,
     mode: RexSessionMode,
@@ -723,15 +737,14 @@ pub fn open_task_terminal(
 }
 
 /// Open a task and return the Rex identifiers available for subsequent inspection.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn open_task_terminal_with_options(
     record: &LaunchRecord,
     mode: RexSessionMode,
     focus: RexLaunchFocus,
     keep_open: bool,
 ) -> Result<CreatedRexTerminal> {
-    let rex_bin = resolve_binary()
-        .ok_or_else(|| anyhow!("Rex CLI is unavailable. Install or open Rex.app first."))?;
+    let rex_bin = resolve_binary().ok_or_else(|| anyhow!("{}", rex_unavailable_message()))?;
     let cwd = Path::new(&record.cwd);
     let workspace_key = canonical_workspace_key(cwd);
     let project_name = workspace_project_name(cwd);
@@ -790,6 +803,7 @@ pub fn open_task_terminal_with_options(
                 None,
                 &created.session_id,
                 created.window_id.as_deref(),
+                created.block_id.as_deref(),
                 None,
                 false,
             );
@@ -800,11 +814,10 @@ pub fn open_task_terminal_with_options(
 
 /// Open a plain interactive shell tab in Rex for a project directory (used by popup "Open in
 /// Terminal"). Always reuses the project's Rex session (matching by workspace map or unique
-/// directory name), activates the new tab, and brings Rex.app to the front.
-#[cfg(target_os = "macos")]
+/// directory name), activates the new tab, and brings Rex to the front.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn open_directory(path: &Path) -> Result<(), String> {
-    let rex_bin = resolve_binary()
-        .ok_or_else(|| "Rex CLI is unavailable. Install or open Rex.app first.".to_string())?;
+    let rex_bin = resolve_binary().ok_or_else(|| rex_unavailable_message().to_string())?;
     let cwd_str = path.to_string_lossy().into_owned();
     let workspace_key = canonical_workspace_key(path);
     let project_name = workspace_project_name(path);
@@ -822,7 +835,7 @@ pub fn open_directory(path: &Path) -> Result<(), String> {
         &live,
     );
 
-    let (session_id, window_id) = match plan {
+    let (session_id, created) = match plan {
         SessionPlan::Reuse(sid) => {
             let out = run_rex(
                 &rex_bin,
@@ -839,7 +852,7 @@ pub fn open_directory(path: &Path) -> Result<(), String> {
                 "window new",
             )
             .map_err(|e| e.to_string())?;
-            (sid, parse_created_target(&out).window_id)
+            (sid, parse_created_target(&out))
         }
         SessionPlan::ReuseAndBind {
             session_id: sid,
@@ -868,7 +881,7 @@ pub fn open_directory(path: &Path) -> Result<(), String> {
                 bind_workspace.as_deref(),
                 bind_shared,
             );
-            (sid, parse_created_target(&out).window_id)
+            (sid, parse_created_target(&out))
         }
         SessionPlan::Create {
             label,
@@ -884,6 +897,7 @@ pub fn open_directory(path: &Path) -> Result<(), String> {
             let created = parse_created_target(&out);
             let sid = created
                 .session_id
+                .clone()
                 .ok_or_else(|| "Rex session new returned no session_id".to_string())?;
             apply_binding(
                 &map_path,
@@ -892,7 +906,7 @@ pub fn open_directory(path: &Path) -> Result<(), String> {
                 bind_workspace.as_deref(),
                 bind_shared,
             );
-            (sid, created.window_id)
+            (sid, created)
         }
     };
 
@@ -900,18 +914,18 @@ pub fn open_directory(path: &Path) -> Result<(), String> {
         &rex_bin,
         None,
         &session_id,
-        window_id.as_deref(),
+        created.window_id.as_deref(),
+        created.block_id.as_deref(),
         None,
         false,
     );
     Ok(())
 }
 
-/// Open a harmless self-test tab in Rex and bring Rex.app to the front.
-#[cfg(target_os = "macos")]
+/// Open a harmless self-test tab in Rex and bring Rex to the front.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn test_terminal() -> Result<()> {
-    let rex_bin = resolve_binary()
-        .ok_or_else(|| anyhow!("Rex CLI is unavailable. Install or open Rex.app first."))?;
+    let rex_bin = resolve_binary().ok_or_else(|| anyhow!("{}", rex_unavailable_message()))?;
     let home = dirs::home_dir()
         .unwrap_or_else(|| PathBuf::from("/"))
         .to_string_lossy()
@@ -930,7 +944,7 @@ pub fn test_terminal() -> Result<()> {
     );
     let test_cmd = "printf '\\nAskHuman Rex terminal test succeeded.\\n'";
 
-    let (session_id, window_id) = match plan {
+    let (session_id, created) = match plan {
         SessionPlan::Reuse(sid) => {
             let out = run_rex(
                 &rex_bin,
@@ -952,7 +966,7 @@ pub fn test_terminal() -> Result<()> {
                 ],
                 "window new",
             )?;
-            (sid, parse_created_target(&out).window_id)
+            (sid, parse_created_target(&out))
         }
         SessionPlan::ReuseAndBind {
             session_id: sid,
@@ -986,7 +1000,7 @@ pub fn test_terminal() -> Result<()> {
                 bind_workspace.as_deref(),
                 bind_shared,
             );
-            (sid, parse_created_target(&out).window_id)
+            (sid, parse_created_target(&out))
         }
         SessionPlan::Create {
             label,
@@ -1015,6 +1029,7 @@ pub fn test_terminal() -> Result<()> {
             let created = parse_created_target(&out);
             let sid = created
                 .session_id
+                .clone()
                 .ok_or_else(|| anyhow!("Rex session new returned no session_id"))?;
             apply_binding(
                 &map_path,
@@ -1023,7 +1038,7 @@ pub fn test_terminal() -> Result<()> {
                 bind_workspace.as_deref(),
                 bind_shared,
             );
-            (sid, created.window_id)
+            (sid, created)
         }
     };
 
@@ -1031,30 +1046,35 @@ pub fn test_terminal() -> Result<()> {
         &rex_bin,
         None,
         &session_id,
-        window_id.as_deref(),
+        created.window_id.as_deref(),
+        created.block_id.as_deref(),
         None,
         false,
     );
     Ok(())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn open_task_terminal(
     _record: &LaunchRecord,
     _mode: RexSessionMode,
     _focus: RexLaunchFocus,
 ) -> Result<()> {
-    Err(anyhow!("Rex terminal launch is only supported on macOS"))
+    Err(anyhow!(
+        "Rex terminal launch is only supported on macOS and Linux"
+    ))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn open_directory(_path: &Path) -> Result<(), String> {
-    Err("Rex terminal launch is only supported on macOS".into())
+    Err("Rex terminal launch is only supported on macOS and Linux".into())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn test_terminal() -> Result<()> {
-    Err(anyhow!("Rex terminal launch is only supported on macOS"))
+    Err(anyhow!(
+        "Rex terminal launch is only supported on macOS and Linux"
+    ))
 }
 
 #[cfg(test)]
@@ -1407,7 +1427,7 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn server_commands_scrub_the_environment_and_never_autostart() {
         for server in [None, Some("unix:///tmp/rex.sock")] {
@@ -1426,11 +1446,11 @@ mod tests {
         assert!(err.to_string().contains("invalid REX_SERVER"));
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn bounded_commands_drain_output_report_failures_and_time_out() {
         use std::time::Duration;
-        let mut large = Command::new("/usr/bin/head");
+        let mut large = Command::new("head");
         large.args(["-c", "131072", "/dev/zero"]);
         assert_eq!(
             run_bounded(large, Duration::from_secs(5)).unwrap().len(),
@@ -1440,7 +1460,7 @@ mod tests {
         failed.args(["-c", "echo rejected >&2; exit 1"]);
         let err = run_bounded(failed, Duration::from_secs(5)).unwrap_err();
         assert!(err.to_string().contains("rejected"));
-        let mut slow = Command::new("/bin/sleep");
+        let mut slow = Command::new("sleep");
         slow.arg("10");
         let err = run_bounded(slow, Duration::from_millis(50)).unwrap_err();
         assert!(err.to_string().contains("timed out"));
@@ -1454,6 +1474,30 @@ mod tests {
         assert!(!is_rex_gui_app_binary(Path::new(
             "/Users/me/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
         )));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_binary_in_finds_linux_path_binary_and_skips_macos_gui_app() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let gui_dir = dir.path().join("Rex.app/Contents/MacOS");
+        let bin_dir = dir.path().join("bin");
+        fs::create_dir_all(&gui_dir).unwrap();
+        fs::create_dir_all(&bin_dir).unwrap();
+
+        let gui_bin = gui_dir.join("rex");
+        let cli_bin = bin_dir.join("rex");
+        for path in [&gui_bin, &cli_bin] {
+            fs::write(path, b"#!/bin/sh\n").unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path_env = std::env::join_paths([&gui_dir, &bin_dir]).unwrap();
+        assert_eq!(
+            resolve_binary_in(Some(dir.path()), Some(&path_env)),
+            Some(cli_bin)
+        );
     }
 
     #[test]

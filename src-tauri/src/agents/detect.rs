@@ -2848,6 +2848,33 @@ mod tests {
         };
         assert_eq!(terminal_of_entry(&standalone), Some("rex"));
 
+        let nixos_command = ProcEntry {
+            pid: 202,
+            ppid: 1,
+            comm: "rex".into(),
+            command:
+                "/nix/store/2343j6vhaqw5fvvn3rsdplllcrnnxq51-rex-1.0.1/bin/rex server run --tailscale"
+                    .into(),
+            argv: None,
+        };
+        assert_eq!(terminal_of_entry(&nixos_command), Some("rex"));
+
+        let nixos_argv = ProcEntry {
+            pid: 203,
+            ppid: 1,
+            comm: "rex".into(),
+            command:
+                "/nix/store/2343j6vhaqw5fvvn3rsdplllcrnnxq51-rex-1.0.1/bin/rex server run --tailscale"
+                    .into(),
+            argv: Some(vec![
+                "/nix/store/2343j6vhaqw5fvvn3rsdplllcrnnxq51-rex-1.0.1/bin/rex".into(),
+                "server".into(),
+                "run".into(),
+                "--tailscale".into(),
+            ]),
+        };
+        assert_eq!(terminal_of_entry(&nixos_argv), Some("rex"));
+
         let unrelated = ProcEntry {
             pid: 201,
             ppid: 1,
@@ -3630,7 +3657,7 @@ mod tests {
             peer.executable.as_deref(),
             std::fs::read_link("/proc/self/exe").unwrap().to_str()
         );
-        let mut child = Command::new("/bin/cat")
+        let mut child = Command::new("cat")
             .env_clear()
             .env("PI_SESSION_ID", std::ffi::OsString::from_vec(vec![0xff]))
             .stdin(Stdio::piped())
@@ -3638,7 +3665,7 @@ mod tests {
             .spawn()
             .unwrap();
         // `posix_spawn` wakes the parent in `exec_mmap` before `create_elf_tables` populates
-        // `/proc/<pid>/environ`; echo one byte to prove `/bin/cat` is running in userspace.
+        // `/proc/<pid>/environ`; echo one byte to prove `cat` is running in userspace.
         let mut stdin = child.stdin.take().unwrap();
         let mut stdout = child.stdout.take().unwrap();
         stdin.write_all(b"x").unwrap();
@@ -3654,6 +3681,37 @@ mod tests {
             detect_running_agent_from(&env.unwrap()),
             Some(AgentKind::Pi)
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn find_process_env_with_falls_back_to_parent_when_child_clears_env() {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+
+        let mut parent = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(":; /usr/bin/env -i /bin/sh -c 'echo $$; read -r _'; true")
+            .env("REX_BLOCK", "block:parent-test")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdin = parent.stdin.take().unwrap();
+        let mut stdout = BufReader::new(parent.stdout.take().unwrap());
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        let child_pid: u32 = line.trim().parse().expect("child pid");
+
+        assert!(process_env(child_pid).is_some_and(|env| !env.contains_key("REX_BLOCK")));
+        let found = find_process_env_with(child_pid, "REX_BLOCK").expect("parent REX_BLOCK found");
+        assert_eq!(
+            found.get("REX_BLOCK").map(String::as_str),
+            Some("block:parent-test")
+        );
+
+        drop(stdin);
+        assert!(parent.wait().unwrap().success());
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]

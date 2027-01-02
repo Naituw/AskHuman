@@ -107,7 +107,8 @@ fn rex_available() -> bool {
     }
     #[cfg(not(test))]
     {
-        cfg!(target_os = "macos") && crate::integrations::rex::is_available()
+        cfg!(any(target_os = "macos", target_os = "linux"))
+            && crate::integrations::rex::is_available()
     }
 }
 
@@ -155,7 +156,7 @@ pub(crate) async fn deliver(
         eprintln!("[rex-terminal] not sent (terminalNotReady): another message is being typed");
         return Outcome::NotSent(Reason::NotReady);
     };
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         match block::RexBlock::locate(pid).await {
             Ok(block) => {
@@ -176,7 +177,7 @@ pub(crate) async fn deliver(
             }
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = (adapter, text, mode, before_enter);
         Outcome::NotSent(Reason::Unavailable)

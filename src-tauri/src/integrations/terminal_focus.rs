@@ -33,7 +33,7 @@ pub async fn focus_agent_terminal(
     pid: Option<u32>,
     launch_id: Option<String>,
 ) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         let terminal =
             tokio::task::spawn_blocking(move || pid.and_then(crate::agents::detect::terminal_kind))
@@ -61,9 +61,11 @@ pub async fn focus_agent_terminal(
             None
         };
         tokio::task::spawn_blocking(move || match (pid, terminal) {
+            #[cfg(target_os = "macos")]
             (Some(pid), Some("apple-terminal")) => {
                 run_focus_script(&apple_terminal_script(&tty_device(pid)?))
             }
+            #[cfg(target_os = "macos")]
             (Some(pid), Some("iterm2")) => run_focus_script(&iterm2_script(&tty_device(pid)?)),
             (None, _) | (_, Some("rex")) => focus_rex_terminal(pid, prepared.as_ref()),
             (_, other) => Err(format!(
@@ -83,7 +85,7 @@ pub async fn focus_agent_terminal(
             .await
             .map_err(|e| e.to_string())?
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let _ = (pid, launch_id);
         Err("focus terminal: unsupported on this platform".to_string())
@@ -606,22 +608,22 @@ fn run_focus_script(script: &str) -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 const REX_BUNDLE_ID: &str = "com.superlogical.rex";
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 pub(crate) const REX_REMOTE_CONTROL_REQUIRED: &str = "rex_remote_control_required";
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 fn is_rex_remote_control_disabled_error(err: &str) -> bool {
     let lower = err.to_ascii_lowercase();
     lower.contains("remote control") || lower.contains("not accepting actions")
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 fn rex_session_window_count(raw: &[u8]) -> Option<usize> {
     let value: serde_json::Value = serde_json::from_slice(raw).ok()?;
     value.get("windows")?.as_array().map(Vec::len)
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RexBlockLocation {
     pub(crate) session_id: String,
@@ -629,7 +631,7 @@ pub(crate) struct RexBlockLocation {
     pub(crate) owner: Option<String>,
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 pub(crate) fn parse_rex_block_inspect(raw: &[u8]) -> Result<RexBlockLocation, String> {
     let value: serde_json::Value = serde_json::from_slice(raw)
         .map_err(|e| format!("focus terminal: invalid rex block inspect JSON: {e}"))?;
@@ -660,11 +662,23 @@ pub(crate) fn parse_rex_block_inspect(raw: &[u8]) -> Result<RexBlockLocation, St
     })
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn select_rex_macos_client(raw: &[u8], session_id: &str, owner: Option<&str>) -> Option<String> {
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LocalRexClient {
+    client_id: String,
+    pid: Option<u32>,
+}
+
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+fn select_rex_local_client(
+    raw: &[u8],
+    platform: &str,
+    session_id: &str,
+    owner: Option<&str>,
+) -> Option<LocalRexClient> {
     let value: serde_json::Value = serde_json::from_slice(raw).ok()?;
     let clients = value.get("clients")?.as_array()?;
-    let mut local_apps: Vec<(&str, bool)> = Vec::new();
+    let mut local_apps: Vec<(&str, bool, Option<u32>)> = Vec::new();
     for client in clients {
         if client.get("connection_state").and_then(|v| v.as_str()) != Some("connected") {
             continue;
@@ -673,16 +687,14 @@ fn select_rex_macos_client(raw: &[u8], session_id: &str, owner: Option<&str>) ->
             continue;
         };
         if info.get("kind").and_then(|v| v.as_str()) != Some("app")
-            || info.get("platform").and_then(|v| v.as_str()) != Some("macos")
+            || info.get("platform").and_then(|v| v.as_str()) != Some(platform)
         {
             continue;
         }
-        if client
-            .get("principal")
-            .and_then(|p| p.get("transport"))
-            .and_then(|v| v.as_str())
-            != Some("unix")
-        {
+        let Some(principal) = client.get("principal") else {
+            continue;
+        };
+        if principal.get("transport").and_then(|v| v.as_str()) != Some("unix") {
             continue;
         }
         let Some(client_id) = client
@@ -693,26 +705,46 @@ fn select_rex_macos_client(raw: &[u8], session_id: &str, owner: Option<&str>) ->
         else {
             continue;
         };
+        let pid = principal
+            .get("pid")
+            .and_then(|v| v.as_u64())
+            .and_then(|v| u32::try_from(v).ok());
         let has_session = client
             .get("session_ids")
             .and_then(|v| v.as_array())
             .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(session_id)));
-        local_apps.push((client_id, has_session));
+        local_apps.push((client_id, has_session, pid));
     }
-    if let Some(owner_id) = owner {
-        if let Some((id, _)) = local_apps.iter().find(|(id, _)| *id == owner_id) {
-            return Some((*id).to_string());
-        }
+    let chosen = owner
+        .and_then(|owner_id| local_apps.iter().find(|(id, _, _)| *id == owner_id))
+        .or_else(|| local_apps.iter().find(|(_, has_session, _)| *has_session))
+        .or_else(|| local_apps.first())?;
+    Some(LocalRexClient {
+        client_id: chosen.0.to_string(),
+        pid: chosen.2,
+    })
+}
+
+#[cfg(test)]
+fn select_rex_macos_client(raw: &[u8], session_id: &str, owner: Option<&str>) -> Option<String> {
+    select_rex_local_client(raw, "macos", session_id, owner).map(|client| client.client_id)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn current_rex_platform() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "macos"
     }
-    if let Some((id, _)) = local_apps.iter().find(|(_, has_session)| *has_session) {
-        return Some((*id).to_string());
+    #[cfg(target_os = "linux")]
+    {
+        "linux"
     }
-    local_apps.first().map(|(id, _)| (*id).to_string())
 }
 
 /// Resolves the trusted Rex CLI binary. Never honors `REX_BIN_DIR` from an inspected target
 /// process environment so a child process cannot redirect execution to an arbitrary binary.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 pub(crate) fn resolve_rex_binary(home_dir: Option<&std::path::Path>) -> std::path::PathBuf {
     if let Some(home) = home_dir {
         let candidate = home.join(
@@ -725,7 +757,7 @@ pub(crate) fn resolve_rex_binary(home_dir: Option<&std::path::Path>) -> std::pat
     std::path::PathBuf::from("rex")
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 pub(crate) fn validate_rex_arg<'a>(raw: &'a str, label: &str) -> Result<&'a str, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
@@ -737,7 +769,7 @@ pub(crate) fn validate_rex_arg<'a>(raw: &'a str, label: &str) -> Result<&'a str,
     Ok(trimmed)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) fn rex_command(
     rex_bin: &std::path::Path,
     server: Option<&str>,
@@ -750,7 +782,7 @@ pub(crate) fn rex_command(
     cmd
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn run_rex_command(mut cmd: std::process::Command, action: &str) -> Result<Vec<u8>, String> {
     let out = cmd
         .output()
@@ -762,7 +794,7 @@ fn run_rex_command(mut cmd: std::process::Command, action: &str) -> Result<Vec<u
     Ok(out.stdout)
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 fn rex_only_session_matches(raw: &[u8], session_id: &str) -> bool {
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(raw) else {
         return false;
@@ -808,14 +840,165 @@ fn activate_rex_app() -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", test))]
+fn rex_rune_launch_args(
+    server: Option<&str>,
+    session_id: &str,
+    block_id: Option<&str>,
+) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(server) = server.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("--endpoint".to_string());
+        args.push(server.to_string());
+    }
+    args.push("--session".to_string());
+    args.push(session_id.to_string());
+    if let Some(block_id) = block_id.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("--block".to_string());
+        args.push(block_id.to_string());
+    }
+    args
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn resolve_hyprland_signature_in(
+    env_sig: Option<&str>,
+    runtime_dir: Option<&std::path::Path>,
+) -> Option<String> {
+    if let Some(sig) = env_sig.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(sig.to_string());
+    }
+    let hypr_dir = runtime_dir?.join("hypr");
+    let entries = std::fs::read_dir(hypr_dir).ok()?;
+    let mut candidates: Vec<(Option<std::time::SystemTime>, String)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let socket = path.join(".socket.sock");
+        let Ok(meta) = std::fs::metadata(&socket) else {
+            continue;
+        };
+        #[cfg(unix)]
+        let is_socket = std::os::unix::fs::FileTypeExt::is_socket(&meta.file_type());
+        #[cfg(not(unix))]
+        let is_socket = meta.is_file();
+        if !is_socket {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        candidates.push((meta.modified().ok(), name));
+    }
+    candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    candidates.into_iter().next().map(|(_, name)| name)
+}
+
+#[cfg(target_os = "linux")]
+fn find_executable_in_path(name: &str) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|candidate| {
+            std::fs::metadata(candidate)
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })
+}
+
+#[cfg(target_os = "linux")]
+fn activate_linux_rex_window(client_pid: Option<u32>) -> Result<(), String> {
+    let pid = client_pid
+        .ok_or_else(|| "focus terminal: Rex Rune client pid is unavailable".to_string())?;
+    let pid_str = pid.to_string();
+
+    if let Some(hyprctl) = find_executable_in_path("hyprctl") {
+        let env_sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok();
+        let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
+        if let Some(sig) =
+            resolve_hyprland_signature_in(env_sig.as_deref(), runtime_dir.as_deref())
+        {
+            let mut cmd = std::process::Command::new(hyprctl);
+            crate::development::routing::scrub_external_command_env(&mut cmd);
+            cmd.env("HYPRLAND_INSTANCE_SIGNATURE", sig)
+                .args(["dispatch", "focuswindow", &format!("pid:{pid_str}")])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            if cmd.status().is_ok_and(|status| status.success()) {
+                return Ok(());
+            }
+        }
+    }
+
+    if let Some(swaysock) = std::env::var_os("SWAYSOCK").filter(|v| !v.is_empty()) {
+        if let Some(swaymsg) = find_executable_in_path("swaymsg") {
+            let mut cmd = std::process::Command::new(swaymsg);
+            crate::development::routing::scrub_external_command_env(&mut cmd);
+            cmd.env("SWAYSOCK", swaysock)
+                .args([format!("[pid={pid_str}]"), "focus".to_string()])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            if cmd.status().is_ok_and(|status| status.success()) {
+                return Ok(());
+            }
+        }
+    }
+
+    let display = crate::display::linux_environment();
+    if display.iter().any(|(key, _)| *key == "DISPLAY") {
+        if let Some(xdotool) = find_executable_in_path("xdotool") {
+            let mut cmd = std::process::Command::new(xdotool);
+            crate::development::routing::scrub_external_command_env(&mut cmd);
+            cmd.env_remove("DISPLAY")
+                .env_remove("WAYLAND_DISPLAY")
+                .envs(display)
+                .args(["search", "--pid", &pid_str, "windowactivate"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            if cmd.status().is_ok_and(|status| status.success()) {
+                return Ok(());
+            }
+        }
+    }
+
+    Err("focus terminal: unable to activate Rex Rune window".to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn launch_rex_rune(
+    server: Option<&str>,
+    session_id: &str,
+    block_id: Option<&str>,
+) -> Result<(), String> {
+    let binary = find_executable_in_path("rex-rune")
+        .ok_or_else(|| "focus terminal: rex-rune is unavailable".to_string())?;
+    let display = crate::display::linux_environment();
+    if display.is_empty() {
+        return Err(
+            "focus terminal: no graphical display is available to open rex-rune".to_string(),
+        );
+    }
+    let mut cmd = std::process::Command::new(binary);
+    crate::development::routing::scrub_external_command_env(&mut cmd);
+    cmd.env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .envs(display)
+        .args(rex_rune_launch_args(server, session_id, block_id))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    crate::daemon::spawn::spawn_and_reap(&mut cmd)
+        .map(|_| ())
+        .map_err(|e| format!("focus terminal: failed to launch rex-rune: {e}"))
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 enum SelectClientOutcome {
-    Selected,
-    RemoteControlDisabled,
+    Selected { pid: Option<u32> },
+    RemoteControlDisabled { pid: Option<u32> },
     Unavailable,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn try_select_rex_session_in_client(
     rex_bin: &std::path::Path,
     server: Option<&str>,
@@ -828,13 +1011,15 @@ fn try_select_rex_session_in_client(
     let Ok(clients_out) = run_rex_command(clients, "client ls") else {
         return SelectClientOutcome::Unavailable;
     };
-    let Some(client_id) = select_rex_macos_client(&clients_out, session_id, owner) else {
+    let Some(client) =
+        select_rex_local_client(&clients_out, current_rex_platform(), session_id, owner)
+    else {
         return SelectClientOutcome::Unavailable;
     };
     let mut select = rex_command(rex_bin, server);
     select.args([
         "-C",
-        &client_id,
+        &client.client_id,
         "do",
         "session.select",
         &format!("session_id={session_id}"),
@@ -843,17 +1028,17 @@ fn try_select_rex_session_in_client(
         select.arg(format!("window_id={window_id}"));
     }
     match run_rex_command(select, "session.select") {
-        Ok(_) => SelectClientOutcome::Selected,
+        Ok(_) => SelectClientOutcome::Selected { pid: client.pid },
         Err(err) if is_rex_remote_control_disabled_error(&err) => {
-            SelectClientOutcome::RemoteControlDisabled
+            SelectClientOutcome::RemoteControlDisabled { pid: client.pid }
         }
         Err(_) => SelectClientOutcome::Unavailable,
     }
 }
 
-/// Best-effort switch of a running Rex.app client to the target session/tab without bringing
-/// Rex.app to the foreground. Silently no-ops if Rex Remote Control is off or no client is open.
-#[cfg(target_os = "macos")]
+/// Best-effort switch of a running Rex client to the target session/tab without bringing
+/// the app to the foreground. Silently no-ops if Rex Remote Control is off or no client is open.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) fn select_rex_session_in_background(
     rex_bin: &std::path::Path,
     server: Option<&str>,
@@ -864,24 +1049,36 @@ pub(crate) fn select_rex_session_in_background(
     let _ = try_select_rex_session_in_client(rex_bin, server, session_id, window_id, owner);
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) fn focus_rex_session(
     rex_bin: &std::path::Path,
     server: Option<&str>,
     session_id: &str,
     window_id: Option<&str>,
+    block_id: Option<&str>,
     owner: Option<&str>,
     require_exact_tab: bool,
 ) -> Result<(), String> {
-    let remote_control_disabled =
+    let (remote_control_disabled, client_pid) =
         match try_select_rex_session_in_client(rex_bin, server, session_id, window_id, owner) {
-            SelectClientOutcome::Selected => return activate_rex_app(),
-            SelectClientOutcome::RemoteControlDisabled => true,
-            SelectClientOutcome::Unavailable => false,
+            SelectClientOutcome::Selected { pid } => {
+                #[cfg(target_os = "macos")]
+                {
+                    let _ = (pid, block_id);
+                    return activate_rex_app();
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    let _ = (block_id, activate_linux_rex_window(pid));
+                    return Ok(());
+                }
+            }
+            SelectClientOutcome::RemoteControlDisabled { pid } => (true, pid),
+            SelectClientOutcome::Unavailable => (false, None),
         };
 
-    // Remote Control defaults to off in Rex.app, so `rex -C ... do session.select` is rejected.
-    // When focusing a specific tab inside a multi-tab session, do NOT jump Rex.app to the front on
+    // Remote Control defaults to off in Rex clients, so `rex -C ... do session.select` is rejected.
+    // When focusing a specific tab inside a multi-tab session, do NOT jump Rex to the front on
     // the wrong tab (which would also bury AskHuman's error banner behind Rex); return the typed
     // error immediately so the caller displays the hint in place.
     if require_exact_tab && remote_control_disabled && window_id.is_some() {
@@ -896,22 +1093,38 @@ pub(crate) fn focus_rex_session(
         }
     }
 
-    // Single-tab session or best-effort activation after creating a tab: bringing Rex to the
-    // session via activation or AppleScript `show` is sufficient.
-    let mut ls = rex_command(rex_bin, server);
-    ls.args(["ls", "--json"]);
-    if let Ok(ls_out) = run_rex_command(ls, "ls") {
-        if rex_only_session_matches(&ls_out, session_id) {
-            return activate_rex_app();
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (client_pid, block_id);
+        // Single-tab session or best-effort activation after creating a tab: bringing Rex to the
+        // session via activation or AppleScript `show` is sufficient.
+        let mut ls = rex_command(rex_bin, server);
+        ls.args(["ls", "--json"]);
+        if let Ok(ls_out) = run_rex_command(ls, "ls") {
+            if rex_only_session_matches(&ls_out, session_id) {
+                return activate_rex_app();
+            }
         }
+        if run_focus_script(&rex_show_session_script(session_id)).is_ok() {
+            return Ok(());
+        }
+        activate_rex_app()
     }
-    if run_focus_script(&rex_show_session_script(session_id)).is_ok() {
-        return Ok(());
+    #[cfg(target_os = "linux")]
+    {
+        if remote_control_disabled {
+            if let Ok(()) = activate_linux_rex_window(client_pid) {
+                return Ok(());
+            }
+            if client_pid.is_some() {
+                return Err("focus terminal: unable to activate Rex Rune window".to_string());
+            }
+        }
+        launch_rex_rune(server, session_id, block_id)
     }
-    activate_rex_app()
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn focus_rex_terminal(
     pid: Option<u32>,
     prepared: Option<&serde_json::Value>,
@@ -940,7 +1153,7 @@ fn focus_rex_terminal(
     focus_rex_block(server, block_id)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn focus_rex_block(server: Option<&str>, block_id: &str) -> Result<(), String> {
     let rex_bin = crate::integrations::rex::resolve_binary()
         .unwrap_or_else(|| resolve_rex_binary(dirs::home_dir().as_deref()));
@@ -959,6 +1172,7 @@ fn focus_rex_block(server: Option<&str>, block_id: &str) -> Result<(), String> {
         server,
         &location.session_id,
         location.window_id.as_deref(),
+        Some(block_id),
         location.owner.as_deref(),
         true,
     )
@@ -1191,6 +1405,121 @@ mod tests {
             select_rex_macos_client(raw, "session:s3", None).as_deref(),
             Some("client:other-local")
         );
+    }
+
+    #[test]
+    fn select_rex_local_client_selects_linux_rex_rune_and_extracts_pid() {
+        let raw = br#"{
+            "clients": [
+                {
+                    "client_id": "client:macos-app",
+                    "connection_state": "connected",
+                    "info": { "kind": "app", "platform": "macos", "name": "Rex" },
+                    "principal": { "transport": "unix", "pid": 100 },
+                    "session_ids": ["session:s1"]
+                },
+                {
+                    "client_id": "client:cli",
+                    "connection_state": "connected",
+                    "info": { "kind": "cli", "platform": "linux", "name": "rex" },
+                    "principal": { "transport": "unix", "pid": 200 },
+                    "session_ids": ["session:s1"]
+                },
+                {
+                    "client_id": "client:remote-linux",
+                    "connection_state": "connected",
+                    "info": { "kind": "app", "platform": "linux", "name": "Rex Rune" },
+                    "principal": { "transport": "tcp", "pid": 300 },
+                    "session_ids": ["session:s1"]
+                },
+                {
+                    "client_id": "client:other-rune",
+                    "connection_state": "connected",
+                    "info": { "kind": "app", "platform": "linux", "name": "Rex Rune" },
+                    "principal": { "transport": "unix", "pid": 4181 },
+                    "session_ids": ["session:s2"]
+                },
+                {
+                    "client_id": "client:session-rune",
+                    "connection_state": "connected",
+                    "info": { "kind": "app", "platform": "linux", "name": "Rex Rune" },
+                    "principal": { "transport": "unix", "pid": 4182 },
+                    "session_ids": ["session:s1"]
+                },
+                {
+                    "client_id": "client:owner-rune",
+                    "connection_state": "connected",
+                    "info": { "kind": "app", "platform": "linux", "name": "Rex Rune" },
+                    "principal": { "transport": "unix", "pid": 4183 },
+                    "session_ids": []
+                }
+            ]
+        }"#;
+        assert_eq!(
+            select_rex_local_client(raw, "linux", "session:s1", Some("client:owner-rune")),
+            Some(LocalRexClient {
+                client_id: "client:owner-rune".into(),
+                pid: Some(4183),
+            })
+        );
+        assert_eq!(
+            select_rex_local_client(raw, "linux", "session:s1", Some("client:missing")),
+            Some(LocalRexClient {
+                client_id: "client:session-rune".into(),
+                pid: Some(4182),
+            })
+        );
+        assert_eq!(
+            select_rex_local_client(raw, "linux", "session:s3", None),
+            Some(LocalRexClient {
+                client_id: "client:other-rune".into(),
+                pid: Some(4181),
+            })
+        );
+    }
+
+    #[test]
+    fn rex_rune_launch_args_includes_optional_endpoint_and_block() {
+        assert_eq!(
+            rex_rune_launch_args(None, "session:s1", None),
+            vec!["--session", "session:s1"]
+        );
+        assert_eq!(
+            rex_rune_launch_args(
+                Some("unix:///run/user/1000/rex/server.sock"),
+                "session:s1",
+                Some("block:b1"),
+            ),
+            vec![
+                "--endpoint",
+                "unix:///run/user/1000/rex/server.sock",
+                "--session",
+                "session:s1",
+                "--block",
+                "block:b1",
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_hyprland_signature_prefers_env_and_falls_back_to_runtime_socket() {
+        use std::os::unix::net::UnixListener;
+
+        let dir = tempfile::tempdir().unwrap();
+        let sig_dir = dir.path().join("hypr").join("instance-sig-1");
+        std::fs::create_dir_all(&sig_dir).unwrap();
+        let _listener = UnixListener::bind(sig_dir.join(".socket.sock")).unwrap();
+
+        assert_eq!(
+            resolve_hyprland_signature_in(Some("env-sig"), Some(dir.path())).as_deref(),
+            Some("env-sig")
+        );
+        assert_eq!(
+            resolve_hyprland_signature_in(None, Some(dir.path())).as_deref(),
+            Some("instance-sig-1")
+        );
+        assert_eq!(resolve_hyprland_signature_in(Some(" "), None), None);
     }
 
     #[test]
