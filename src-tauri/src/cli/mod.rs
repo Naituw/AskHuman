@@ -1090,26 +1090,16 @@ pub fn dispatch() {
                     perf_autodismiss: crate::perf::autodismiss(),
                     whats_next: parsed.whats_next,
                     whats_next_handoff: parsed.whats_next_handoff,
-                    rex_block: std::env::var("REX_BLOCK")
-                        .ok()
-                        .and_then(|raw| {
-                            crate::integrations::terminal_focus::validate_rex_arg(
-                                &raw,
-                                "REX_BLOCK",
-                            )
+                    rex_block: std::env::var("REX_BLOCK").ok().and_then(|raw| {
+                        crate::integrations::terminal_focus::validate_rex_arg(&raw, "REX_BLOCK")
                             .ok()
                             .map(str::to_owned)
-                        }),
-                    rex_server: std::env::var("REX_SERVER")
-                        .ok()
-                        .and_then(|raw| {
-                            crate::integrations::terminal_focus::validate_rex_arg(
-                                &raw,
-                                "REX_SERVER",
-                            )
+                    }),
+                    rex_server: std::env::var("REX_SERVER").ok().and_then(|raw| {
+                        crate::integrations::terminal_focus::validate_rex_arg(&raw, "REX_SERVER")
                             .ok()
                             .map(str::to_owned)
-                        }),
+                    }),
                     r#async: parsed.is_async,
                     note_id: None,
                     ask_user_question: false,

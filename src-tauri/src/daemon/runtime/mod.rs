@@ -5818,10 +5818,9 @@ async fn maybe_launch_whats_next_handoff(
         rex_block: entry.rex_block.clone(),
         rex_server: entry.rex_server.clone(),
     };
-    let result = tokio::task::spawn_blocking(move || {
-        crate::integrations::rex_handoff::launch_handoff(req)
-    })
-    .await;
+    let result =
+        tokio::task::spawn_blocking(move || crate::integrations::rex_handoff::launch_handoff(req))
+            .await;
     let status = match result {
         Ok(Ok(launched)) => {
             log(&format!(

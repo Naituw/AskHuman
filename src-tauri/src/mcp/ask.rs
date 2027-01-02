@@ -526,9 +526,17 @@ pub struct WhatsNextParams {
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub escalate: Option<EscalationInput>,
-    #[serde(default, rename = "handoff_prompt", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "handoff_prompt",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub handoff_prompt: Option<String>,
-    #[serde(default, rename = "handoff_cmd", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "handoff_cmd",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub handoff_cmd: Option<String>,
     #[serde(default, rename = "__askhuman_session_token_v1")]
     #[schemars(skip)]

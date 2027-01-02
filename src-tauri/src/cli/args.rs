@@ -222,9 +222,7 @@ pub(super) fn parse_ask_with_input(
             a if a.starts_with("--handoff-cmd=") => {
                 let value = &a["--handoff-cmd=".len()..];
                 if value.trim().is_empty() || value.contains('\0') {
-                    return Err(
-                        tr(lang, "cli.handoffEmptyValue").replace("{opt}", "--handoff-cmd")
-                    );
+                    return Err(tr(lang, "cli.handoffEmptyValue").replace("{opt}", "--handoff-cmd"));
                 }
                 handoff_cmd = Some(value.to_string());
                 i += 1;

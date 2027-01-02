@@ -428,11 +428,7 @@ pub(crate) fn launch_handoff(req: HandoffExecutionRequest) -> Result<HandoffLaun
             crate::integrations::agent_launch::LaunchPermission::AgentDefault,
             text,
         )?;
-        build_handoff_command_argv(
-            None,
-            None,
-            Some((&record.askhuman_executable, &record.id)),
-        )?
+        build_handoff_command_argv(None, None, Some((&record.askhuman_executable, &record.id)))?
     } else {
         return Err(anyhow!("handoff payload is empty"));
     };
@@ -532,7 +528,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(win.action, "window new");
-        assert_eq!(&win.args[..5], &["window", "new", "-s", "session:s2", "Handoff"]);
+        assert_eq!(
+            &win.args[..5],
+            &["window", "new", "-s", "session:s2", "Handoff"]
+        );
         assert!(!win.target.is_same_tab());
 
         let sess = build_rex_launch_plan(
@@ -593,7 +592,11 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let dir_mode = std::fs::metadata(&handoff_dir).unwrap().permissions().mode() & 0o777;
+            let dir_mode = std::fs::metadata(&handoff_dir)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
             let file_mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
             assert_eq!(dir_mode, 0o700);
             assert_eq!(file_mode, 0o600);

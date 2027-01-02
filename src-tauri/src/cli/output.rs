@@ -282,7 +282,8 @@ pub enum WhatsNextReply {
         options: Vec<String>,
         user_input: Option<String>,
     },
-    /// 准许结束并交接至干净新会话：携带「Approve & Hand Off」选项原文 → `[selected_options]`。
+    /// Approve ending and hand off to a fresh session: carries the "Approve & Hand Off" option
+    /// text to `[selected_options]`.
     HandOff(String),
     /// 准许结束：携带「结束本轮」选项原文 → `[selected_options]`（第 19 轮定案：复用
     /// Ask 标准区块，不再输出固定英文结束句；agent 据 rules 语义判断可结束）。
@@ -1636,7 +1637,10 @@ mod tests {
             .insert(1, crate::models::OptionItem::handoff("Approve & Hand Off"));
 
         let approved = whats_next_reply(Lang::En, &req, &wn_result(&["Approve & Hand Off"], None));
-        assert_eq!(approved, WhatsNextReply::HandOff("Approve & Hand Off".into()));
+        assert_eq!(
+            approved,
+            WhatsNextReply::HandOff("Approve & Hand Off".into())
+        );
         assert_eq!(
             whats_next_output(&approved, &[], &[], &[], Lang::En),
             "[selected_options]\nApprove & Hand Off"
