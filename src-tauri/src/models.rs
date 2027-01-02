@@ -192,11 +192,6 @@ impl WhatsNextHandoff {
             Some(Self { prompt, cmd })
         }
     }
-
-    pub fn is_empty(&self) -> bool {
-        self.prompt.as_deref().is_none_or(|s| s.trim().is_empty())
-            && self.cmd.as_deref().is_none_or(|s| s.trim().is_empty())
-    }
 }
 
 /// The thread question a card stands for: the todo it was left on and its item on that thread.

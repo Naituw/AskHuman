@@ -1204,15 +1204,6 @@ fn is_spurious_whats_next_end_option(text: &str) -> bool {
 ///
 /// Caller suggestions that look like an end/stop/handoff/no-more-work choice are dropped: the
 /// protocol forbids agents from supplying those; AskHuman always appends the built-in choice(s).
-#[cfg(test)]
-fn whats_next_question(
-    project: &str,
-    suggestions: &[args::OptArg],
-    lang: Lang,
-) -> crate::models::Question {
-    whats_next_question_with_handoff(project, suggestions, false, lang)
-}
-
 fn whats_next_question_with_handoff(
     project: &str,
     suggestions: &[args::OptArg],
@@ -1227,6 +1218,7 @@ fn whats_next_question_with_handoff(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn whats_next_question_from_entries(
     suggestions: &[args::OptArg],
     entries: Vec<crate::todos::TodoEntry>,
