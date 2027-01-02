@@ -1,6 +1,9 @@
 //! Focus the exact terminal surface registered for an Agent session.
 //!
-//! macOS sessions keep the existing TTY-based Terminal.app/iTerm2 adapters. AskHuman-created
+//! macOS sessions keep the existing TTY-based Terminal.app/iTerm2 adapters. Linux Rex focus
+//! selects any connected local `kind == "app"` client and currently falls back to `rex-rune`
+//! (a third-party/unofficial client) when launching a window; official Rex Linux client detection
+//! will be added or replace this fallback once available. AskHuman-created
 //! Windows sessions use either a UUID-named Windows Terminal window with a suppressed application
 //! title, or a dedicated system console window (`CREATE_NEW_CONSOLE`) when `wt.exe` is absent. The
 //! launch helper captures that exact top-level HWND while the window is active. Focus validates the
@@ -669,6 +672,9 @@ struct LocalRexClient {
     pid: Option<u32>,
 }
 
+/// Select a connected local GUI Rex client for `platform` (`"macos"` or `"linux"`).
+/// On Linux this matches any local `kind == "app"` client generically so official Rex Linux
+/// client detection can be added or replace the unofficial `rex-rune` fallback once available.
 #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 fn select_rex_local_client(
     raw: &[u8],
@@ -905,10 +911,13 @@ fn find_executable_in_path(name: &str) -> Option<std::path::PathBuf> {
         })
 }
 
+/// Best-effort window activation for the selected local Linux Rex GUI client PID.
+/// Note: `rex-rune` is currently used as a temporary unofficial client; official Rex Linux
+/// client detection/activation will be added or replace it once available.
 #[cfg(target_os = "linux")]
 fn activate_linux_rex_window(client_pid: Option<u32>) -> Result<(), String> {
     let pid = client_pid
-        .ok_or_else(|| "focus terminal: Rex Rune client pid is unavailable".to_string())?;
+        .ok_or_else(|| "focus terminal: Linux Rex client pid is unavailable".to_string())?;
     let pid_str = pid.to_string();
 
     if let Some(hyprctl) = find_executable_in_path("hyprctl") {
@@ -960,9 +969,11 @@ fn activate_linux_rex_window(client_pid: Option<u32>) -> Result<(), String> {
         }
     }
 
-    Err("focus terminal: unable to activate Rex Rune window".to_string())
+    Err("focus terminal: unable to activate Linux Rex client window".to_string())
 }
 
+/// Fallback launcher for `rex-rune` (an unofficial Linux Rex client).
+/// Replace or extend this path with official Rex Linux client detection once available.
 #[cfg(target_os = "linux")]
 fn launch_rex_rune(
     server: Option<&str>,
@@ -1117,7 +1128,7 @@ pub(crate) fn focus_rex_session(
                 return Ok(());
             }
             if client_pid.is_some() {
-                return Err("focus terminal: unable to activate Rex Rune window".to_string());
+                return Err("focus terminal: unable to activate Linux Rex client window".to_string());
             }
         }
         launch_rex_rune(server, session_id, block_id)

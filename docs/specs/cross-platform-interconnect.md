@@ -43,6 +43,7 @@ This specification brings **Windows** and **Linux** (both graphical desktop and 
   - Keep wire `TaskOptions.blocked` values unchanged (`disabled`, `notReady`, `noTerminal`, `noAgent`, `noWorkspace`) and set `markPreset = true` for terminal/tmux launches only.
   - Enable Linux in `src/lib/platform.ts` (`supportsAgentTasks = true` or capability-driven), restrict Rex terminal UI controls strictly to macOS (`TasksPage.vue`), and ensure remote new-task entry (`commands.rs`, `app/gui_host.rs`, `popup_inbox.rs`) checks the selected target host's capability rather than gating on the local machine's terminal.
   - On Linux, allow daemon-initiated title sync / collaboration placement to inspect `/proc/<pid>/environ` for `TMUX` / `ZELLIJ` cleanly where needed.
+  - **Linux Rex client note**: `rex-rune` is not an official Rex client. Current Linux Rex focus matches local `kind == "app"` clients generically and falls back to `rex-rune` only when launching a window; official Rex Linux client detection will be added or replace `rex-rune` once available.
 
 ### D2. Linux KeepAlive / Persistence (`systemd --user` + `.desktop` Fallback)
 - In `src-tauri/src/integrations/login_item.rs`:

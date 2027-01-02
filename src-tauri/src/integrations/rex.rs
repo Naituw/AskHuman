@@ -4,6 +4,9 @@
 //! AppleScript keystroke injection. Sessions are mapped lazily in `~/.askhuman/rex-sessions.json`
 //! and validated against `rex session ls --json` before reuse so deleted or renamed sessions never
 //! leave stale state.
+//!
+//! On Linux, GUI focus currently falls back to `rex-rune` (an unofficial client); official Rex
+//! Linux client detection will be added or replace it once available.
 
 use crate::config::RexSessionMode;
 use crate::integrations::agent_launch::{LaunchMode, LaunchRecord};
