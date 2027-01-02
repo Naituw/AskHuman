@@ -800,7 +800,7 @@ fn run_rex_command(mut cmd: std::process::Command, action: &str) -> Result<Vec<u
     Ok(out.stdout)
 }
 
-#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn rex_only_session_matches(raw: &[u8], session_id: &str) -> bool {
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(raw) else {
         return false;
@@ -866,7 +866,7 @@ fn rex_rune_launch_args(
     args
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 fn resolve_hyprland_signature_in(
     env_sig: Option<&str>,
     runtime_dir: Option<&std::path::Path>,
@@ -883,11 +883,7 @@ fn resolve_hyprland_signature_in(
         let Ok(meta) = std::fs::metadata(&socket) else {
             continue;
         };
-        #[cfg(unix)]
-        let is_socket = std::os::unix::fs::FileTypeExt::is_socket(&meta.file_type());
-        #[cfg(not(unix))]
-        let is_socket = meta.is_file();
-        if !is_socket {
+        if !std::os::unix::fs::FileTypeExt::is_socket(&meta.file_type()) {
             continue;
         }
         let Some(name) = entry.file_name().to_str().map(str::to_string) else {
@@ -923,8 +919,7 @@ fn activate_linux_rex_window(client_pid: Option<u32>) -> Result<(), String> {
     if let Some(hyprctl) = find_executable_in_path("hyprctl") {
         let env_sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok();
         let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
-        if let Some(sig) =
-            resolve_hyprland_signature_in(env_sig.as_deref(), runtime_dir.as_deref())
+        if let Some(sig) = resolve_hyprland_signature_in(env_sig.as_deref(), runtime_dir.as_deref())
         {
             let mut cmd = std::process::Command::new(hyprctl);
             crate::development::routing::scrub_external_command_env(&mut cmd);
@@ -1128,7 +1123,9 @@ pub(crate) fn focus_rex_session(
                 return Ok(());
             }
             if client_pid.is_some() {
-                return Err("focus terminal: unable to activate Linux Rex client window".to_string());
+                return Err(
+                    "focus terminal: unable to activate Linux Rex client window".to_string()
+                );
             }
         }
         launch_rex_rune(server, session_id, block_id)
