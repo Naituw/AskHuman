@@ -175,6 +175,9 @@ pub struct LaunchRecord {
     pub allow_max: Option<bool>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub approve_workspace: bool,
+    /// One-time shell command launch (e.g. `whats_next.handoff_cmd`) instead of an Agent CLI.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub raw_command: bool,
 }
 
 /// A Cursor launch was refused because its model cannot run without Max mode and the task does
@@ -271,6 +274,7 @@ impl LaunchRecord {
             speed: None,
             allow_max: None,
             approve_workspace: false,
+            raw_command: false,
         })
     }
 
@@ -287,6 +291,7 @@ impl LaunchRecord {
     fn requires_v2(&self) -> bool {
         self.read_only
             || self.approve_workspace
+            || self.raw_command
             || self.keep_open_on_error
             || self.control_token.is_some()
             || self.ctrl_socket_path.is_some()
@@ -355,6 +360,11 @@ impl LaunchRecord {
         };
         let hash = if self.approve_workspace {
             sha256(format!("approve-v1:{hash}:true").as_bytes())
+        } else {
+            hash
+        };
+        let hash = if self.raw_command {
+            sha256(format!("raw-command-v1:{hash}:true").as_bytes())
         } else {
             hash
         };
@@ -1362,6 +1372,104 @@ pub fn create_record_with_options(
     )
 }
 
+pub(crate) const HANDOFF_SOURCE_CHANNEL: &str = "whats_next_handoff";
+
+/// Remove an unclaimed launch record after opening its terminal fails.
+pub(crate) fn discard_record(id: &str) {
+    if validate_token(id).is_ok() {
+        let _ = fs::remove_file(record_path(id));
+    }
+}
+
+fn resolve_handoff_shell_invocation(cmd: &str) -> Result<(String, Vec<String>)> {
+    #[cfg(unix)]
+    {
+        let shell = fs::canonicalize("/bin/sh").context("failed to resolve /bin/sh")?;
+        if !is_executable(&shell) {
+            return Err(anyhow!("/bin/sh is not executable"));
+        }
+        return Ok((
+            shell.to_string_lossy().into_owned(),
+            vec!["-c".into(), cmd.to_string()],
+        ));
+    }
+    #[cfg(windows)]
+    {
+        let host = resolve_windows_cmd()
+            .or_else(resolve_windows_shell)
+            .ok_or_else(|| anyhow!("no Windows command shell is available"))?;
+        let canonical = fs::canonicalize(&host)
+            .with_context(|| format!("failed to resolve shell {}", host.display()))?;
+        let is_cmd = canonical
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("cmd.exe"));
+        let args = if is_cmd {
+            vec!["/C".into(), cmd.to_string()]
+        } else {
+            vec![
+                "-NoLogo".into(),
+                "-NoProfile".into(),
+                "-Command".into(),
+                cmd.to_string(),
+            ]
+        };
+        return Ok((canonical.to_string_lossy().into_owned(), args));
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = cmd;
+        Err(anyhow!("handoff_cmd is unsupported on this platform"))
+    }
+}
+
+/// Create a private one-time launch record for a custom `whats_next.handoff_cmd`.
+pub(crate) fn create_handoff_command_record(
+    request_id: &str,
+    cwd: &Path,
+    agent_kind: Option<AgentKind>,
+    raw_cmd: &str,
+    prompt_file: Option<&Path>,
+) -> Result<LaunchRecord> {
+    let cmd = raw_cmd.trim();
+    if cmd.is_empty() {
+        return Err(anyhow!("handoff_cmd must not be empty"));
+    }
+    if cmd.contains('\0') {
+        return Err(anyhow!("handoff_cmd contains unsupported NUL byte"));
+    }
+    let cwd = fs::canonicalize(cwd)
+        .with_context(|| format!("handoff workspace is unavailable: {}", cwd.display()))?;
+    if !cwd.is_dir() {
+        return Err(anyhow!(
+            "handoff workspace is not a directory: {}",
+            cwd.display()
+        ));
+    }
+    let (executable, prefix_args) = resolve_handoff_shell_invocation(cmd)?;
+    let mut record = LaunchRecord::new(
+        LaunchSource {
+            channel: HANDOFF_SOURCE_CHANNEL.into(),
+            target: request_id.into(),
+        },
+        &cwd,
+        agent_kind.unwrap_or(AgentKind::Codex),
+        LaunchPermission::AgentDefault,
+        "",
+        LaunchMode::New,
+        executable,
+    )?;
+    record.prefix_args = prefix_args;
+    record.raw_command = true;
+    if let Some(path) = prompt_file {
+        record.launch_env.insert(
+            "ASKHUMAN_HANDOFF_PROMPT_FILE".into(),
+            path.to_string_lossy().into_owned(),
+        );
+    }
+    write_private_record(record)
+}
+
 /// Creates a launch record with explicit workspace approval. Only Pi receives `--approve`.
 #[allow(clippy::too_many_arguments)]
 pub fn create_record_with_workspace_trust(
@@ -1638,7 +1746,8 @@ fn apply_custom_launch(record: &mut LaunchRecord, custom: Option<ResolvedLaunchC
 
 fn persist_task_record(record: LaunchRecord) -> Result<LaunchRecord> {
     let record = write_private_record(record)?;
-    if record.kind == AgentKind::Dsh && record.launch_mode == LaunchMode::New {
+    if !record.raw_command && record.kind == AgentKind::Dsh && record.launch_mode == LaunchMode::New
+    {
         // `dsh web` takes no prompt: the task is written down for the host that is about to
         // start, and the daemon creates it there once the host has connected.
         if let Err(error) = crate::dsh_host::stage(&record) {
@@ -1993,11 +2102,15 @@ pub fn open_terminal_named(record: &LaunchRecord) -> Result<&'static str> {
 pub(super) fn open_apple_terminal(record: &LaunchRecord) -> Result<&'static str> {
     // Remote launches (iOS / IM / Dev) open a background tab silently; local Mac GUI launches
     // select the new tab inside Terminal.app without activating it over AskHuman.
-    let focus = record.source.channel == "gui" || record.launch_mode == LaunchMode::Test;
+    let focus = record.source.channel == "gui"
+        || record.source.channel == HANDOFF_SOURCE_CHANNEL
+        || record.launch_mode == LaunchMode::Test;
     let command = terminal_helper_command(&record.askhuman_executable, &record.id);
     let script = terminal_launch_script(terminal_supports_new_tab(), focus);
     let title = if record.launch_mode == LaunchMode::Test {
         "Test · AskHuman"
+    } else if record.source.channel == HANDOFF_SOURCE_CHANNEL {
+        "Handoff · AskHuman"
     } else if record.source.channel == crate::development::session::SOURCE_CHANNEL {
         "Dev · AskHuman"
     } else {
@@ -2479,8 +2592,23 @@ fn validate_claim(record: &LaunchRecord, token: &str) -> Result<Option<PathBuf>>
             || record.permission != LaunchPermission::AgentDefault
             || !choice.is_default()
             || record.allow_max.is_some()
+            || record.raw_command
         {
             return Err(anyhow!("invalid test launch record"));
+        }
+    } else if record.raw_command {
+        if record.source.channel != HANDOFF_SOURCE_CHANNEL
+            || record.launch_mode != LaunchMode::New
+            || !record.task.is_empty()
+            || !record.files.is_empty()
+            || !record.warnings.is_empty()
+            || record.permission != LaunchPermission::AgentDefault
+            || !choice.is_default()
+            || record.allow_max.is_some()
+            || record.prefix_args.is_empty()
+            || record.prefix_args.iter().any(|arg| arg.contains('\0'))
+        {
+            return Err(anyhow!("invalid handoff command launch record"));
         }
     } else if record.task.trim().is_empty() {
         return Err(anyhow!("task must not be empty"));
@@ -2665,6 +2793,9 @@ fn assemble_command(
     powershell: Option<&Path>,
 ) -> Result<Command> {
     let mut command = assemble_invocation_spec(record, powershell);
+    if record.raw_command {
+        return Ok(command);
+    }
     if let Some(profile) = development {
         if profile.kind != record.kind || profile.executable != record.executable {
             return Err(anyhow!(
@@ -5298,6 +5429,7 @@ mod tests {
             speed: choice.speed,
             allow_max: None,
             approve_workspace: false,
+            raw_command: false,
         }
     }
 
@@ -6572,5 +6704,68 @@ mod custom_launch_tests {
         let mut byte = [0u8; 1];
         let err = reader.read(&mut byte).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn raw_command_handoff_record_validates_assembles_and_rejects_tampering() {
+        if !crate::onboarding::testutil::in_child() {
+            return crate::onboarding::testutil::run_in_child(
+                module_path!(),
+                "raw_command_handoff_record_validates_assembles_and_rejects_tampering",
+            );
+        }
+        let home = crate::onboarding::testutil::throwaway_home();
+        let workspace = home.join("workspace");
+        fs::create_dir_all(&workspace).unwrap();
+        let prompt_file = home.join("handoff.md");
+        fs::write(&prompt_file, "Continue phase 2").unwrap();
+
+        let record = create_handoff_command_record(
+            "req-1",
+            &workspace,
+            Some(AgentKind::Claude),
+            "echo next",
+            Some(&prompt_file),
+        )
+        .unwrap();
+        assert!(record.raw_command);
+        assert_eq!(record.source.channel, HANDOFF_SOURCE_CHANNEL);
+        assert_eq!(
+            record.launch_env.get("ASKHUMAN_HANDOFF_PROMPT_FILE"),
+            Some(&prompt_file.to_string_lossy().into_owned())
+        );
+
+        let powershell = validate_claim(&record, &record.id).unwrap();
+        let cmd = assemble_command(&record, None, powershell.as_deref()).unwrap();
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        #[cfg(unix)]
+        assert_eq!(args, vec!["-c", "echo next"]);
+        #[cfg(windows)]
+        assert!(args.last().map(String::as_str) == Some("echo next"));
+
+        let mut bad_channel = record.clone();
+        bad_channel.source.channel = "gui".into();
+        bad_channel.payload_sha256 = bad_channel.payload_sha256();
+        assert!(validate_claim(&bad_channel, &bad_channel.id).is_err());
+
+        let mut bad_args = record.clone();
+        bad_args.prefix_args.clear();
+        bad_args.payload_sha256 = bad_args.payload_sha256();
+        assert!(validate_claim(&bad_args, &bad_args.id).is_err());
+
+        let mut tampered_flag = record.clone();
+        tampered_flag.raw_command = false;
+        assert!(validate_claim(&tampered_flag, &tampered_flag.id).is_err());
+
+        let mut with_nul = record.clone();
+        with_nul.prefix_args = vec!["-c".into(), "echo\0bad".into()];
+        with_nul.payload_sha256 = with_nul.payload_sha256();
+        assert!(validate_claim(&with_nul, &with_nul.id).is_err());
+
+        discard_record(&record.id);
+        assert!(!record_path(&record.id).exists());
     }
 }

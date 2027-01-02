@@ -17,6 +17,7 @@ pub mod codex_protocol;
 pub mod cursor_hook;
 pub mod dsh_plugin;
 pub mod grok_skill;
+pub(crate) mod handoff;
 pub mod hook_edit;
 pub mod inbox_launcher;
 pub mod launch_command;

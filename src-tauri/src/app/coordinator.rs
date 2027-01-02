@@ -341,6 +341,7 @@ impl Coordinator {
                 i18n::tr(self.lang, "channel.noSurfaceLeft").replace("{reason}", &reason)
             )),
             exit_code: super::EXIT_NO_CHANNEL,
+            whats_next_handoff_approved: false,
         };
         self.emit(outcome);
     }
@@ -684,6 +685,7 @@ impl Coordinator {
                 stdout: String::new(),
                 stderr: Some("AskHuman: the supervised session ended.".into()),
                 exit_code: 3,
+                whats_next_handoff_approved: false,
             });
         }
     }
@@ -752,6 +754,7 @@ impl Coordinator {
                     stdout: String::new(),
                     stderr: Some(error),
                     exit_code: 1,
+                    whats_next_handoff_approved: false,
                 });
                 return;
             }

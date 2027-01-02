@@ -317,6 +317,7 @@ mod tests {
                     stdout: "yes".into(),
                     stderr: None,
                     exit_code: 0,
+                    whats_next_handoff_approved: false,
                 }),
             )
             .unwrap();
@@ -414,6 +415,7 @@ mod tests {
                     stdout: String::new(),
                     stderr: Some("could not be shown".into()),
                     exit_code: 1,
+                    whats_next_handoff_approved: false,
                 }),
             )
             .unwrap();

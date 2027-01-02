@@ -16,6 +16,29 @@ export interface RefreshedWhatsNextTodos {
 }
 
 /**
+ * Number of fixed trailing choices at the end of a live todo queue.
+ * What's next keeps 1 ("End this turn"), or 2 ("Approve & Hand Off" + "End this turn").
+ */
+export function trailingFixedCount(
+  options: OptionItem[],
+  layout: LiveTodoLayout = "whatsNext",
+): number {
+  if (layout === "stop") return options.filter((option) => !option.todoId).length;
+  if (options.length >= 2 && options[options.length - 2]?.handoff) return 2;
+  return options.length >= 1 ? 1 : 0;
+}
+
+/**
+ * True when `text` matches a terminal choice on a `whatsNext` question ("End this turn" or
+ * "Approve & Hand Off"), which is mutually exclusive with tasks and with the other terminal choice.
+ */
+export function isWhatsNextTerminalOption(options: OptionItem[], text: string): boolean {
+  if (options.length === 0) return false;
+  if (text === options[options.length - 1]?.text) return true;
+  return options.some((option) => option.handoff && option.text === text);
+}
+
+/**
  * Rebuild the local TODO slice of a live todo queue while keeping the question's own options (`staticOptions`:
  * the options without a todo, as the Mac made them). Serves What's next and, with `layout: "stop"`, Stop confirmations.
  * When `showsAll` is false, lists the first `LIVE_TODO_COLLAPSED_COUNT` todos plus any selected or kept-visible ones.
@@ -31,8 +54,8 @@ export function refreshWhatsNextTodos(
   showsAll = false,
   keepVisibleIds?: ReadonlySet<string>,
 ): RefreshedWhatsNextTodos {
-  const endOption = staticOptions[staticOptions.length - 1];
-  if (!endOption) {
+  const trailingCount = trailingFixedCount(staticOptions, layout);
+  if (trailingCount === 0) {
     return { options: currentOptions, selectedOptions };
   }
 
@@ -42,8 +65,8 @@ export function refreshWhatsNextTodos(
     leading = [];
     trailing = staticOptions;
   } else {
-    leading = staticOptions.slice(0, -1);
-    trailing = [endOption];
+    leading = staticOptions.slice(0, staticOptions.length - trailingCount);
+    trailing = staticOptions.slice(staticOptions.length - trailingCount);
   }
 
   const selectedTodoIds = new Set(
@@ -111,7 +134,7 @@ export function refreshWhatsNextTodos(
  */
 export function addRowPosition(options: OptionItem[], layout: LiveTodoLayout = "whatsNext"): number {
   if (layout === "stop") return options.filter((option) => option.todoId).length;
-  return Math.max(0, options.length - 1);
+  return Math.max(0, options.length - trailingFixedCount(options, layout));
 }
 
 export interface SelectedWhatsNextTodo {

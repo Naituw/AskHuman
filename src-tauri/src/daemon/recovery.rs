@@ -1297,6 +1297,7 @@ mod tests {
             stdout: text.into(),
             stderr: None,
             exit_code: 0,
+            whats_next_handoff_approved: false,
         })
     }
 

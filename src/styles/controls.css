@@ -167,6 +167,37 @@
   line-height: 1;
   white-space: nowrap;
 }
+.option .handoff-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: top;
+  height: 18px;
+  margin: 1px 6px 1px 0;
+  padding: 0 7px;
+  border-radius: var(--radius-sm);
+  color: var(--accent-blue);
+  background: color-mix(in srgb, var(--accent-blue) 18%, transparent);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+.option .handoff-preview {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.option.selected .handoff-preview {
+  color: inherit;
+  opacity: 0.85;
+}
 /* Wrap the title and its counts together, keeping the status on the first line. */
 .option[data-todo-id] .label {
   display: flex;

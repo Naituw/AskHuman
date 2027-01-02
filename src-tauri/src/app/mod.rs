@@ -1719,6 +1719,10 @@ pub struct RenderOutcome {
     pub stderr: Option<String>,
     /// 退出码：0（发送/取消正常）/ 1（落盘等错误）。
     pub exit_code: i32,
+    /// True when the human approved the built-in "Approve & Hand Off" choice on a `whats_next`
+    /// card. Daemon-internal handoff signal; omitted when false for wire compatibility.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whats_next_handoff_approved: bool,
 }
 
 /// 渲染终态结果（图片落盘到 `temp/askhuman/<request_id>/`）。文案按传入 `lang` 本地化。
@@ -1752,6 +1756,7 @@ pub(crate) fn render_result(
                 },
                 stderr: None,
                 exit_code: 0,
+                whats_next_handoff_approved: false,
             },
             Vec::new(),
             Vec::new(),
@@ -1787,6 +1792,7 @@ pub(crate) fn render_result(
                                 stdout: String::new(),
                                 stderr: Some(format!("{}{}", i18n::err_prefix(lang), e)),
                                 exit_code: 1,
+                                whats_next_handoff_approved: false,
                             },
                             Vec::new(),
                             Vec::new(),
@@ -1858,6 +1864,7 @@ pub(crate) fn render_result(
                     stdout,
                     stderr: None,
                     exit_code: 0,
+                    whats_next_handoff_approved: false,
                 },
                 image_paths_per_q,
                 materialized,
@@ -1894,6 +1901,7 @@ fn render_whats_next(
                         stdout: String::new(),
                         stderr: Some(format!("{}{}", i18n::err_prefix(lang), e)),
                         exit_code: 1,
+                        whats_next_handoff_approved: false,
                     },
                     Vec::new(),
                     Vec::new(),
@@ -1928,6 +1936,7 @@ fn render_whats_next(
         })
         .chain(result.answers.iter().flat_map(|a| a.files.iter().cloned()))
         .collect();
+    let handoff_approved = matches!(reply, output::WhatsNextReply::HandOff(_));
     (
         RenderOutcome {
             stdout: output::whats_next_output_with_attachments(
@@ -1940,6 +1949,7 @@ fn render_whats_next(
             ),
             stderr: None,
             exit_code: 0,
+            whats_next_handoff_approved: handoff_approved,
         },
         image_paths_per_q,
         materialized,

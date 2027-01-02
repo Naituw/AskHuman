@@ -122,7 +122,11 @@ import {
   shouldDeactivateOffscreenComposer,
   shouldRevealQuestionBeforeCmdEnter,
 } from "./composerDock";
-import { LIVE_TODO_COLLAPSED_COUNT, selectedWhatsNextTodos } from "./whatsNextTodos";
+import {
+  LIVE_TODO_COLLAPSED_COUNT,
+  isWhatsNextTerminalOption,
+  selectedWhatsNextTodos,
+} from "./whatsNextTodos";
 import {
   inputMayShrinkTextarea,
   resizeTextareaToContent,
@@ -1287,15 +1291,17 @@ export function usePopupCore(scope?: PopupScope) {
     };
     const i = arr.indexOf(option);
     if (whatsNext.value && i < 0) {
-      const options = questions.value[qIndex]?.predefinedOptions;
-      const end = options?.[options.length - 1]?.text;
-      if (option === end) {
+      const options = questions.value[qIndex]?.predefinedOptions ?? [];
+      if (isWhatsNextTerminalOption(options, option)) {
         arr.splice(0, arr.length, option);
         syncCollapsedLiveTodos();
         return;
       }
-      const endAt = end === undefined ? -1 : arr.indexOf(end);
-      if (endAt >= 0) arr.splice(endAt, 1);
+      for (let idx = arr.length - 1; idx >= 0; idx -= 1) {
+        if (isWhatsNextTerminalOption(options, arr[idx])) {
+          arr.splice(idx, 1);
+        }
+      }
     }
     // 单选：选中即替换为唯一项；再次点击当前选中项则清空（保留"可不选"，除非严格模式）。
     if (single.value) {

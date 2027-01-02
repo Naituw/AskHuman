@@ -834,6 +834,7 @@ mod tests {
                     stdout: String::new(),
                     stderr: Some("delivery failed".into()),
                     exit_code: 1,
+                    whats_next_handoff_approved: false,
                 }),
             )
             .unwrap();
@@ -872,6 +873,7 @@ mod tests {
                     stdout: choice.clone(),
                     stderr: None,
                     exit_code: 0,
+                    whats_next_handoff_approved: false,
                 }),
             )
             .unwrap();

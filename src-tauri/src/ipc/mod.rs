@@ -256,6 +256,15 @@ pub struct TaskRequest {
     /// 结果渲染为一段纯文本。旧 CLI 不带 → false（普通提问，行为不变）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub whats_next: bool,
+    /// Optional handoff payload enabling "Approve & Hand Off" on a `whats_next` request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whats_next_handoff: Option<crate::models::WhatsNextHandoff>,
+    /// Caller's `REX_BLOCK` captured by the CLI for same-tab handoff placement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rex_block: Option<String>,
+    /// Caller's `REX_SERVER` captured by the CLI for same-tab handoff placement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rex_server: Option<String>,
     /// A note: the daemon keeps it and releases the caller at once; nobody waits for a reply
     /// (`docs/specs/agent-notes.md`). Older CLIs never send it → false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

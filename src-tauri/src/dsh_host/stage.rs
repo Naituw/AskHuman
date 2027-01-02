@@ -177,6 +177,7 @@ mod tests {
             speed: None,
             allow_max: None,
             approve_workspace: false,
+            raw_command: false,
             read_only: false,
             keep_open_on_error: false,
             control_token: None,

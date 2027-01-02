@@ -282,6 +282,9 @@ pub enum WhatsNextReply {
         options: Vec<String>,
         user_input: Option<String>,
     },
+    /// Approve ending and hand off to a fresh session: carries the "Approve & Hand Off" option
+    /// text to `[selected_options]`.
+    HandOff(String),
     /// 准许结束：携带「结束本轮」选项原文 → `[selected_options]`（第 19 轮定案：复用
     /// Ask 标准区块，不再输出固定英文结束句；agent 据 rules 语义判断可结束）。
     End(String),
@@ -321,10 +324,14 @@ pub fn whats_next_reply(
             .iter()
             .any(|answer| !answer.images.is_empty() || !answer.files.is_empty());
     match reply {
-        WhatsNextReply::End(_) | WhatsNextReply::Cancelled if has_notes => {
+        WhatsNextReply::HandOff(_) | WhatsNextReply::End(_) | WhatsNextReply::Cancelled
+            if has_notes =>
+        {
             WhatsNextReply::NotesOnly
         }
-        WhatsNextReply::End(_) | WhatsNextReply::Cancelled if has_attachments => {
+        WhatsNextReply::HandOff(_) | WhatsNextReply::End(_) | WhatsNextReply::Cancelled
+            if has_attachments =>
+        {
             WhatsNextReply::FilesOnly
         }
         other => other,
@@ -370,7 +377,9 @@ fn whats_next_task_or_end(
     let suggestions: Vec<String> = options
         .iter()
         .take(end_index)
-        .filter(|option| option.todo_id.is_none() && selected.contains(&option.text))
+        .filter(|option| {
+            option.todo_id.is_none() && !option.handoff && selected.contains(&option.text)
+        })
         .map(|option| option.text.clone())
         .collect();
     if !suggestions.is_empty() {
@@ -382,9 +391,17 @@ fn whats_next_task_or_end(
     if !task_text.is_empty() {
         return WhatsNextReply::Task(task_text);
     }
+    if request.whats_next_handoff.is_some() {
+        if let Some(handoff_option) = options
+            .iter()
+            .find(|option| option.handoff && selected.contains(&option.text))
+        {
+            return WhatsNextReply::HandOff(handoff_option.text.clone());
+        }
+    }
     let selected_end = options
         .last()
-        .filter(|option| selected.contains(&option.text))
+        .filter(|option| !option.handoff && selected.contains(&option.text))
         .map(|option| option.text.clone());
     match selected_end {
         Some(end_text) => WhatsNextReply::End(end_text),
@@ -426,7 +443,9 @@ pub fn whats_next_output_with_attachments(
             options,
             user_input,
         } => send_output(lang, options, user_input.as_deref(), &[], &[]),
-        WhatsNextReply::End(text) => format!("{}\n{}", MARKER_SELECTED_OPTIONS, text),
+        WhatsNextReply::HandOff(text) | WhatsNextReply::End(text) => {
+            format!("{}\n{}", MARKER_SELECTED_OPTIONS, text)
+        }
         WhatsNextReply::NotesOnly | WhatsNextReply::FilesOnly => String::new(),
         WhatsNextReply::Cancelled => return cancel_output(lang),
     };
@@ -445,6 +464,16 @@ pub fn whats_next_output_with_attachments(
         sections.push(interjection_block(interjections));
     }
     sections.join("\n\n")
+}
+
+/// Appends a `[status]` block to `whats_next` stdout (e.g. handoff launch confirmation or error).
+pub fn append_whats_next_status(stdout: &str, status: &str) -> String {
+    let block = format!("{}\n{}", MARKER_STATUS, status);
+    if stdout.trim().is_empty() {
+        block
+    } else {
+        format!("{stdout}\n\n{block}")
+    }
 }
 
 /// 结构化 JSON 输出（D7）：snake_case、美化多行、省略空字段；`answers` 仅含**有作答**的题。
@@ -1593,6 +1622,63 @@ mod tests {
                 Lang::En
             ),
             cancel_output(Lang::En)
+        );
+    }
+
+    #[test]
+    fn whats_next_handoff_is_distinct_terminal_and_overridden_by_tasks_notes_or_files() {
+        let mut req = wn_request();
+        req.whats_next_handoff = Some(crate::models::WhatsNextHandoff {
+            prompt: Some("Start phase 2".into()),
+            cmd: None,
+        });
+        req.questions[0]
+            .predefined_options
+            .insert(1, crate::models::OptionItem::handoff("Approve & Hand Off"));
+
+        let approved = whats_next_reply(Lang::En, &req, &wn_result(&["Approve & Hand Off"], None));
+        assert_eq!(
+            approved,
+            WhatsNextReply::HandOff("Approve & Hand Off".into())
+        );
+        assert_eq!(
+            whats_next_output(&approved, &[], &[], &[], Lang::En),
+            "[selected_options]\nApprove & Hand Off"
+        );
+        assert_eq!(
+            append_whats_next_status("[selected_options]\nApprove & Hand Off", "Launched block:1"),
+            "[selected_options]\nApprove & Hand Off\n\n[status]\nLaunched block:1"
+        );
+
+        // End option still yields End, not HandOff.
+        let ended = whats_next_reply(Lang::En, &req, &wn_result(&["End this turn"], None));
+        assert_eq!(ended, WhatsNextReply::End("End this turn".into()));
+
+        // Selecting a suggestion or typing text wins over HandOff.
+        let suggested = whats_next_reply(
+            Lang::En,
+            &req,
+            &wn_result(&["Add tests", "Approve & Hand Off"], None),
+        );
+        assert_eq!(
+            suggested,
+            WhatsNextReply::Suggested {
+                options: s(&["Add tests"]),
+                user_input: None,
+            }
+        );
+
+        // Notes and files withhold handoff approval.
+        let with_notes = wn_result_with_notes(&["Approve & Hand Off"], None);
+        assert_eq!(
+            whats_next_reply(Lang::En, &req, &with_notes),
+            WhatsNextReply::NotesOnly
+        );
+        let mut with_files = wn_result(&["Approve & Hand Off"], None);
+        with_files.answers[0].files = vec!["/tmp/a.txt".into()];
+        assert_eq!(
+            whats_next_reply(Lang::En, &req, &with_files),
+            WhatsNextReply::FilesOnly
         );
     }
 }

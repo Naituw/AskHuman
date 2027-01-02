@@ -96,6 +96,10 @@ pub struct AskRequest {
     /// 固定结束句），弹窗折叠待办区不重复渲染 chip。普通提问恒 false（序列化省略）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub whats_next: bool,
+    /// Optional handoff payload for the "Approve & Hand Off" terminal option on a `whats_next`
+    /// card. Omitted when no handoff was requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whats_next_handoff: Option<WhatsNextHandoff>,
     /// The request is a note the Agent does not wait on; the popup draws it as a card that needs no
     /// reply (`docs/specs/agent-notes.md`). Ordinary requests never carry it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -164,6 +168,32 @@ pub struct AskRequest {
     pub todo_question: Option<TodoQuestionRef>,
 }
 
+/// Optional payload that enables the "Approve & Hand Off" terminal choice on a `whats_next`
+/// card, launching a fresh session in the same Rex tab when approved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WhatsNextHandoff {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cmd: Option<String>,
+}
+
+impl WhatsNextHandoff {
+    /// Trims both fields, converts blank values to `None`, and returns `None` when both are empty.
+    pub fn normalized(prompt: Option<String>, cmd: Option<String>) -> Option<Self> {
+        let prompt = prompt
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let cmd = cmd.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        if prompt.is_none() && cmd.is_none() {
+            None
+        } else {
+            Some(Self { prompt, cmd })
+        }
+    }
+}
+
 /// The thread question a card stands for: the todo it was left on and its item on that thread.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -204,6 +234,7 @@ impl AskRequest {
             single: false,
             output_format: OutputFormat::Text,
             whats_next: false,
+            whats_next_handoff: None,
             r#async: false,
             note_id: None,
             note_alert: false,
@@ -312,6 +343,9 @@ pub struct OptionItem {
     /// Attachment snapshot captured when the todo option was rendered.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub todo_attachments: Vec<crate::todo_attachments::TodoAttachmentSnapshot>,
+    /// Built-in "Approve & Hand Off" terminal choice on a `whats_next` card.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub handoff: bool,
 }
 
 impl OptionItem {
@@ -322,6 +356,19 @@ impl OptionItem {
             todo_id: None,
             todo_text: None,
             todo_attachments: Vec::new(),
+            handoff: false,
+        }
+    }
+
+    /// Built-in "Approve & Hand Off" terminal choice on a `whats_next` card.
+    pub fn handoff(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            recommended: false,
+            todo_id: None,
+            todo_text: None,
+            todo_attachments: Vec::new(),
+            handoff: true,
         }
     }
 
@@ -333,6 +380,7 @@ impl OptionItem {
             todo_id: Some(todo_id.into()),
             todo_text: None,
             todo_attachments: Vec::new(),
+            handoff: false,
         }
     }
 
@@ -343,6 +391,7 @@ impl OptionItem {
             todo_id: Some(entry.id.clone()),
             todo_text: Some(entry.text.clone()),
             todo_attachments: entry.attachments.iter().map(|a| a.snapshot()).collect(),
+            handoff: false,
         }
     }
 }
@@ -364,6 +413,8 @@ impl<'de> Deserialize<'de> for OptionItem {
                 todo_text: Option<String>,
                 #[serde(default, rename = "todoAttachments")]
                 todo_attachments: Vec<crate::todo_attachments::TodoAttachmentSnapshot>,
+                #[serde(default)]
+                handoff: bool,
             },
         }
         Ok(match Raw::deserialize(deserializer)? {
@@ -373,6 +424,7 @@ impl<'de> Deserialize<'de> for OptionItem {
                 todo_id: None,
                 todo_text: None,
                 todo_attachments: Vec::new(),
+                handoff: false,
             },
             Raw::Object {
                 text,
@@ -380,12 +432,14 @@ impl<'de> Deserialize<'de> for OptionItem {
                 todo_id,
                 todo_text,
                 todo_attachments,
+                handoff,
             } => OptionItem {
                 text,
                 recommended,
                 todo_id,
                 todo_text,
                 todo_attachments,
+                handoff,
             },
         })
     }

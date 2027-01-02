@@ -42,6 +42,8 @@ pub struct AskArgs {
     pub whats_next: bool,
     /// Suggested whats-next tasks from `-o`/`-o!`; always empty for ordinary asks.
     pub whats_next_options: Vec<OptArg>,
+    /// Optional handoff payload enabling "Approve & Hand Off" on a `--whats-next` card.
+    pub whats_next_handoff: Option<crate::models::WhatsNextHandoff>,
     /// A legacy bare `--escalate`; retained to return guidance instead of silently delivering.
     pub escalate: bool,
     /// A supplied reason, including an empty value that needs migration guidance.
@@ -92,6 +94,8 @@ pub(super) fn parse_ask_with_input(
     let mut output_explicit = false;
     let mut is_async = false;
     let mut whats_next = false;
+    let mut handoff_prompt: Option<String> = None;
+    let mut handoff_cmd: Option<String> = None;
     let mut escalate = false;
     let mut escalation_reason = None;
 
@@ -185,6 +189,44 @@ pub(super) fn parse_ask_with_input(
                 whats_next = true;
                 i += 1;
             }
+            "--handoff-prompt" => {
+                let value = args
+                    .get(i + 1)
+                    .ok_or_else(|| tr(lang, "cli.optionMissingValue").replace("{opt}", arg))?;
+                if value.trim().is_empty() || value.contains('\0') {
+                    return Err(tr(lang, "cli.handoffEmptyValue").replace("{opt}", arg));
+                }
+                handoff_prompt = Some(value.clone());
+                i += 2;
+            }
+            a if a.starts_with("--handoff-prompt=") => {
+                let value = &a["--handoff-prompt=".len()..];
+                if value.trim().is_empty() || value.contains('\0') {
+                    return Err(
+                        tr(lang, "cli.handoffEmptyValue").replace("{opt}", "--handoff-prompt")
+                    );
+                }
+                handoff_prompt = Some(value.to_string());
+                i += 1;
+            }
+            "--handoff-cmd" => {
+                let value = args
+                    .get(i + 1)
+                    .ok_or_else(|| tr(lang, "cli.optionMissingValue").replace("{opt}", arg))?;
+                if value.trim().is_empty() || value.contains('\0') {
+                    return Err(tr(lang, "cli.handoffEmptyValue").replace("{opt}", arg));
+                }
+                handoff_cmd = Some(value.clone());
+                i += 2;
+            }
+            a if a.starts_with("--handoff-cmd=") => {
+                let value = &a["--handoff-cmd=".len()..];
+                if value.trim().is_empty() || value.contains('\0') {
+                    return Err(tr(lang, "cli.handoffEmptyValue").replace("{opt}", "--handoff-cmd"));
+                }
+                handoff_cmd = Some(value.to_string());
+                i += 1;
+            }
             // `--async` is the old name of `--no-reply`: still understood, no longer shown anywhere.
             "--no-reply" | "--async" => {
                 if !notes {
@@ -231,10 +273,22 @@ pub(super) fn parse_ask_with_input(
             (single, "--single"),
             (output_explicit, "--output"),
             (whats_next, "--whats-next"),
+            (handoff_prompt.is_some(), "--handoff-prompt"),
+            (handoff_cmd.is_some(), "--handoff-cmd"),
             (escalate || escalation_reason.is_some(), "--escalate"),
         ];
         if let Some((_, opt)) = conflicts.into_iter().find(|(present, _)| *present) {
             return Err(tr(lang, "cli.asyncConflict").replace("{opt}", opt));
+        }
+    }
+    if !whats_next {
+        if handoff_prompt.is_some() {
+            return Err(
+                tr(lang, "cli.handoffRequiresWhatsNext").replace("{opt}", "--handoff-prompt")
+            );
+        }
+        if handoff_cmd.is_some() {
+            return Err(tr(lang, "cli.handoffRequiresWhatsNext").replace("{opt}", "--handoff-cmd"));
         }
     }
     crate::daemon::away::validate_escalation_reason(escalation_reason.as_deref(), lang)?;
@@ -274,6 +328,10 @@ pub(super) fn parse_ask_with_input(
             is_async: false,
             whats_next: true,
             whats_next_options: lead_options,
+            whats_next_handoff: crate::models::WhatsNextHandoff::normalized(
+                handoff_prompt,
+                handoff_cmd,
+            ),
             escalate,
             escalation_reason,
         });
@@ -310,6 +368,7 @@ pub(super) fn parse_ask_with_input(
         is_async,
         whats_next: false,
         whats_next_options: Vec::new(),
+        whats_next_handoff: None,
         escalate,
         escalation_reason,
     })
@@ -976,5 +1035,37 @@ mod tests {
         assert_eq!(p.whats_next_options.len(), 1);
         // A bare flag with no content is still an error: there is nothing to ask.
         assert!(pa(&v(&["--escalate"])).is_err());
+    }
+
+    #[test]
+    fn handoff_flags_parse_with_whats_next_and_reject_invalid_forms() {
+        let p = pa(&v(&[
+            "--whats-next",
+            "Phase 1 done",
+            "--handoff-prompt",
+            "Continue Phase 2",
+            "--handoff-cmd=codex exec next",
+        ]))
+        .unwrap();
+        assert!(p.whats_next);
+        assert_eq!(
+            p.whats_next_handoff,
+            Some(crate::models::WhatsNextHandoff {
+                prompt: Some("Continue Phase 2".into()),
+                cmd: Some("codex exec next".into()),
+            })
+        );
+
+        let err = pa(&v(&["Q?", "--handoff-prompt", "Next"])).unwrap_err();
+        assert!(err.contains("--whats-next"), "{err}");
+
+        let err = pa(&v(&["--whats-next", "--handoff-cmd", "   "])).unwrap_err();
+        assert!(err.contains("--handoff-cmd"), "{err}");
+
+        let err = pa(&v(&["--whats-next", "--handoff-prompt= "])).unwrap_err();
+        assert!(err.contains("--handoff-prompt"), "{err}");
+
+        let err = pa(&v(&["--no-reply", "hi", "--handoff-cmd", "echo x"])).unwrap_err();
+        assert!(err.contains("--handoff-cmd"), "{err}");
     }
 }

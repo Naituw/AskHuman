@@ -1425,6 +1425,7 @@ mod tests {
                 stdout: "answer".into(),
                 stderr: None,
                 exit_code: 0,
+                whats_next_handoff_approved: false,
             },
             request_id: "answered".into(),
             finished_at: Instant::now(),

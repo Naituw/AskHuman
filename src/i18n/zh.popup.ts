@@ -465,6 +465,11 @@ export default {
       returnToQuestion: "回到输入框所在问题",
     },
     recommended: "推荐",
+    whatsNextHandoff: {
+      badge: "新会话",
+      cmdPrefix: "启动命令：",
+      promptPrefix: "交接提示：",
+    },
     permissionReason: "理由：",
     prefixLevel: "前缀档位",
     resetPrefixLevel: "重置",

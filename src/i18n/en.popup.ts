@@ -467,6 +467,11 @@ export default {
       returnToQuestion: "Return to the editor's question",
     },
     recommended: "Recommended",
+    whatsNextHandoff: {
+      badge: "New session",
+      cmdPrefix: "Runs: ",
+      promptPrefix: "Handoff: ",
+    },
     permissionReason: "Reason:",
     prefixLevel: "Prefix scope",
     resetPrefixLevel: "Reset",
