@@ -273,4 +273,90 @@ exec "$@"
         tmux_session(&mut command, None, None);
         assert_eq!(command.get_args().next().unwrap(), "new-session");
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rex_terminal_routes_availability_open_and_test_without_tmux_or_display() {
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "rex_terminal_routes_availability_open_and_test_without_tmux_or_display",
+            );
+        }
+        let home = testutil::throwaway_home();
+        let bin = home.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        std::env::set_var("PATH", &bin);
+        std::env::remove_var("DISPLAY");
+        std::env::remove_var("WAYLAND_DISPLAY");
+
+        assert!(!terminal_available_for(
+            crate::config::AgentTaskTerminal::Rex
+        ));
+
+        let log = home.join("rex.log");
+        tool(
+            &bin.join("rex"),
+            &format!(
+                r#"#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> '{}'
+if [ "$1" = "session" ] && [ "$2" = "ls" ]; then
+  printf '{{"sessions":[]}}'
+  exit 0
+fi
+if [ "$1" = "session" ] && [ "$2" = "new" ]; then
+  printf '{{"session_id":"session:fake","initial_windows":[{{"window_id":"window:fake","block_ids":["block:fake"]}}]}}'
+  exit 0
+fi
+if [ "$1" = "client" ] && [ "$2" = "ls" ]; then
+  printf '{{"clients":[]}}'
+  exit 0
+fi
+exit 0
+"#,
+                log.display()
+            ),
+        );
+        // Ensure tmux is NOT present in PATH; Rex must work standalone.
+        assert!(!terminal_available_for(
+            crate::config::AgentTaskTerminal::System
+        ));
+        assert!(terminal_available_for(
+            crate::config::AgentTaskTerminal::Rex
+        ));
+
+        let mut cfg = crate::config::AppConfig::default();
+        cfg.agent_tasks.terminal = crate::config::AgentTaskTerminal::Rex;
+        cfg.agent_tasks.rex_session_mode = crate::config::RexSessionMode::PerTask;
+        cfg.save_to(&paths::config_file()).unwrap();
+        assert!(terminal_available());
+
+        let record = LaunchRecord::new(
+            LaunchSource {
+                channel: "ios".into(),
+                target: "phone".into(),
+            },
+            &home,
+            AgentKind::Codex,
+            LaunchPermission::AgentDefault,
+            "linux rex remote task",
+            LaunchMode::New,
+            "/example/codex".into(),
+        )
+        .unwrap();
+        assert_eq!(open_terminal_named(&record).unwrap(), "Rex");
+        let calls = fs::read_to_string(&log).unwrap();
+        assert!(calls.contains("session new"), "calls: {calls}");
+        assert!(calls.contains("__agent-launch"), "calls: {calls}");
+
+        fs::write(&log, b"").unwrap();
+        test_terminal().unwrap();
+        let test_calls = fs::read_to_string(&log).unwrap();
+        assert!(test_calls.contains("session new"), "calls: {test_calls}");
+        assert!(
+            test_calls.contains("AskHuman Rex terminal test succeeded"),
+            "calls: {test_calls}"
+        );
+    }
 }

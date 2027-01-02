@@ -1156,13 +1156,19 @@ pub fn terminal_available() -> bool {
 }
 
 #[cfg(target_os = "linux")]
-pub fn terminal_available_for(_terminal: crate::config::AgentTaskTerminal) -> bool {
-    terminal_available()
+pub fn terminal_available_for(terminal: crate::config::AgentTaskTerminal) -> bool {
+    match terminal {
+        crate::config::AgentTaskTerminal::System => linux::resolve().is_some(),
+        crate::config::AgentTaskTerminal::Rex => crate::integrations::rex::is_available(),
+    }
 }
 
 #[cfg(target_os = "linux")]
 pub fn terminal_available() -> bool {
-    linux::resolve().is_some()
+    let terminal = crate::config::AppConfig::load_without_secrets()
+        .agent_tasks
+        .terminal;
+    terminal_available_for(terminal)
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
@@ -1261,6 +1267,12 @@ fn test_windows_terminal_in_console() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 pub fn test_terminal() -> Result<()> {
+    let terminal = crate::config::AppConfig::load_without_secrets()
+        .agent_tasks
+        .terminal;
+    if terminal == crate::config::AgentTaskTerminal::Rex {
+        return crate::integrations::rex::test_terminal();
+    }
     linux::open(None).map(|_| ())
 }
 
@@ -1963,7 +1975,7 @@ fn terminal_launch_script(supports_new_tab: bool, focus: bool) -> &'static str {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 pub(super) fn rex_launch_focus(record: &LaunchRecord) -> crate::integrations::rex::RexLaunchFocus {
     use crate::integrations::rex::RexLaunchFocus;
     if record.launch_mode == LaunchMode::Test {
@@ -2086,6 +2098,15 @@ pub(crate) fn terminal_helper_command(askhuman_executable: &str, launch_id: &str
 
 #[cfg(target_os = "linux")]
 pub fn open_terminal_named(record: &LaunchRecord) -> Result<&'static str> {
+    let agent_tasks = crate::config::AppConfig::load_without_secrets().agent_tasks;
+    if agent_tasks.terminal == crate::config::AgentTaskTerminal::Rex {
+        crate::integrations::rex::open_task_terminal(
+            record,
+            agent_tasks.rex_session_mode,
+            rex_launch_focus(record),
+        )?;
+        return Ok("Rex");
+    }
     linux::open(Some(record))
 }
 

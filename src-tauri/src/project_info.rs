@@ -130,7 +130,7 @@ pub fn open_terminal(path: &Path) -> Result<(), String> {
     if !path.is_absolute() || !path.is_dir() {
         return Err("directory is unavailable".into());
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         if crate::config::AppConfig::load_without_secrets()
             .agent_tasks
