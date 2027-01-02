@@ -470,14 +470,10 @@ pub struct WhatsNextSpec {
     /// tasks. NEVER include an end, stop, or no-more-work option: AskHuman adds the ending choice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<Vec<AskOption>>,
-    /// Optional prompt for a fresh follow-up session launched in the same Rex tab when the human
-    /// chooses "Approve & Hand Off". Supplying `handoff_prompt` or `handoff_cmd` adds the
-    /// "Approve & Hand Off" terminal option alongside "End this turn".
+    /// Fresh-session prompt for Approve & Hand Off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff_prompt: Option<String>,
-    /// Optional command to launch the fresh follow-up session in the same Rex tab when the human
-    /// chooses "Approve & Hand Off". When omitted and `handoff_prompt` is set, AskHuman starts a
-    /// fresh session of the calling Agent CLI with `handoff_prompt`.
+    /// Launch command for Approve & Hand Off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff_cmd: Option<String>,
 }
@@ -3056,8 +3052,9 @@ mod tests {
         // them and measured 8542 with `claim`, `release`, `note` and `ask_later` in it (D3, D4, D20),
         // which was still below where the four tools left it. `set_session_title` (a separate line of
         // work) is 1851 bytes of the 10529 the catalog measures with it; the budget leaves about 2% of
-        // room.
-        const BUDGET: usize = 10750;
+        // room. `whats_next.handoff_prompt` and `whats_next.handoff_cmd` bring the catalog to 10931
+        // bytes, so the budget is raised intentionally to 11000.
+        const BUDGET: usize = 11000;
         let mut server = AskServer::with_features(false, true);
         server.configure_collaboration(true);
         let enabled = listed_tools_size(&server);

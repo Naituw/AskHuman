@@ -418,7 +418,7 @@ pub(crate) fn launch_handoff(req: HandoffExecutionRequest) -> Result<HandoffLaun
         let kind = req.agent_kind.ok_or_else(|| {
             anyhow!("handoff_prompt without handoff_cmd requires a known calling agent")
         })?;
-        let record = crate::integrations::agent_launch::create_record(
+        let record = crate::integrations::agent_launch::create_record_with_workspace_trust(
             crate::integrations::agent_launch::LaunchSource {
                 channel: "whats_next_handoff".into(),
                 target: req.request_id.clone(),
@@ -427,6 +427,11 @@ pub(crate) fn launch_handoff(req: HandoffExecutionRequest) -> Result<HandoffLaun
             kind,
             crate::integrations::agent_launch::LaunchPermission::AgentDefault,
             text,
+            &[],
+            &[],
+            &crate::agents::model_catalog::ModelChoice::default(),
+            false,
+            false,
         )?;
         build_handoff_command_argv(None, None, Some((&record.askhuman_executable, &record.id)))?
     } else {
