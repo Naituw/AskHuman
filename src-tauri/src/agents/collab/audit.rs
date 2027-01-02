@@ -142,6 +142,29 @@ impl PeerAuditStore {
             .take(limit.min(200))
             .collect())
     }
+
+    /// Deduplicated `(kind, session_id)` pairs seen across stored collaboration audit entries,
+    /// used to resolve evicted session prefixes fail-closed for `CollabAction::History`.
+    pub fn known_sessions(&self) -> Vec<(Option<crate::agents::AgentKind>, String)> {
+        let Ok(rows) = load(&self.0.lock().unwrap().path) else {
+            return Vec::new();
+        };
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for row in rows {
+            if let Some(from_id) = row.from_session_id.filter(|s| !s.trim().is_empty()) {
+                if seen.insert((row.from_kind, from_id.clone())) {
+                    out.push((row.from_kind, from_id));
+                }
+            }
+            if !row.to_session_id.trim().is_empty()
+                && seen.insert((Some(row.to_kind), row.to_session_id.clone()))
+            {
+                out.push((Some(row.to_kind), row.to_session_id));
+            }
+        }
+        out
+    }
 }
 
 #[cfg(test)]

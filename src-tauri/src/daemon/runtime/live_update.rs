@@ -284,7 +284,8 @@ impl Runtime {
             &collab::checkpoint_notices(state),
         )?;
         self.store
-            .set_metadata("collab_pending_pointers", &collab::pending_pointers(state))
+            .set_metadata("collab_pending_pointers", &collab::pending_pointers(state))?;
+        state.rex_docks.checkpoint(&self.store)
     }
 
     pub(super) fn restore_handoff_state(&self, state: &ServerState) -> Result<()> {
@@ -317,7 +318,7 @@ impl Runtime {
             self.store
                 .set_metadata("collab_notices_checkpoint", &Option::<()>::None)?;
         }
-        Ok(())
+        state.rex_docks.restore(&self.store)
     }
 
     pub async fn restore(self: &Arc<Self>, state: &Arc<ServerState>) -> Result<()> {
@@ -1623,7 +1624,7 @@ impl Runtime {
                 continue;
             };
             let popup_available = popup
-                || (config.channels.auto_activation
+                || (config.channels.auto_activation()
                     && mac_admitted(state, &entry.request_id).await);
             let candidates = confirm_im_candidates(&entry, state, &config, popup_available);
             let retry: Vec<_> = candidates
@@ -1647,6 +1648,7 @@ impl Runtime {
             "antigravity_tree_checkpoint",
             "collab_notices_checkpoint",
             "collab_pending_pointers",
+            "rex_docks_checkpoint",
         ] {
             if let Err(error) = self.store.set_metadata(key, &Option::<()>::None) {
                 log(&format!("cannot discard {key}: {error}"));

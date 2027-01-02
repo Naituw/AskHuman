@@ -592,6 +592,7 @@ const thumbs = computed(() => {
         :source="entry.message.text"
         :base-directory="baseDirectory"
         :remote="!!remote"
+        :host-id="remote?.hostId ?? null"
       />
       <pre v-else-if="entry.message.text" class="plain-body" data-find-seg="message">{{ entry.message.text }}</pre>
 
@@ -637,6 +638,7 @@ const thumbs = computed(() => {
         :source="q.message"
         :base-directory="baseDirectory"
         :remote="!!remote"
+        :host-id="remote?.hostId ?? null"
       />
       <pre v-else-if="q.message" class="plain-body">{{ q.message }}</pre>
 

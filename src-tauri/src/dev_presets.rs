@@ -7,10 +7,12 @@
 //! See `docs/specs/dev-instance-parallel.md` §7.2.
 
 use crate::config::{AppConfig, ChannelsConfig};
+use crate::config_store;
 use crate::dev_instance;
+use crate::file_lock::FileLock;
 use crate::paths;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -89,9 +91,9 @@ fn ensure_presets_dir() -> std::io::Result<()> {
     Ok(())
 }
 
-fn lock_presets() -> Option<crate::file_lock::FileLock> {
-    let _ = ensure_presets_dir();
-    crate::file_lock::FileLock::exclusive(&lock_path()).ok()
+fn lock_presets() -> Result<FileLock, String> {
+    ensure_presets_dir().map_err(|e| e.to_string())?;
+    FileLock::exclusive(&lock_path()).map_err(|e| e.to_string())
 }
 
 fn read_index() -> PresetIndex {
@@ -192,28 +194,6 @@ pub fn extract_configured_channels(cfg: &AppConfig) -> Result<ChannelsConfig, St
     Ok(out)
 }
 
-fn channel_overlap(a: &ChannelsConfig, b: &ChannelsConfig) -> Vec<&'static str> {
-    let mut out = Vec::new();
-    for id in configured_channel_ids(a) {
-        if configured_channel_ids(b).contains(&id) {
-            out.push(id);
-        }
-    }
-    out
-}
-
-fn merge_channels(dst: &mut ChannelsConfig, src: &ChannelsConfig) {
-    for id in configured_channel_ids(src) {
-        match id {
-            "telegram" => dst.telegram = src.telegram.clone(),
-            "dingding" => dst.dingding = src.dingding.clone(),
-            "feishu" => dst.feishu = src.feishu.clone(),
-            "slack" => dst.slack = src.slack.clone(),
-            _ => {}
-        }
-    }
-}
-
 fn load_preset_body(name: &str) -> Result<PresetBody, String> {
     let path = preset_file_path(name);
     let bytes = std::fs::read(&path).map_err(|e| format!("preset '{name}' not found: {e}"))?;
@@ -254,7 +234,7 @@ fn write_meta(home: &Path, meta: &DevMeta) -> Result<(), String> {
 /// Save preset from a channels fragment (from-instance or constructed).
 pub fn save_preset(name: &str, channels: ChannelsConfig) -> Result<(), String> {
     validate_preset_name(name)?;
-    let _lock = lock_presets();
+    let _lock = lock_presets()?;
     save_preset_body(name, &PresetBody { channels })?;
     let mut index = read_index();
     index
@@ -269,8 +249,10 @@ pub fn save_preset(name: &str, channels: ChannelsConfig) -> Result<(), String> {
     Ok(())
 }
 
-pub fn list_presets() -> Vec<(String, Option<PresetLease>, Vec<&'static str>)> {
-    let _lock = lock_presets();
+pub type ListedPreset = (String, Option<PresetLease>, Vec<&'static str>);
+
+pub fn list_presets() -> Result<Vec<ListedPreset>, String> {
+    let _lock = lock_presets()?;
     let index = read_index();
     let mut out = Vec::new();
     for (name, entry) in index.presets {
@@ -280,11 +262,11 @@ pub fn list_presets() -> Vec<(String, Option<PresetLease>, Vec<&'static str>)> {
         let lease = entry.lease.filter(lease_is_live);
         out.push((name, lease, channels));
     }
-    out
+    Ok(out)
 }
 
 pub fn show_preset(name: &str) -> Result<(PresetBody, Option<PresetLease>), String> {
-    let _lock = lock_presets();
+    let _lock = lock_presets()?;
     let body = load_preset_body(name)?;
     let index = read_index();
     let lease = index
@@ -297,7 +279,7 @@ pub fn show_preset(name: &str) -> Result<(PresetBody, Option<PresetLease>), Stri
 
 pub fn release_lease(name: &str) -> Result<(), String> {
     validate_preset_name(name)?;
-    let _lock = lock_presets();
+    let _lock = lock_presets()?;
     let mut index = read_index();
     if let Some(entry) = index.presets.get_mut(name) {
         entry.lease = None;
@@ -310,7 +292,7 @@ pub fn release_lease(name: &str) -> Result<(), String> {
 
 pub fn remove_preset(name: &str, force: bool) -> Result<(), String> {
     validate_preset_name(name)?;
-    let _lock = lock_presets();
+    let _lock = lock_presets()?;
     let mut index = read_index();
     let Some(entry) = index.presets.get(name) else {
         return Err(format!("preset '{name}' not found"));
@@ -343,25 +325,35 @@ pub fn apply_presets_to_instance(
         validate_preset_name(n)?;
     }
 
-    let _lock = lock_presets();
-    let mut index = read_index();
+    let _lock = lock_presets()?;
+    let dest = home.join("config.json");
+    let _config_lock =
+        FileLock::exclusive(&dest.with_extension("lock")).map_err(|e| e.to_string())?;
+    let mut after_raw = config_store::read_raw_strict_at(&dest).map_err(|e| e.to_string())?;
+    config_store::decode_strict(&after_raw)?;
 
-    // Load bodies and check channel overlap across selected presets.
-    let mut merged = ChannelsConfig::default();
-    let mut bodies: Vec<(String, PresetBody)> = Vec::new();
+    let mut selected = BTreeSet::new();
     for name in preset_names {
         let body = load_preset_body(name)?;
-        let overlap = channel_overlap(&merged, &body.channels);
-        if !overlap.is_empty() {
-            return Err(format!(
-                "channel conflict across presets: {} (same channel in multiple --preset)",
-                overlap.join(", ")
-            ));
+        let ids = configured_channel_ids(&body.channels);
+        let mut channels = serde_json::to_value(body.channels).map_err(|e| e.to_string())?;
+        for id in ids {
+            if !selected.insert(id) {
+                return Err(format!(
+                    "channel conflict across presets: {id} (same channel in multiple --preset)"
+                ));
+            }
+            config_store::replace_section_raw(
+                &mut after_raw,
+                &format!("channels.{id}"),
+                channels[id].take(),
+            );
         }
-        merge_channels(&mut merged, &body.channels);
-        bodies.push((name.clone(), body));
     }
+    config_store::decode_strict(&after_raw)?;
 
+    let previous = read_index();
+    let mut index = previous.clone();
     let root_str = worktree_root
         .canonicalize()
         .unwrap_or_else(|_| worktree_root.to_path_buf())
@@ -405,16 +397,12 @@ pub fn apply_presets_to_instance(
     }
     write_index(&index)?;
 
-    // Materialise into instance config.
-    let cfg_path = home.join("config.json");
-    let mut cfg = if cfg_path.exists() {
-        AppConfig::load_from(&cfg_path)
-    } else {
-        AppConfig::default()
-    };
-    merge_channels(&mut cfg.channels, &merged);
-    // Instance mode: secrets stay plaintext in config (no keychain).
-    cfg.save_to(&cfg_path).map_err(|e| e.to_string())?;
+    // Dev instances have no keychain. Keep preset credentials in the selected channel only.
+    if let Err(error) = config_store::write_raw_to(&dest, &after_raw) {
+        write_index(&previous)
+            .map_err(|restore| format!("{error}. Failed to restore preset leases: {restore}"))?;
+        return Err(error.to_string());
+    }
 
     let mut meta = read_meta(home);
     for name in preset_names {
@@ -424,13 +412,12 @@ pub fn apply_presets_to_instance(
     }
     write_meta(home, &meta)?;
 
-    let _ = bodies;
     Ok(preset_names.to_vec())
 }
 
 /// Release any leases held by this worktree (on disable).
 pub fn release_leases_for_worktree(worktree_root: &Path) -> Result<Vec<String>, String> {
-    let _lock = lock_presets();
+    let _lock = lock_presets()?;
     let root_str = worktree_root
         .canonicalize()
         .unwrap_or_else(|_| worktree_root.to_path_buf())
@@ -527,6 +514,77 @@ mod tests {
         let redacted = redact_channels(&ch);
         assert_eq!(redacted["ios"]["password"], "***");
         assert_eq!(redacted["ios"]["host"], "broker.example");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sparse_preset_application_validates_config_before_claiming_a_lease() {
+        use crate::development::routing::{self, Fixture};
+        use crate::onboarding::testutil;
+        use serde_json::json;
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "sparse_preset_application_validates_config_before_claiming_a_lease",
+            );
+        }
+        let account = testutil::throwaway_home();
+        // Presets follow the account even when the instance itself is isolated.
+        let mut target = routing::inherited().unwrap().unwrap();
+        target.version = 2;
+        target.fixture = Some(Fixture {
+            version: 2,
+            account_home: account.clone(),
+        });
+        std::env::set_var(routing::TARGET_ENV, serde_json::to_string(&target).unwrap());
+        assert!(presets_dir().starts_with(&account));
+        let mut channels = ChannelsConfig::default();
+        channels.telegram.chat_id = "new".into();
+        channels.telegram.bot_token = "sample".into();
+        let replacement = json!(channels.telegram);
+        save_preset("example", channels).unwrap();
+        let root = account.join("first");
+        let marker = crate::development::workspace::path(&root);
+        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        std::fs::write(marker, "{}").unwrap();
+        let home = root.join("home");
+        let path = home.join("config.json");
+        let mut raw = json!({
+            "future":1, "general":{"future":2,"quickReplies":[]},
+            "channels":{"future":3,"popup":{"enabled":false},"ios":{"macIcon":"mac-mini"},
+                "slack":{"userId":"other"},"telegram":{"chatId":"old","obsolete":true}}
+        });
+        config_store::write_raw_to(&path, &raw).unwrap();
+        let names = vec!["example".to_owned()];
+        apply_presets_to_instance(&root, &home, &names, false).unwrap();
+        raw["channels"]["telegram"] = replacement;
+        assert_eq!(config_store::read_raw_strict_at(&path).unwrap(), raw);
+        assert_eq!(read_meta(&home).applied_presets, names);
+        let index = std::fs::read(index_path()).unwrap();
+        let other = account.join("second");
+        std::fs::create_dir_all(&other).unwrap();
+        for invalid in ["{", r#"{"channels":{"telegram":{"enabled":42}}}"#] {
+            std::fs::write(other.join("config.json"), invalid).unwrap();
+            assert!(apply_presets_to_instance(&other, &other, &names, true).is_err());
+            assert_eq!(std::fs::read(index_path()).unwrap(), index);
+            assert!(!meta_path(&other).exists());
+            assert_eq!(
+                std::fs::read_to_string(other.join("config.json")).unwrap(),
+                invalid
+            );
+        }
+
+        std::fs::write(other.join("config.json"), "{}").unwrap();
+        std::fs::write(preset_file_path("example"), "{").unwrap();
+        assert!(apply_presets_to_instance(&other, &other, &names, true).is_err());
+        assert_eq!(std::fs::read(index_path()).unwrap(), index);
+        assert!(!meta_path(&other).exists());
+
+        std::fs::remove_file(lock_path()).unwrap();
+        std::fs::create_dir(lock_path()).unwrap();
+        assert!(list_presets().is_err());
+        assert!(release_lease("example").is_err());
+        assert_eq!(std::fs::read(index_path()).unwrap(), index);
     }
 
     #[test]

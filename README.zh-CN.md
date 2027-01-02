@@ -28,7 +28,7 @@ AskHuman 是你与 Agent 之间的 human-in-the-loop 界面。Agent 需要你做
 
 同一个请求会送达你开启的各个渠道。你可以在手机 App、钉钉、飞书、Telegram 或 Slack 里作答，先回答的为准。你还可以查看 Agent 的进展、给运行中的会话发消息、新建任务。
 
-**多设备互联**可以把多台 macOS、Windows 和 Linux 设备上的提问汇总到同一个收件箱。已配对设备之间的消息采用端到端加密。关联设备或连接 Android 设备需要 MQTT Broker。iPhone 也可以通过同一 Wi-Fi 或私有网络使用**直连模式**，无需 Broker。
+**多设备互联**可以把多台 macOS、Windows 和 Linux 设备上的提问汇总到同一个收件箱。已配对设备之间的消息采用端到端加密。iPhone 和 Android 均可在同一 Wi-Fi 或私有网络下使用免 Broker 的**直连模式**，也可使用 MQTT Broker 跨网连接（前台同局域网自动协商加密直连加速，离开局域网时回退 Broker）；多台电脑之间的**关联设备**需要使用 MQTT Broker。
 
 <p align="center">
   <img src="assets/overview.webp" alt="AskHuman 连接 Agent 与人：Agent 的一次命令调用，送达 AskHuman 窗口与各聊天软件" width="900">

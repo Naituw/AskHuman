@@ -73,6 +73,7 @@ beforeEach(() => {
   );
   api.context.mockReturnValue({
     config,
+    acceptExternalValue: (path: string, value: unknown) => Object.assign(config.value.antigravityDesktop, { [path.split(".")[1]]: value }),
     persist: api.persist,
     modeBusy: ref({ antigravity: false }),
   });

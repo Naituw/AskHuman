@@ -3,7 +3,7 @@
 // the limits of the window live in a single place: a place it may not show resolves to the nearest
 // one it may, and becomes reachable again if the restriction lifts.
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch, type Ref, type WritableComputedRef } from "vue";
-import { supportsAgentTasks } from "../../lib/platform";
+import { isMac, supportsAgentTasks } from "../../lib/platform";
 import {
   limitRoute,
   OVERVIEW_ROUTE,
@@ -32,6 +32,7 @@ export function useSettingsRoute(
   const limits = computed<NavLimits>(() => ({
     everydayIntegrationsReadOnly: everydayIntegrationsReadOnly.value,
     supportsAgentTasks,
+    supportsTodoSync: isMac && !everydayIntegrationsReadOnly.value,
   }));
   const route: WritableComputedRef<SettingsRoute> = computed({
     get: () => limitRoute(requested.value.route, limits.value),

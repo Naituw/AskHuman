@@ -434,6 +434,7 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
       mocks.emitTauri("agents-updated", []);
       await flushPromises();
       expect(w.get(".ws-head-title").text()).toBe("Studio work");
+      expect(w.getComponent(SidebarHead).props("hostFilter")).toBe("all");
       expect(w.find('[data-testid="remote-host-offline-banner"]').exists()).toBe(false);
     } finally {
       history.replaceState(null, "", previous);
@@ -757,7 +758,7 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     mocks.emitTauri("agents-updated", [localSession]);
     await flushPromises();
     expect(w.find('[data-testid="sidebar-reveal"]').exists()).toBe(false);
-    expect(w.getComponent(SidebarHead).props("hostFilter")).toBe(targetHost);
+    expect(w.getComponent(SidebarHead).props("hostFilter")).toBe("all");
     expect(w.get<HTMLTextAreaElement>("#nt-input").element.value).toBe("Keep this draft");
     await w.get('[data-testid="new-task-close"]').trigger("click");
     if (selected) expect(w.get(".ws-head-title").text()).toBe("Local work");
@@ -768,11 +769,15 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     wrappers.push(w);
     await flushPromises();
     mocks.emitV7({ event: "consoleState", hosts: sampleHosts() });
-    mocks.emitTauri("agents-updated", [localSession, { ...localSession, sessionId: "idle", title: "Idle work", state: "idle" }]);
+    mocks.emitTauri("agents-updated", [
+      localSession,
+      { ...localSession, sessionId: "idle", title: "Idle work", state: "idle", parentSessionId: localSession.sessionId, supervisorSessionId: localSession.sessionId },
+    ]);
     await w.get('[data-testid="console-filter"]').trigger("click");
     document.querySelector<HTMLButtonElement>('[data-filter="idle"]')!.click();
     mocks.emitTauri("agents-goto", { targetHost: "local" });
     await flushPromises();
+    expect(w.getComponent(SidebarHead).props("hostFilter")).toBe("all");
     expect(w.get(".sess.selected").text()).toContain("Idle work");
     expect(w.get(".ws-head-title").text()).toBe("Idle work");
   });
@@ -793,13 +798,16 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     mocks.emitTauri("agents-goto", { targetHost: "mac-a" });
     await flushPromises();
     expect(w.find('[data-testid="sidebar-reveal"]').exists()).toBe(false);
-    expect(w.get(".sess.selected").text()).toContain("Studio work");
+    expect(w.getComponent(SidebarHead).props("hostFilter")).toBe("all");
+    expect(w.findAll(".sess")).toHaveLength(3);
+    expect(w.get(".sess.selected.located").text()).toContain("Studio work");
     expect(w.get(".ws-head-title").text()).toBe("Studio work");
 
     mocks.emitTauri("agents-goto", { targetHost: "local" });
     await flushPromises();
-    expect(w.getComponent(SidebarHead).props("hostFilter")).toBe("local");
-    expect(w.findAll(".sess")).toHaveLength(1);
+    expect(w.getComponent(SidebarHead).props("hostFilter")).toBe("all");
+    expect(w.findAll(".sess")).toHaveLength(3);
+    expect(w.get(".sess.selected").text()).toContain("Local work");
     expect(w.get(".ws-head-title").text()).toBe("Local work");
 
     const hosts = sampleHosts();
@@ -807,31 +815,99 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     mocks.emitV7({ event: "consoleState", hosts });
     mocks.emitTauri("agents-goto", { targetHost: "mac-a" });
     await flushPromises();
+    expect(w.getComponent(SidebarHead).props("hostFilter")).toBe("all");
     expect(w.find(".ws-head-title").exists()).toBe(false);
+    expect(w.findAll(".sess")).toHaveLength(2);
+
+    // Subsequent refreshes while mac-a stays empty must not fall back to another device.
+    mocks.emitTauri("agents-updated", [localSession]);
+    mocks.emitV7({ event: "consoleState", hosts });
+    await flushPromises();
+    expect(w.find(".ws-head-title").exists()).toBe(false);
+
+    // Once a session appears on mac-a, the pending host jump selects and locates it.
+    mocks.emitV7({ event: "consoleState", hosts: sampleHosts() });
+    await flushPromises();
+    expect(w.get(".ws-head-title").text()).toBe("Studio work");
+    expect(w.get(".sess.selected.located").text()).toContain("Studio work");
   });
+
+  it("does not fall back to remote sessions when opening an empty local host target", async () => {
+    const previous = window.location.href;
+    try {
+      history.replaceState(null, "", "?targetHost=local");
+      const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
+      wrappers.push(w);
+      await flushPromises();
+      mocks.emitTauri("agents-updated", []);
+      mocks.emitV7({ event: "consoleState", hosts: sampleHosts() });
+      await flushPromises();
+      expect(w.getComponent(SidebarHead).props("hostFilter")).toBe("all");
+      expect(w.find(".ws-head-title").exists()).toBe(false);
+      expect(w.findAll(".sess")).toHaveLength(2);
+    } finally {
+      history.replaceState(null, "", previous);
+    }
+  });
+
+  it.each(["disabled", "subscribe failed"] as const)(
+    "clears a prior local selection when v7 %s during a pending remote host-only jump",
+    async (failure) => {
+      let finishV7!: (value: DesktopV7Client | null) => void;
+      let rejectSubscribe!: (reason: Error) => void;
+      if (failure === "disabled") {
+        vi.mocked(connectDesktopV7).mockReturnValueOnce(new Promise(resolve => { finishV7 = resolve; }));
+      } else {
+        mocks.sendV7.mockImplementationOnce(() => new Promise((_, reject) => { rejectSubscribe = reject; }));
+      }
+      const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
+      wrappers.push(w);
+      await flushPromises();
+      mocks.emitTauri("agents-updated", [localSession]);
+      await flushPromises();
+      expect(w.get(".ws-head-title").text()).toBe("Local work");
+
+      // Trigger a remote host-only jump before hosts settle; loading spinner appears.
+      mocks.emitTauri("agents-goto", { targetHost: "mac-a" });
+      await flushPromises();
+      expect(w.find(".ws-main .ws-spinner").exists()).toBe(true);
+
+      // v7 fails or schedules reconnect -> hosts settle, clearing the stale local selection.
+      if (failure === "disabled") finishV7(null);
+      else rejectSubscribe(new Error("subscription failed"));
+      await flushPromises();
+      expect(w.find(".ws-main .ws-spinner").exists()).toBe(false);
+      expect(w.getComponent(SidebarHead).props("hostFilter")).toBe("all");
+      expect(w.find(".ws-head-title").exists()).toBe(false);
+    },
+  );
 
   it.each([
     ["?targetHost=local", "local", "Local work"],
-    ["?targetHost=local&session=s-same", "all", "Local work"],
+    ["?targetHost=local&session=s-same", "local", "Local work"],
     ["?targetHost=mac-a", "mac-a", "Studio work"],
+    ["?targetHost=mac-a&session=s-same", "mac-a", "Studio work"],
   ])(
-    "waits for the targeted snapshot on opening %s", async (search, expected, title) => {
+    "waits for the targeted snapshot on opening %s", async (search, target, title) => {
       const previous = window.location.href;
       try {
         history.replaceState(null, "", search);
         const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
         wrappers.push(w);
         await flushPromises();
-        expect(w.getComponent(SidebarHead).props("hostFilter")).toBe(expected);
+        expect(w.getComponent(SidebarHead).props("hostFilter")).toBe("all");
         const local = () => mocks.emitTauri("agents-updated", [localSession]);
         const remote = () => mocks.emitV7({ event: "consoleState", hosts: sampleHosts() });
-        const [first, second] = expected === "mac-a" ? [local, remote] : [remote, local];
+        const [first, second] = target === "mac-a" ? [local, remote] : [remote, local];
         first();
         await flushPromises();
         expect(w.find(".ws-head-title").exists()).toBe(false);
+        expect(w.find(".ws-main .ws-spinner").exists()).toBe(true);
         second();
         await flushPromises();
         expect(w.get(".ws-head-title").text()).toBe(title);
+        expect(w.getComponent(SidebarHead).props("hostFilter")).toBe("all");
+        expect(w.findAll(".sess")).toHaveLength(3);
       } finally {
         history.replaceState(null, "", previous);
       }
@@ -939,6 +1015,66 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     const note = w.get('[data-testid="cross-away-note"]').text();
     expect(note).toContain("Studio Mac");
     expect(note).toContain("Laptop Mac");
+  });
+
+  it("reopens live watch for a selected remote session after it revives from ended", async () => {
+    const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
+    wrappers.push(w);
+    await flushPromises();
+    mocks.emitTauri("agents-updated", []);
+    mocks.emitV7({
+      event: "consoleState",
+      hosts: sampleHosts({ state: "ended", canInterject: { ok: true } }),
+    });
+    await flushPromises();
+
+    const studioRow = w.findAll(".sess").find((r) => r.text().includes("Studio work"))!;
+    await studioRow.trigger("click");
+    await flushPromises();
+    const focusCalls = () => mocks.v7Sent.filter(
+      (op) => op.op === "consoleFocus" && op.targetHost === "mac-a" && op.agentKey === "claude:s-same",
+    );
+    const beforeRevive = focusCalls().length;
+    expect(beforeRevive).toBeGreaterThanOrEqual(1);
+    const gen1 = focusCalls()[beforeRevive - 1].generation as number;
+
+    // Gateway closes live watch while the remote session is ended.
+    mocks.emitV7({
+      event: "consoleDetail",
+      hostId: "mac-a",
+      agentKey: "claude:s-same",
+      generation: gen1,
+      closed: true,
+      frame: {},
+    });
+    // Staying ended must not churn consoleFocus.
+    mocks.emitV7({
+      event: "consoleState",
+      hosts: sampleHosts({ state: "ended", canInterject: { ok: true } }),
+    });
+    await flushPromises();
+    expect(focusCalls()).toHaveLength(beforeRevive);
+
+    // Waking the ended session transitions it to working and must automatically reopen live watch.
+    mocks.emitV7({
+      event: "consoleState",
+      hosts: sampleHosts({ state: "working", canInterject: { ok: true } }),
+    });
+    await flushPromises();
+    expect(focusCalls()).toHaveLength(beforeRevive + 1);
+    const gen2 = focusCalls()[beforeRevive].generation as number;
+    expect(gen2).toBeGreaterThan(gen1);
+
+    mocks.emitV7({
+      event: "consoleDetail",
+      hostId: "mac-a",
+      agentKey: "claude:s-same",
+      generation: gen2,
+      closed: false,
+      frame: { sessionId: "s-same", text: "RESUMED LIVE", steps: [], stepsOmitted: 0, todos: [] },
+    });
+    await flushPromises();
+    expect(w.text()).toContain("RESUMED LIVE");
   });
 
   describe("remote messages with attachments", () => {

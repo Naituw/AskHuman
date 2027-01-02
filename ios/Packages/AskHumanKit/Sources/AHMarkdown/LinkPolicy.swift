@@ -12,6 +12,8 @@ public enum LinkAction: Equatable, Sendable {
     case app
     /// A link to a todo (`askhuman://todo/<id>`): it opens inside the app, never in another one.
     case todo(String)
+    /// A link to an Agent session (`askhuman://agent/<kind>:<id>`): it opens inside the app, never in another one.
+    case agent(AgentRefLink.Target)
     /// Nothing to follow: no scheme, or one that runs script or reads local data instead of leading to an app.
     case ignore
 }
@@ -28,6 +30,9 @@ public enum LinkPolicy {
         // than being offered to another app.
         if TodoRef.isTodoTarget(url.absoluteString) {
             return TodoRef.id(of: url).map(LinkAction.todo) ?? .ignore
+        }
+        if AgentRefLink.isAgentTarget(url.absoluteString) {
+            return AgentRefLink.parseHref(url).map(LinkAction.agent) ?? .ignore
         }
         guard let scheme = url.scheme?.lowercased(), !scheme.isEmpty else { return .ignore }
         switch scheme {

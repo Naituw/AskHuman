@@ -10,8 +10,8 @@ import type {
 } from "../lib/types";
 
 const mocks = vi.hoisted(() => ({
-  entries: [] as unknown[],
-  projects: [] as unknown[],
+  entries: [] as HistoryEntry[],
+  projects: [] as ProjectInfo[],
   listeners: new Map<string, (event: { payload: unknown }) => void>(),
   titles: {} as Record<string, string>,
   timelines: {} as Record<string, unknown[]>,
@@ -33,11 +33,10 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 vi.mock("@tauri-apps/api/webviewWindow", () => ({ getCurrentWebviewWindow: () => ({ close: vi.fn(async () => {}) }) }));
 vi.mock("@crabnebula/tauri-plugin-drag", () => ({ startDrag: vi.fn(async () => {}) }));
-vi.mock("../lib/ipc", () => ({
+vi.mock("../lib/ipc", async () => ({
   clearAllHistory: vi.fn(async () => 0),
   deleteHistoryEntries: vi.fn(async () => 0),
-  getHistory: vi.fn(async () => mocks.entries),
-  getHistoryProjects: vi.fn(async () => mocks.projects),
+  ...(await import("./history/testHistoryAdapter")).createHistoryAdapter(() => mocks.entries, () => mocks.projects),
   historyInit: vi.fn(async () => ({ theme: "light", lang: "en", project: "", projectName: "" })),
   resolveHistorySessionTitles: vi.fn(async (requests: HistorySessionTitleRequest[]) =>
     requests.filter((r) => mocks.titles[r.sessionId]).map((r) => ({ token: r.token, title: mocks.titles[r.sessionId] })),

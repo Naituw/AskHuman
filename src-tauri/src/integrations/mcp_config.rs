@@ -25,8 +25,12 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// 各家配置中本 server 的名字（恒 `askhuman`，spec D15）。
+/// Server key used by Cursor, Claude Code, Codex, Grok, and DeepSeek Harness (also the legacy
+/// Antigravity key retired on install/upgrade/uninstall).
 pub const SERVER_NAME: &str = "askhuman";
+/// Server key in Antigravity's global `mcp_config.json`, kept identical to the previous plugin
+/// server name so existing `mcp(askhuman_mcp/*)` permission grants stay valid.
+pub const ANTIGRAVITY_SERVER_NAME: &str = "askhuman_mcp";
 /// 启动子命令（`AskHuman mcp`）。
 pub const ARG_MCP: &str = "mcp";
 /// Codex Code Mode 中必须由模型顶层直调的 MCP namespace。
@@ -63,7 +67,20 @@ pub const GROK_ASK_TOOL_TIMEOUT_SEC: i64 = 86400;
 /// Write the native timeoutSeconds field to allow extended human waits.
 pub const ANTIGRAVITY_TOOL_TIMEOUT_SEC: i64 = 86400;
 
-/// A bounded config edit used while the Antigravity rule transaction is reconciled.
+/// Status of Antigravity's global `mcp_config.json` entry (`mcpServers.askhuman_mcp`) and any
+/// legacy `mcpServers.askhuman` key.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct AntigravityConfigStatus {
+    /// `mcpServers.askhuman_mcp` is present.
+    pub installed: bool,
+    /// `mcpServers.askhuman_mcp` is present and matches the current command, args, timeout, and
+    /// eager/background tool configuration.
+    pub current: bool,
+    /// Legacy `mcpServers.askhuman` key is still present and should be cleaned up.
+    pub legacy_present: bool,
+}
+
+/// A bounded config edit used while Antigravity's plugin and global MCP config are reconciled.
 /// Comparisons protect ordinary external edits, not an atomic compare-and-swap against writers.
 pub(crate) struct PreparedAntigravityConfig {
     path: PathBuf,
@@ -107,22 +124,33 @@ impl PreparedAntigravityConfig {
         let value = validate_antigravity_json(before.as_deref().unwrap_or_default())
             .with_context(|| format!("MCP config: {}", path.display()))?;
         let after = if install {
-            json_entry_env(&value)?;
-            let timeout = JsonTimeout::TimeoutSeconds(ANTIGRAVITY_TOOL_TIMEOUT_SEC);
-            // A matching declarative config needs no publication, regardless of formatting.
-            if json_entry_matches(&value, command, timeout) {
+            antigravity_json_entry_env(&value)?;
+            let matches = antigravity_json_entry_matches(&value, command);
+            let legacy = legacy_antigravity_json_entry(&value).is_some();
+            // A matching declarative config with no legacy duplicate needs no publication,
+            // regardless of formatting.
+            if matches && !legacy {
                 before.clone()
+            } else if matches && legacy {
+                before
+                    .as_deref()
+                    .map(apply_remove_legacy_antigravity_json)
+                    .transpose()?
             } else {
-                Some(apply_install_json(
+                Some(apply_install_antigravity_json(
                     before.as_deref().unwrap_or_default(),
                     command,
-                    timeout,
                 )?)
             }
-        } else if json_entry(&value).is_none() {
+        } else if antigravity_json_entry(&value).is_none()
+            && legacy_antigravity_json_entry(&value).is_none()
+        {
             before.clone()
         } else {
-            before.as_deref().map(apply_uninstall_json).transpose()?
+            before
+                .as_deref()
+                .map(apply_uninstall_antigravity_json)
+                .transpose()?
         };
         Ok(Self {
             path,
@@ -185,7 +213,7 @@ fn write_antigravity_text(path: &Path, text: &str, expected: &Option<String>) ->
             // Preserve link semantics: automatic publication never replaces a linked config.
             if meta.file_type().is_symlink() {
                 return Err(anyhow!(
-                    "refusing to modify symlinked MCP config {}; link and target preserved; edit mcpServers.askhuman in your configuration manager's source (stow/chezmoi), or declare it in Home Manager and rebuild for Nix store targets; required fields: command=<absolute AskHuman path>, args=[\"mcp\"], timeoutSeconds=86400",
+                    "refusing to modify symlinked MCP config {}; link and target preserved; edit mcpServers.askhuman_mcp in your configuration manager's source (stow/chezmoi), or declare it in Home Manager and rebuild for Nix store targets; required fields: command=<absolute AskHuman path>, args=[\"mcp\"], timeoutSeconds=86400, tools={{\"ask\":{{\"eager\":true,\"background\":\"off\"}},\"show_last\":{{\"eager\":true}}}}",
                     path.display()
                 ));
             }
@@ -197,13 +225,13 @@ fn write_antigravity_text(path: &Path, text: &str, expected: &Option<String>) ->
             }
             if meta.uid() != unsafe { libc::geteuid() } {
                 return Err(anyhow!(
-                    "MCP config {} is not owned by the current user; ask its owner to manage mcpServers.askhuman or provide a user-owned regular file; do not run AskHuman with sudo",
+                    "MCP config {} is not owned by the current user; ask its owner to manage mcpServers.askhuman_mcp or provide a user-owned regular file; do not run AskHuman with sudo",
                     path.display()
                 ));
             }
             if meta.nlink() != 1 {
                 return Err(anyhow!(
-                    "refusing to replace hard-linked MCP config {}; all links preserved; manage mcpServers.askhuman manually or provide a separate user-owned regular file with a single link",
+                    "refusing to replace hard-linked MCP config {}; all links preserved; manage mcpServers.askhuman_mcp manually or provide a separate user-owned regular file with a single link",
                     path.display()
                 ));
             }
@@ -254,40 +282,135 @@ fn write_antigravity_text(path: &Path, text: &str, expected: &Option<String>) ->
     Ok(())
 }
 
-#[cfg(not(unix))]
+#[cfg(any(windows, test))]
+fn is_windows_reparse_point_attrs(file_attributes: u32) -> bool {
+    file_attributes & 0x400 != 0
+}
+
+#[cfg(windows)]
+fn write_antigravity_text(path: &Path, text: &str, expected: &Option<String>) -> Result<()> {
+    use std::io::Write;
+    use std::os::windows::fs::MetadataExt;
+
+    let identity = |meta: &std::fs::Metadata| {
+        (
+            meta.file_attributes(),
+            meta.file_size(),
+            meta.creation_time(),
+            meta.last_write_time(),
+        )
+    };
+    let before = match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            // Preserve link semantics: automatic publication never replaces symlinks or junctions.
+            if meta.file_type().is_symlink()
+                || is_windows_reparse_point_attrs(meta.file_attributes())
+            {
+                return Err(anyhow!(
+                    "refusing to modify linked MCP config {}; link and target preserved; edit mcpServers.askhuman_mcp in your configuration manager's source; required fields: command=<absolute AskHuman path>, args=[\"mcp\"], timeoutSeconds=86400, tools={{\"ask\":{{\"eager\":true,\"background\":\"off\"}},\"show_last\":{{\"eager\":true}}}}",
+                    path.display()
+                ));
+            }
+            if !meta.is_file() {
+                return Err(anyhow!(
+                    "MCP config {} is not a regular file; provide a regular configuration file",
+                    path.display()
+                ));
+            }
+            Some(meta)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow!("MCP config has no parent directory"))?;
+    std::fs::create_dir_all(parent)?;
+    let mut staged = tempfile::Builder::new()
+        .prefix(".askhuman-mcp-")
+        .tempfile_in(parent)?;
+    staged.write_all(text.as_bytes())?;
+    crate::durable_sync::sync_all(staged.as_file())?;
+    let current = match std::fs::symlink_metadata(path) {
+        Ok(meta) => Some(meta),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    if current.as_ref().map(identity) != before.as_ref().map(identity)
+        || read_optional_config(path)? != *expected
+    {
+        return Err(anyhow!(
+            "MCP config changed before publication; preserving {}",
+            path.display()
+        ));
+    }
+    staged
+        .persist(path)
+        .with_context(|| format!("cannot publish MCP config {}", path.display()))?;
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
 fn write_antigravity_text(_: &Path, _: &str, _: &Option<String>) -> Result<()> {
     Err(anyhow!(
         "Antigravity MCP config mutation is unsupported on this platform"
     ))
 }
 
-pub(crate) fn prepare_antigravity_config(install: bool) -> Result<PreparedAntigravityConfig> {
-    let path = paths::antigravity_mcp_config_json();
-    PreparedAntigravityConfig::prepare(path.clone(), install, &current_exe_string()?).map_err(
-        |error| {
-            anyhow!(
-                "cannot prepare Antigravity MCP config {}: {error:#}",
-                path.display()
-            )
-        },
-    )
+fn prepare_antigravity_config_at(
+    path: PathBuf,
+    install: bool,
+) -> Result<PreparedAntigravityConfig> {
+    let command = super::antigravity_plugin::executable()?;
+    PreparedAntigravityConfig::prepare(path.clone(), install, &command).map_err(|error| {
+        anyhow!(
+            "cannot prepare Antigravity MCP config {}: {error:#}",
+            path.display()
+        )
+    })
 }
 
-/// Unlike compatibility bool helpers, public Antigravity status must not hide malformed files.
-pub(crate) fn antigravity_config_status() -> Result<(bool, bool)> {
-    let path = paths::antigravity_mcp_config_json();
-    let text = read_optional_config(&path)
+pub(crate) fn prepare_antigravity_config(install: bool) -> Result<PreparedAntigravityConfig> {
+    prepare_antigravity_config_at(paths::antigravity_mcp_config_json(), install)
+}
+
+pub(crate) fn prepare_antigravity_config_for_root(
+    gemini_root: &Path,
+    install: bool,
+) -> Result<PreparedAntigravityConfig> {
+    let root = super::agent_rules::physical_root(gemini_root.to_path_buf());
+    prepare_antigravity_config_at(paths::antigravity_mcp_config_json_in_root(&root), install)
+}
+
+fn antigravity_config_status_at(path: &Path) -> Result<AntigravityConfigStatus> {
+    let text = read_optional_config(path)
         .map_err(|error| anyhow!("cannot read Antigravity MCP config: {error:#}"))?;
     let value = validate_antigravity_json(text.as_deref().unwrap_or_default())
         .map_err(|error| anyhow!("MCP config {}: {error:#}", path.display()))?;
-    let installed = json_entry(&value).is_some();
-    let outdated = installed
-        && !json_entry_matches(
-            &value,
-            &current_exe_string()?,
-            json_timeout(AgentTarget::Antigravity),
-        );
-    Ok((installed, outdated))
+    let installed = antigravity_json_entry(&value).is_some();
+    let legacy_present = legacy_antigravity_json_entry(&value).is_some();
+    let current = if installed {
+        antigravity_json_entry_matches(&value, &super::antigravity_plugin::executable()?)
+    } else {
+        false
+    };
+    Ok(AntigravityConfigStatus {
+        installed,
+        current,
+        legacy_present,
+    })
+}
+
+/// Unlike compatibility bool helpers, public Antigravity status must not hide malformed files.
+pub(crate) fn antigravity_config_status() -> Result<AntigravityConfigStatus> {
+    antigravity_config_status_at(&paths::antigravity_mcp_config_json())
+}
+
+pub(crate) fn antigravity_config_status_for_root(
+    gemini_root: &Path,
+) -> Result<AntigravityConfigStatus> {
+    let root = super::agent_rules::physical_root(gemini_root.to_path_buf());
+    antigravity_config_status_at(&paths::antigravity_mcp_config_json_in_root(&root))
 }
 
 /// AskHuman 自有的自动集成产物所有权账本。
@@ -369,18 +492,16 @@ fn toml_profile(target: AgentTarget) -> (i64, i64, Option<i64>) {
     }
 }
 
-/// Timeout field and units for each JSON client.
+/// Timeout field and units for generic JSON clients (Cursor / Claude Code).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum JsonTimeout {
     None,
     TimeoutMs(i64),
-    TimeoutSeconds(i64),
 }
 
 fn json_timeout(target: AgentTarget) -> JsonTimeout {
     match target {
         AgentTarget::ClaudeCode => JsonTimeout::TimeoutMs(CLAUDE_TOOL_TIMEOUT_MS),
-        AgentTarget::Antigravity => JsonTimeout::TimeoutSeconds(ANTIGRAVITY_TOOL_TIMEOUT_SEC),
         _ => JsonTimeout::None,
     }
 }
@@ -422,10 +543,6 @@ pub fn supported(target: AgentTarget) -> bool {
 
 /// 配置展示路径（home 前缀折叠为 `~`）。
 pub fn display_path(target: AgentTarget) -> String {
-    if target == AgentTarget::Antigravity {
-        // The MCP server is declared inside the AskHuman plugin, not in the global configuration.
-        return collapse_home(&paths::antigravity_plugin_mcp_config_json());
-    }
     // DeepSeek Harness declares the server as a row of the machine-local patch file.
     collapse_home(&config_path(target))
 }
@@ -436,8 +553,7 @@ pub fn is_installed(target: AgentTarget) -> bool {
         return false;
     }
     if target == AgentTarget::Antigravity {
-        return super::agent_mode::antigravity_status()
-            .is_ok_and(|(mode, _, _)| mode == super::agent_mode::Mode::Mcp);
+        return antigravity_config_status().is_ok_and(|status| status.installed);
     }
     if target == AgentTarget::Dsh {
         return super::dsh_plugin::status().mcp;
@@ -460,8 +576,8 @@ pub fn needs_update(target: AgentTarget) -> bool {
         return false;
     }
     if target == AgentTarget::Antigravity {
-        return super::agent_mode::antigravity_status()
-            .is_ok_and(|(mode, updates, _)| mode == super::agent_mode::Mode::Mcp && updates.mcp);
+        return antigravity_config_status()
+            .is_ok_and(|status| status.installed && (!status.current || status.legacy_present));
     }
     if target == AgentTarget::Dsh {
         let plugin = super::dsh_plugin::status();
@@ -549,11 +665,7 @@ fn write_entry(
     env: &std::collections::BTreeMap<String, String>,
 ) -> Result<()> {
     if target == AgentTarget::Antigravity {
-        // The server is declared by the AskHuman plugin; a second entry in the global
-        // configuration would show the host the same tool twice.
-        return Err(anyhow!(
-            "the Antigravity MCP server ships inside the AskHuman plugin"
-        ));
+        return prepare_antigravity_config(true)?.apply();
     }
     if target == AgentTarget::Dsh {
         // The `askhuman` client row belongs to the managed block of the patch file.
@@ -721,9 +833,9 @@ pub fn open(target: AgentTarget) {
 
 // MARK: - JSON (Cursor / Claude / Antigravity): minimal format-preserving CST edits
 
-/// upsert `mcpServers.askhuman = { command, args:["mcp"], timeout? }`；仅触碰本条目，其余字节保留。
-/// Claude uses timeout in milliseconds, Antigravity uses timeoutSeconds, and Cursor uses None.
-/// 解析失败返回 Err（调用方据此中止、绝不整写覆盖）。
+/// Upsert `mcpServers.askhuman = { command, args:["mcp"], timeout? }` for Cursor / Claude Code.
+/// Claude uses `timeout` in milliseconds and Cursor uses `None` (Antigravity uses
+/// [`apply_install_antigravity_json`]). Aborts without overwriting on parse errors.
 fn apply_install_json(text: &str, command: &str, timeout: JsonTimeout) -> Result<String> {
     let source = if text.trim().is_empty() { "{}" } else { text };
     let root = CstRootNode::parse(source, &ParseOptions::default())
@@ -741,11 +853,6 @@ fn apply_install_json(text: &str, command: &str, timeout: JsonTimeout) -> Result
             "args": [ARG_MCP],
             "timeout": ms,
         }),
-        JsonTimeout::TimeoutSeconds(sec) => json!({
-            "command": command,
-            "args": [ARG_MCP],
-            "timeoutSeconds": sec,
-        }),
         JsonTimeout::None => json!({
             "command": command,
             "args": [ARG_MCP],
@@ -753,23 +860,7 @@ fn apply_install_json(text: &str, command: &str, timeout: JsonTimeout) -> Result
     };
     let parsed: Value = jsonc_parser::parse_to_serde_value(source, &ParseOptions::default())?;
     if let Some(obj) = json_entry_env(&parsed)? {
-        if let jsonc_parser::cst::CstInputValue::Object(ref mut properties) = entry {
-            properties.push((
-                "env".into(),
-                jsonc_parser::cst::CstInputValue::Object(
-                    obj.iter()
-                        .map(|(name, value)| {
-                            (
-                                name.clone(),
-                                jsonc_parser::cst::CstInputValue::String(
-                                    value.as_str().unwrap().to_string(),
-                                ),
-                            )
-                        })
-                        .collect(),
-                ),
-            ));
-        }
+        append_env_property(&mut entry, obj);
     }
     match servers.get(SERVER_NAME) {
         Some(prop) => {
@@ -778,6 +869,109 @@ fn apply_install_json(text: &str, command: &str, timeout: JsonTimeout) -> Result
         None => {
             servers.ensure_multiline();
             servers.append(SERVER_NAME, entry);
+        }
+    }
+    Ok(root.to_string())
+}
+
+fn append_env_property(
+    entry: &mut jsonc_parser::cst::CstInputValue,
+    obj: &serde_json::Map<String, Value>,
+) {
+    if let jsonc_parser::cst::CstInputValue::Object(ref mut properties) = entry {
+        properties.push((
+            "env".into(),
+            jsonc_parser::cst::CstInputValue::Object(
+                obj.iter()
+                    .map(|(name, value)| {
+                        (
+                            name.clone(),
+                            jsonc_parser::cst::CstInputValue::String(
+                                value.as_str().unwrap().to_string(),
+                            ),
+                        )
+                    })
+                    .collect(),
+            ),
+        ));
+    }
+}
+
+/// Upsert `mcpServers.askhuman_mcp` for Antigravity with eager/foreground tool settings and
+/// remove any legacy `mcpServers.askhuman` key, preserving unrelated servers and comments.
+fn apply_install_antigravity_json(text: &str, command: &str) -> Result<String> {
+    let source = if text.trim().is_empty() { "{}" } else { text };
+    let root = CstRootNode::parse(source, &ParseOptions::default()).map_err(|e| {
+        anyhow!("cannot parse Antigravity MCP config; original file preserved: {e}")
+    })?;
+    let root_obj = root
+        .object_value_or_create()
+        .ok_or_else(|| anyhow!("Antigravity MCP config root must be a JSON object"))?;
+    let servers = root_obj
+        .object_value_or_create("mcpServers")
+        .ok_or_else(|| anyhow!("Antigravity MCP config `mcpServers` must be a JSON object"))?;
+
+    let mut entry = json!({
+        "command": command,
+        "args": [ARG_MCP],
+        "timeoutSeconds": ANTIGRAVITY_TOOL_TIMEOUT_SEC,
+        "tools": {
+            "ask": {
+                "eager": true,
+                "background": "off",
+            },
+            "show_last": {
+                "eager": true,
+            },
+        },
+    });
+    let parsed: Value = jsonc_parser::parse_to_serde_value(source, &ParseOptions::default())?;
+    if let Some(obj) = antigravity_json_entry_env(&parsed)? {
+        append_env_property(&mut entry, obj);
+    }
+    if let Some(legacy) = servers.get(SERVER_NAME) {
+        legacy.remove();
+    }
+    match servers.get(ANTIGRAVITY_SERVER_NAME) {
+        Some(prop) => {
+            prop.set_value(entry);
+        }
+        None => {
+            servers.ensure_multiline();
+            servers.append(ANTIGRAVITY_SERVER_NAME, entry);
+        }
+    }
+    Ok(root.to_string())
+}
+
+/// Remove only the legacy `mcpServers.askhuman` key when `askhuman_mcp` already matches.
+fn apply_remove_legacy_antigravity_json(text: &str) -> Result<String> {
+    apply_uninstall_json(text)
+}
+
+/// Remove `mcpServers.askhuman_mcp` and any legacy `mcpServers.askhuman` key, dropping
+/// `mcpServers` if it becomes empty while preserving unrelated entries and comments.
+fn apply_uninstall_antigravity_json(text: &str) -> Result<String> {
+    if text.trim().is_empty() {
+        return Ok(text.to_string());
+    }
+    let root = CstRootNode::parse(text, &ParseOptions::default()).map_err(|e| {
+        anyhow!("cannot parse Antigravity MCP config; original file preserved: {e}")
+    })?;
+    let Some(root_obj) = root.object_value() else {
+        return Ok(root.to_string());
+    };
+    if let Some(servers) = root_obj.object_value("mcpServers") {
+        if let Some(prop) = servers.get(ANTIGRAVITY_SERVER_NAME) {
+            prop.remove();
+        }
+        if let Some(prop) = servers.get(SERVER_NAME) {
+            prop.remove();
+        }
+        if servers.properties().is_empty() {
+            if let Some(prop) = root_obj.get("mcpServers") {
+                prop.remove();
+            }
         }
     }
     Ok(root.to_string())
@@ -816,8 +1010,16 @@ fn json_entry(value: &Value) -> Option<&Value> {
     value.get("mcpServers")?.get(SERVER_NAME)
 }
 
-fn json_entry_env(value: &Value) -> Result<Option<&serde_json::Map<String, Value>>> {
-    let Some(env) = json_entry(value).and_then(|entry| entry.get("env")) else {
+fn antigravity_json_entry(value: &Value) -> Option<&Value> {
+    value.get("mcpServers")?.get(ANTIGRAVITY_SERVER_NAME)
+}
+
+fn legacy_antigravity_json_entry(value: &Value) -> Option<&Value> {
+    json_entry(value)
+}
+
+fn validate_entry_env(entry: Option<&Value>) -> Result<Option<&serde_json::Map<String, Value>>> {
+    let Some(env) = entry.and_then(|entry| entry.get("env")) else {
         return Ok(None);
     };
     let object = env
@@ -833,6 +1035,47 @@ fn json_entry_env(value: &Value) -> Result<Option<&serde_json::Map<String, Value
     Ok(Some(object))
 }
 
+fn json_entry_env(value: &Value) -> Result<Option<&serde_json::Map<String, Value>>> {
+    validate_entry_env(json_entry(value))
+}
+
+fn antigravity_json_entry_env(value: &Value) -> Result<Option<&serde_json::Map<String, Value>>> {
+    let entry = antigravity_json_entry(value).or_else(|| legacy_antigravity_json_entry(value));
+    validate_entry_env(entry)
+}
+
+fn antigravity_tools_match(entry: &Value) -> bool {
+    let Some(tools) = entry.get("tools").and_then(Value::as_object) else {
+        return false;
+    };
+    let ask_ok = tools
+        .get("ask")
+        .and_then(Value::as_object)
+        .is_some_and(|ask| {
+            ask.get("eager").and_then(Value::as_bool) == Some(true)
+                && ask.get("background").and_then(Value::as_str) == Some("off")
+        });
+    let show_last_ok = tools
+        .get("show_last")
+        .and_then(Value::as_object)
+        .is_some_and(|show_last| show_last.get("eager").and_then(Value::as_bool) == Some(true));
+    ask_ok && show_last_ok
+}
+
+fn antigravity_json_entry_matches(value: &Value, command: &str) -> bool {
+    let Some(entry) = antigravity_json_entry(value) else {
+        return false;
+    };
+    let cmd_ok = entry.get("command").and_then(Value::as_str) == Some(command);
+    let args_ok = entry
+        .get("args")
+        .and_then(Value::as_array)
+        .is_some_and(|a| a.len() == 1 && a[0].as_str() == Some(ARG_MCP));
+    let timeout_ok =
+        entry.get("timeoutSeconds").and_then(Value::as_i64) == Some(ANTIGRAVITY_TOOL_TIMEOUT_SEC);
+    cmd_ok && args_ok && timeout_ok && antigravity_tools_match(entry)
+}
+
 fn json_entry_matches(value: &Value, command: &str, timeout: JsonTimeout) -> bool {
     let Some(entry) = json_entry(value) else {
         return false;
@@ -846,9 +1089,6 @@ fn json_entry_matches(value: &Value, command: &str, timeout: JsonTimeout) -> boo
     // Require the client's exact timeout field and units; Cursor must omit timeout fields.
     let timeout_ok = match timeout {
         JsonTimeout::TimeoutMs(ms) => entry.get("timeout").and_then(|v| v.as_i64()) == Some(ms),
-        JsonTimeout::TimeoutSeconds(sec) => {
-            entry.get("timeoutSeconds").and_then(|v| v.as_i64()) == Some(sec)
-        }
         JsonTimeout::None => {
             entry.get("timeout").is_none() && entry.get("timeoutSeconds").is_none()
         }
@@ -1338,7 +1578,9 @@ mod tests {
             } else {
                 assert!(error.contains("symlinked MCP config"));
                 assert!(error.contains("Home Manager"));
+                assert!(error.contains("askhuman_mcp"));
                 assert!(error.contains("timeoutSeconds=86400"));
+                assert!(error.contains("eager"));
                 assert_eq!(std::fs::read_link(&path).unwrap(), original);
             }
             assert!(!error.contains("KEY"));
@@ -1372,7 +1614,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let original = dir.path().join("managed.json");
         let path = dir.path().join("mcp_config.json");
-        let contents = apply_install_json("{}", EXE, JsonTimeout::TimeoutSeconds(86400)).unwrap();
+        let contents = apply_install_antigravity_json("{}", EXE).unwrap();
         std::fs::write(&original, &contents).unwrap();
         symlink(&original, &path).unwrap();
         PreparedAntigravityConfig::prepare(path.clone(), true, EXE)
@@ -1388,9 +1630,10 @@ mod tests {
     fn antigravity_semantic_noops_preserve_declarative_bytes_and_links() {
         use std::os::unix::fs::{symlink, MetadataExt};
         let matching = format!(
-            "{{\n // keep root comment\n \"mcpServers\": {{\"askhuman\": {{\n\
+            "{{\n // keep root comment\n \"mcpServers\": {{\"askhuman_mcp\": {{\n\
              \"args\": [\"mcp\"], // keep entry comment\n\
              \"timeoutSeconds\": 86400, \"command\": \"{EXE}\",\n\
+             \"tools\": {{\"ask\": {{\"eager\": true, \"background\": \"off\"}}, \"show_last\": {{\"eager\": true}}}},\n\
              \"env\": {{\"DISPLAY\": \":1\"}} }} }}, \"unrelated\": true\n}}\n"
         );
         for (install, contents) in [
@@ -1431,14 +1674,84 @@ mod tests {
         ] {
             let root = tempfile::tempdir().unwrap();
             let path = root.path().join("mcp_config.json");
-            let contents = serde_json::json!({"mcpServers": {"askhuman": {
-                "command": EXE, "args": ["mcp"], "timeoutSeconds": 86400, "env": env
+            let contents = serde_json::json!({"mcpServers": {"askhuman_mcp": {
+                "command": EXE,
+                "args": ["mcp"],
+                "timeoutSeconds": 86400,
+                "tools": {
+                    "ask": { "eager": true, "background": "off" },
+                    "show_last": { "eager": true }
+                },
+                "env": env
             }}})
             .to_string();
             std::fs::write(&path, &contents).unwrap();
             assert!(PreparedAntigravityConfig::prepare(path.clone(), true, EXE).is_err());
             assert_eq!(std::fs::read_to_string(path).unwrap(), contents);
         }
+    }
+
+    #[test]
+    fn antigravity_prepared_apply_and_restore_reject_external_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mcp_config.json");
+        std::fs::write(&path, r#"{"mcpServers":{"other":{"command":"x"}}}"#).unwrap();
+
+        let plan = PreparedAntigravityConfig::prepare(path.clone(), true, EXE).unwrap();
+        std::fs::write(&path, r#"{"external":1}"#).unwrap();
+        let err = plan.apply().unwrap_err().to_string();
+        assert!(
+            err.contains("MCP config changed outside this operation"),
+            "{err}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"external":1}"#);
+
+        let plan = PreparedAntigravityConfig::prepare(path.clone(), true, EXE).unwrap();
+        plan.apply().unwrap();
+        std::fs::write(&path, r#"{"external":2}"#).unwrap();
+        let err = plan.restore().unwrap_err().to_string();
+        assert!(
+            err.contains("MCP config changed outside this operation"),
+            "{err}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"external":2}"#);
+    }
+
+    #[test]
+    fn antigravity_windows_reparse_point_detection_matches_win32_flag() {
+        assert!(!is_windows_reparse_point_attrs(0));
+        assert!(!is_windows_reparse_point_attrs(0x80)); // FILE_ATTRIBUTE_NORMAL
+        assert!(is_windows_reparse_point_attrs(0x400)); // FILE_ATTRIBUTE_REPARSE_POINT
+        assert!(is_windows_reparse_point_attrs(0x420)); // ARCHIVE | REPARSE_POINT
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn antigravity_windows_publication_and_restore_work_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mcp_config.json");
+
+        // Fresh creation (`before: None`) and restore back to absence.
+        let plan = PreparedAntigravityConfig::prepare(path.clone(), true, EXE).unwrap();
+        plan.apply().unwrap();
+        let v = to_value(&std::fs::read_to_string(&path).unwrap());
+        assert!(antigravity_json_entry_matches(&v, EXE));
+        plan.restore().unwrap();
+        assert!(!path.exists());
+
+        // Overwrite an existing file (`before: Some(...)`) and restore exact original bytes.
+        let original =
+            "{\n  // keep comment\n  \"mcpServers\": { \"other\": { \"command\": \"x\" } }\n}\n";
+        std::fs::write(&path, original).unwrap();
+        let plan = PreparedAntigravityConfig::prepare(path.clone(), true, EXE).unwrap();
+        plan.apply().unwrap();
+        let updated = std::fs::read_to_string(&path).unwrap();
+        assert!(updated.contains("// keep comment"));
+        let v = to_value(&updated);
+        assert!(antigravity_json_entry_matches(&v, EXE));
+        assert_eq!(v["mcpServers"]["other"]["command"], "x");
+        plan.restore().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
     }
 
     fn to_value(text: &str) -> Value {
@@ -1454,9 +1767,144 @@ mod tests {
             paths::antigravity_mcp_config_json()
         );
         assert_eq!(
-            json_timeout(AgentTarget::Antigravity),
-            JsonTimeout::TimeoutSeconds(ANTIGRAVITY_TOOL_TIMEOUT_SEC)
+            display_path(AgentTarget::Antigravity),
+            collapse_home(&paths::antigravity_mcp_config_json())
         );
+    }
+
+    #[test]
+    fn antigravity_install_writes_askhuman_mcp_with_eager_tools_and_cleans_legacy() {
+        // Install into an empty file.
+        let from_empty = apply_install_antigravity_json("", EXE).unwrap();
+        let v = to_value(&from_empty);
+        assert!(antigravity_json_entry_matches(&v, EXE));
+        assert!(legacy_antigravity_json_entry(&v).is_none());
+        let entry = &v["mcpServers"][ANTIGRAVITY_SERVER_NAME];
+        assert_eq!(entry["command"], EXE);
+        assert_eq!(entry["args"], serde_json::json!(["mcp"]));
+        assert_eq!(
+            entry["timeoutSeconds"].as_i64(),
+            Some(ANTIGRAVITY_TOOL_TIMEOUT_SEC)
+        );
+        assert_eq!(entry["tools"]["ask"]["eager"], true);
+        assert_eq!(entry["tools"]["ask"]["background"], "off");
+        assert_eq!(entry["tools"]["show_last"]["eager"], true);
+
+        // Exact matching rejects missing or drifted eager/background/timeout/command fields.
+        for bad in [
+            serde_json::json!({"mcpServers": {"askhuman_mcp": {"command": EXE, "args": ["mcp"], "timeoutSeconds": 86400}}}),
+            serde_json::json!({"mcpServers": {"askhuman_mcp": {"command": EXE, "args": ["mcp"], "timeoutSeconds": 86400, "tools": {"ask": {"eager": true}, "show_last": {"eager": true}}}}}),
+            serde_json::json!({"mcpServers": {"askhuman_mcp": {"command": EXE, "args": ["mcp"], "timeoutSeconds": 86400, "tools": {"ask": {"eager": false, "background": "off"}, "show_last": {"eager": true}}}}}),
+            serde_json::json!({"mcpServers": {"askhuman_mcp": {"command": EXE, "args": ["mcp"], "timeoutSeconds": 86400, "tools": {"ask": {"eager": true, "background": "on"}, "show_last": {"eager": true}}}}}),
+            serde_json::json!({"mcpServers": {"askhuman_mcp": {"command": EXE, "args": ["mcp"], "timeoutSeconds": 86400, "tools": {"ask": {"eager": true, "background": "off"}, "show_last": {"eager": false}}}}}),
+            serde_json::json!({"mcpServers": {"askhuman_mcp": {"command": EXE, "args": ["mcp"], "timeoutSeconds": 60, "tools": {"ask": {"eager": true, "background": "off"}, "show_last": {"eager": true}}}}}),
+            serde_json::json!({"mcpServers": {"askhuman_mcp": {"command": "/other/AskHuman", "args": ["mcp"], "timeoutSeconds": 86400, "tools": {"ask": {"eager": true, "background": "off"}, "show_last": {"eager": true}}}}}),
+        ] {
+            assert!(!antigravity_json_entry_matches(&bad, EXE), "{bad}");
+        }
+
+        // Legacy `askhuman` is removed while preserving comments, unrelated servers, and env.
+        let with_legacy = "{\n  // keep comment\n  \"mcpServers\": {\n    \"other\": { \"command\": \"x\", \"args\": [] },\n    \"askhuman\": { \"command\": \"/old/AskHuman\", \"args\": [\"mcp\"], \"env\": { \"DISPLAY\": \":1\" } }\n  }\n}\n";
+        let migrated = apply_install_antigravity_json(with_legacy, EXE).unwrap();
+        assert!(migrated.contains("// keep comment"));
+        let v = to_value(&migrated);
+        assert_eq!(v["mcpServers"]["other"]["command"], "x");
+        assert!(legacy_antigravity_json_entry(&v).is_none());
+        assert!(antigravity_json_entry_matches(&v, EXE));
+        assert_eq!(
+            v["mcpServers"][ANTIGRAVITY_SERVER_NAME]["env"]["DISPLAY"],
+            ":1"
+        );
+
+        // When `askhuman_mcp` already matches and legacy `askhuman` coexists, prepare removes only
+        // the legacy key and keeps comments inside `askhuman_mcp`.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mcp_config.json");
+        let both = format!(
+            "{{\n  \"mcpServers\": {{\n    \"askhuman\": {{\"command\": \"/old\", \"args\": [\"mcp\"]}},\n    \"askhuman_mcp\": {{\n      // custom comment\n      \"command\": \"{EXE}\",\n      \"args\": [\"mcp\"],\n      \"timeoutSeconds\": 86400,\n      \"tools\": {{\"ask\": {{\"eager\": true, \"background\": \"off\"}}, \"show_last\": {{\"eager\": true}}}}\n    }}\n  }}\n}}\n"
+        );
+        std::fs::write(&path, &both).unwrap();
+        let plan = PreparedAntigravityConfig::prepare(path.clone(), true, EXE).unwrap();
+        plan.apply().unwrap();
+        let updated = std::fs::read_to_string(&path).unwrap();
+        assert!(updated.contains("// custom comment"));
+        let v = to_value(&updated);
+        assert!(legacy_antigravity_json_entry(&v).is_none());
+        assert!(antigravity_json_entry_matches(&v, EXE));
+    }
+
+    #[test]
+    fn antigravity_uninstall_removes_both_askhuman_mcp_and_legacy_askhuman() {
+        let input = "{\n  // keep comment\n  \"mcpServers\": {\n    \"other\": { \"command\": \"x\" },\n    \"askhuman\": { \"command\": \"/old\", \"args\": [\"mcp\"] },\n    \"askhuman_mcp\": { \"command\": \"/new\", \"args\": [\"mcp\"] }\n  }\n}\n";
+        let out = apply_uninstall_antigravity_json(input).unwrap();
+        assert!(out.contains("// keep comment"));
+        let v = to_value(&out);
+        assert!(antigravity_json_entry(&v).is_none());
+        assert!(legacy_antigravity_json_entry(&v).is_none());
+        assert_eq!(v["mcpServers"]["other"]["command"], "x");
+
+        // Drops empty `mcpServers` when only our entries existed.
+        let only_ours = apply_install_antigravity_json("", EXE).unwrap();
+        let empty_after = apply_uninstall_antigravity_json(&only_ours).unwrap();
+        let v = to_value(&empty_after);
+        assert!(v.get("mcpServers").is_none());
+
+        // Handles empty file cleanly on uninstall.
+        assert_eq!(apply_uninstall_antigravity_json("  \n").unwrap(), "  \n");
+    }
+
+    #[test]
+    fn antigravity_config_status_reports_installed_current_and_legacy_for_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let gemini_root = dir.path().join("custom-gemini");
+        let cfg_path = paths::antigravity_mcp_config_json_in_root(&gemini_root);
+        std::fs::create_dir_all(cfg_path.parent().unwrap()).unwrap();
+
+        // Missing file -> empty status.
+        assert_eq!(
+            antigravity_config_status_for_root(&gemini_root).unwrap(),
+            AntigravityConfigStatus::default()
+        );
+
+        // Empty file -> empty status.
+        std::fs::write(&cfg_path, "   \n").unwrap();
+        assert_eq!(
+            antigravity_config_status_for_root(&gemini_root).unwrap(),
+            AntigravityConfigStatus::default()
+        );
+
+        // Legacy `askhuman` only -> not installed, legacy_present.
+        std::fs::write(
+            &cfg_path,
+            r#"{"mcpServers":{"askhuman":{"command":"/old","args":["mcp"]}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            antigravity_config_status_for_root(&gemini_root).unwrap(),
+            AntigravityConfigStatus {
+                installed: false,
+                current: false,
+                legacy_present: true,
+            }
+        );
+
+        // Prepare + apply for root installs current `askhuman_mcp` and retires legacy `askhuman`.
+        prepare_antigravity_config_for_root(&gemini_root, true)
+            .unwrap()
+            .apply()
+            .unwrap();
+        assert_eq!(
+            antigravity_config_status_for_root(&gemini_root).unwrap(),
+            AntigravityConfigStatus {
+                installed: true,
+                current: true,
+                legacy_present: false,
+            }
+        );
+
+        // Malformed file surfaces as an error.
+        std::fs::write(&cfg_path, "{ bad json").unwrap();
+        assert!(antigravity_config_status_for_root(&gemini_root).is_err());
     }
 
     // ── JSON ──
@@ -1489,33 +1937,6 @@ mod tests {
         ));
         // 缺 timeout 的预期（Cursor）与之不匹配。
         assert!(!json_entry_matches(&v, EXE, JsonTimeout::None));
-    }
-
-    #[test]
-    fn json_install_antigravity_writes_timeout_seconds() {
-        let out = apply_install_json(
-            "",
-            EXE,
-            JsonTimeout::TimeoutSeconds(ANTIGRAVITY_TOOL_TIMEOUT_SEC),
-        )
-        .unwrap();
-        let v = to_value(&out);
-        assert_eq!(
-            v["mcpServers"][SERVER_NAME]["timeoutSeconds"].as_i64(),
-            Some(ANTIGRAVITY_TOOL_TIMEOUT_SEC)
-        );
-        assert!(json_entry_matches(
-            &v,
-            EXE,
-            JsonTimeout::TimeoutSeconds(ANTIGRAVITY_TOOL_TIMEOUT_SEC)
-        ));
-        // A profile without timeoutSeconds must not match this entry.
-        assert!(!json_entry_matches(&v, EXE, JsonTimeout::None));
-        assert!(!json_entry_matches(
-            &v,
-            EXE,
-            JsonTimeout::TimeoutMs(CLAUDE_TOOL_TIMEOUT_MS)
-        ));
     }
 
     #[test]
@@ -2258,11 +2679,7 @@ mod env_tests {
             )
             .is_err());
         }
-        for timeout in [
-            JsonTimeout::None,
-            JsonTimeout::TimeoutMs(86400000),
-            JsonTimeout::TimeoutSeconds(86400),
-        ] {
+        for timeout in [JsonTimeout::None, JsonTimeout::TimeoutMs(86400000)] {
             assert!(apply_install_json(
                 r#"{"mcpServers":{"askhuman":{"env":{"DISPLAY":42}}}}"#,
                 "AskHuman",
@@ -2270,17 +2687,18 @@ mod env_tests {
             )
             .is_err());
         }
+        assert!(apply_install_antigravity_json(
+            r#"{"mcpServers":{"askhuman_mcp":{"env":{"DISPLAY":42}}}}"#,
+            "AskHuman",
+        )
+        .is_err());
     }
 
     #[test]
     fn json_env_survives_both_timeout_profiles_only() {
         let source =
             r#"{"mcpServers":{"askhuman":{"env":{"DISPLAY":":1","EMPTY":""},"custom":"discard"}}}"#;
-        for timeout in [
-            JsonTimeout::None,
-            JsonTimeout::TimeoutMs(86400000),
-            JsonTimeout::TimeoutSeconds(86400),
-        ] {
+        for timeout in [JsonTimeout::None, JsonTimeout::TimeoutMs(86400000)] {
             let updated = apply_install_json(source, "AskHuman", timeout).unwrap();
             let value: Value = serde_json::from_str(&updated).unwrap();
             assert_eq!(value["mcpServers"]["askhuman"]["env"]["DISPLAY"], ":1");
@@ -2290,6 +2708,20 @@ mod env_tests {
                 updated
             );
         }
+        let ag_source = r#"{"mcpServers":{"askhuman_mcp":{"env":{"DISPLAY":":1","EMPTY":""},"custom":"discard"}}}"#;
+        let ag_updated = apply_install_antigravity_json(ag_source, "AskHuman").unwrap();
+        let ag_value: Value = serde_json::from_str(&ag_updated).unwrap();
+        assert_eq!(
+            ag_value["mcpServers"]["askhuman_mcp"]["env"]["DISPLAY"],
+            ":1"
+        );
+        assert!(ag_value["mcpServers"]["askhuman_mcp"]
+            .get("custom")
+            .is_none());
+        assert_eq!(
+            apply_install_antigravity_json(&ag_updated, "AskHuman").unwrap(),
+            ag_updated
+        );
     }
 }
 

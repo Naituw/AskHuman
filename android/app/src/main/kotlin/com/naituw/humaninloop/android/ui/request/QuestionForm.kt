@@ -128,8 +128,20 @@ internal fun QuestionForm(
                                 color = MaterialTheme.colorScheme.primary,
                             )
                         }
-                        FindText(question.text.ifBlank { stringResource(R.string.request_your_answer) }, Modifier.weight(1f),
-                            style = MaterialTheme.typography.titleMedium)
+                        if (ask.isMarkdown && question.text.isNotBlank()) {
+                            InlineMarkdownText(
+                                source = question.text,
+                                browser = browser,
+                                mac = mac,
+                                inlineAssets = browser.request.inlineAssets,
+                                refs = browser.request.refs,
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                        } else {
+                            FindText(question.text.ifBlank { stringResource(R.string.request_your_answer) }, Modifier.weight(1f),
+                                style = MaterialTheme.typography.titleMedium)
+                        }
                     }
                 } else {
                     Box(Modifier.fillMaxWidth().bringIntoViewRequester(progress.anchors[index]).onGloballyPositioned {

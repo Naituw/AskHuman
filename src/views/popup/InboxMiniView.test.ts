@@ -1,6 +1,7 @@
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { prepareWindow } from "../../SecondaryApp.vue";
 import en from "../../i18n/en";
 import type { MiniSnapshot, WorkspaceAction } from "./inboxWorkspace";
 import { DRAG } from "./inboxDrop";
@@ -68,6 +69,32 @@ describe("persistent inbox notification", () => {
     vi.unstubAllGlobals();
     Reflect.deleteProperty(document, "elementFromPoint");
     Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+  });
+
+  it("pauses the independent mini sweep only while its own WebView is hidden", async () => {
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    const sheet = document.createElement("style");
+    const { readFileSync } = await vi.importActual<{ readFileSync(path: string, encoding: "utf8"): string }>("node:fs");
+    sheet.textContent = readFileSync("src/styles/base.css", "utf8");
+    document.head.append(sheet);
+    try {
+      prepareWindow("popup-mini", new URLSearchParams("theme=light"));
+      list = { ...list, style: "line" };
+      update();
+      await flushPromises();
+      const shine = view.get(".shine").element;
+      expect(document.documentElement.hasAttribute("data-motion-paused")).toBe(true);
+      expect(getComputedStyle(shine).animationPlayState).toBe("paused");
+      hidden.mockReturnValue(false);
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(getComputedStyle(shine).animationPlayState).not.toBe("paused");
+      await view.get(".shine").trigger("animationiteration");
+      expect(row("a").text()).toContain("a");
+    } finally {
+      hidden.mockRestore();
+      document.dispatchEvent(new Event("visibilitychange"));
+      sheet.remove();
+    }
   });
 
   it("draws the mark of a row's session on its icon and the label ahead of the second line", async () => {

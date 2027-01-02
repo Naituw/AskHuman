@@ -367,7 +367,12 @@ internal class MarkdownPage(
             applyWebDarkMode(next.dark)
             appliedDark = next.dark
         }
-        if (ready && drawn == next) {
+        val previous = drawn
+        if (ready && previous != null && previous.sameDocumentAs(next)) {
+            if (previous.options.agentRefs != next.options.agentRefs) {
+                drawn = next
+                evaluateJavascript(next.updateAgentRefsScript(), null)
+            }
             if (oldViewport != visible) evaluateJavascript("AH.imageViewport(${visible.top}, ${visible.bottom})", null)
             if (oldNotes != notes) evaluateJavascript(notes.updateScript(oldNotes), null)
             attachFinder()

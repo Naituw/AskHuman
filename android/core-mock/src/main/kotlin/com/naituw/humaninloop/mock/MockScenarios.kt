@@ -19,13 +19,15 @@ object MockScenarios {
     const val REVIEW = "codex:review"
     const val BUILD = "claude:build"
     const val PREVIEW = "cursor:preview"
+    const val BENCH = "grok:bench"
+    const val SHIP = "antigravity:ship"
 
     val caps = Caps(
         true, true, true, bgMqttPush = true, pushProbe = true, unifiedPush = true, trafficUsage = true, taskSkills = true,
         todos = true, answerTodos = true, away = true, annotations = true, attachmentAnnotations = true,
         htmlAnnotations = true, notes = true, batchNoteAck = true, sessionHistory = true, historyPictures = true,
         leanAgents = true, binary = true, assetPreview = true, htmlBlocks = true, attachmentLinks = true,
-        attachmentImages = true, inlineAssets = true, messageRefs = true, sessionMarks = true,
+        attachmentImages = true, inlineAssets = true, messageRefs = true, agentRefs = true, sessionMarks = true,
     )
 
     internal val files = mapOf(
@@ -187,7 +189,9 @@ object MockScenarios {
     private val report = """
         ## Cold launch results
 
-        Deferring the index cut first display time by **32%**. The [raw trace](trace.csv) includes both runs.
+        Deferring the index cut first display time by **32%**. The [raw trace](trace.csv) includes both runs, validated with [Old cache check](askhuman://agent/claude:build) alongside [Repeat the launch benchmark on a tablet](askhuman://todo/t1).
+
+        Related sessions: [Reduce startup time](askhuman://agent/codex:review), [Benchmark cold launch](askhuman://agent/grok:bench), [Ship startup patches](askhuman://agent/antigravity:ship), archived [Old benchmark](askhuman://agent/codex:deadbeef), and [Ambiguous draft](askhuman://agent/cursor:dup9).
 
         | Metric | Before | After |
         | --- | ---: | ---: |
@@ -219,7 +223,7 @@ object MockScenarios {
         return AgentView(
             key, kind, kindLabel,
             key.substringAfter(':'), name, project, status, now - 900_000, now - 12_000, 436u, 19u,
-            CanInterject(status != "waiting"), key == BUILD,
+            CanInterject(status != "waiting" && status != "ended", reason = if (status == "ended") "ended" else null), key == BUILD,
             currentTool = if (status == "working") "Running unit tests" else null,
             waitingRequestId = if (key == REVIEW) "review" else null,
             waitingPreview = if (key == REVIEW) "Choose the rollout strategy" else null,
@@ -230,6 +234,8 @@ object MockScenarios {
         val review = agent(REVIEW, "Reduce startup time", "waiting", nowMs)
         val build = agent(BUILD, "Verify offline cache", "working", nowMs)
         val preview = agent(PREVIEW, "Preview refresh", "idle", nowMs)
+        val bench = agent(BENCH, "Benchmark cold launch", "idle", nowMs)
+        val ship = agent(SHIP, "Ship startup patches", "ended", nowMs)
         val attachments = listOf(
             file("shot-launch", "cold-launch.png", "image/png", preview = true),
             file("shot-flame", "flamegraph.png", "image/png"),
@@ -264,6 +270,80 @@ object MockScenarios {
                 id, kind, nowMs - age, ref, project, "cli", hash, sessionTitle = agent.title, agentKey = agent.key,
                 sessionInfo = RequestSessionInfo(model = "Default", workspace = "SampleApp"), ask = ask, confirm = confirm,
                 inlineAssets = if (id == "review") listOf(InlineAssetRef(listOf(traceKey), InlineAssetStatus.FILE, trace)) else emptyList(),
+                refs = when (id) {
+                    "review" -> listOf(
+                        RefView(
+                            kind = "agent",
+                            id = BUILD,
+                            state = "working",
+                            resolvedId = BUILD,
+                            agentKind = "claude",
+                            title = "Old snapshot title",
+                        ),
+                        RefView(
+                            kind = "todo",
+                            id = "t1",
+                            state = "claimed",
+                            project = PROJECT,
+                        ),
+                        RefView(
+                            kind = "agent",
+                            id = REVIEW,
+                            state = "waiting",
+                            resolvedId = REVIEW,
+                            agentKind = "codex",
+                            title = review.title,
+                        ),
+                        RefView(
+                            kind = "agent",
+                            id = BENCH,
+                            state = "idle",
+                            resolvedId = BENCH,
+                            agentKind = "grok",
+                            title = bench.title,
+                        ),
+                        RefView(
+                            kind = "agent",
+                            id = SHIP,
+                            state = "ended",
+                            resolvedId = SHIP,
+                            agentKind = "antigravity",
+                            title = ship.title,
+                        ),
+                        RefView(
+                            kind = "agent",
+                            id = "codex:deadbeef",
+                            state = "gone",
+                            agentKind = "codex",
+                            title = "Old benchmark",
+                        ),
+                        RefView(
+                            kind = "agent",
+                            id = "cursor:dup9",
+                            state = "gone",
+                            agentKind = "cursor",
+                            ambiguous = true,
+                        ),
+                    )
+                    "baseline" -> listOf(
+                        RefView(
+                            kind = "agent",
+                            id = BUILD,
+                            state = "working",
+                            resolvedId = BUILD,
+                            agentKind = "claude",
+                            title = build.title,
+                        ),
+                        RefView(
+                            kind = "agent",
+                            id = "codex:deadbeef",
+                            state = "gone",
+                            agentKind = "codex",
+                            title = "Old benchmark",
+                        ),
+                    )
+                    else -> emptyList()
+                },
                 popupKind = if (confirm != null) "permission" else null,
             )
             return InboxItem(mac, RequestSummary(id, kind, project, ref, view.createdAt, PreviewLine.make(text),
@@ -304,7 +384,7 @@ object MockScenarios {
             review,
             3_600_000,
             ask.copy(message = MessageView(
-                "Record a baseline?",
+                "Record a baseline with [Verify offline cache](askhuman://agent/claude:build) (superseding [Old benchmark](askhuman://agent/codex:deadbeef))?",
                 listOf(
                     file("shot-launch", "cold-launch.png", "image/png", preview = true),
                     file("shot-flame", "flamegraph.png", "image/png"),
@@ -317,7 +397,7 @@ object MockScenarios {
             connection = ConnectionState.Connected(MqttTransportVia.PLAINTEXT_LOOPBACK), foreground = true,
             deliveryMode = DeliveryMode.HYBRID,
             macs = mapOf(STUDIO to mac(STUDIO, "Design Studio", "mac-studio"), LAPTOP to mac(LAPTOP, "Travel Mac", "macbook")),
-            inbox = inbox, agents = mapOf(STUDIO to listOf(review, build).associateBy { it.key }, LAPTOP to mapOf(PREVIEW to preview)),
+            inbox = inbox, agents = mapOf(STUDIO to listOf(review, build, bench, ship).associateBy { it.key }, LAPTOP to mapOf(PREVIEW to preview)),
             follows = mapOf(STUDIO to setOf(BUILD)), taskOptions = mapOf(STUDIO to options, LAPTOP to options),
             todos = mapOf(TodoSource.ICloud to todos(STUDIO), TodoSource.Mac(STUDIO) to todos(STUDIO), TodoSource.Mac(LAPTOP) to todos(LAPTOP)),
             history = listOf(HistoryEntry(STUDIO, "Design Studio", old.view!!, HistoryOutcome.ANSWERED, nowMs - 3_500_000,

@@ -128,5 +128,3 @@ export function createProbes() {
 
   return { states, start, cancel, release, releaseAll, handleResult };
 }
-
-export type Probes = ReturnType<typeof createProbes>;

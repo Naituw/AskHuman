@@ -692,7 +692,7 @@ impl RemoteBridge {
         outcome: &wire::ResolvedOutcome,
         sent: Option<&wire::AnswerSubmit>,
     ) {
-        let limit = state.config_snapshot().general.history_limit;
+        let limit = state.config_snapshot().general.history_limit();
         if limit == 0 || !entry.shown.load(Ordering::SeqCst) {
             return;
         }
@@ -748,6 +748,15 @@ impl RemoteBridge {
             .entry(origin.into())
             .or_default()
             .agents = agents.to_vec();
+    }
+    pub(super) fn agents_for(&self, origin: &str) -> Option<Vec<wire::AgentView>> {
+        self.inner
+            .lock()
+            .unwrap()
+            .hosts
+            .get(origin)
+            .filter(|h| h.online)
+            .map(|h| h.agents.clone())
     }
     pub(super) fn away(&self, origin: &str, state: &wire::AwayState) {
         self.inner
@@ -1869,6 +1878,8 @@ pub(super) async fn popup_op(state: &Arc<ServerState>, op: &DesktopOp) -> Result
                 pictures: true,
                 inline_assets: true,
                 refs: true,
+                // Preserve `agent-ref` links and pinned `kind == "agent"` sidecars for Desktop MarkdownContent chips.
+                agent_refs: true,
             };
             let sent = g.remote_send(host, &get).await;
             if let Err(reason) = &sent {

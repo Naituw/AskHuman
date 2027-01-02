@@ -53,7 +53,7 @@ struct ConfirmScreen: View {
                     // Floating action bar keeps zero top padding so `safeAreaBar` does not steal taps above Submit.
                     .padding(.bottom, BottomBar.floats ? 10 : 0)
                     .background(RequestReadingAnchor(name: "request-top"))
-                    .background(RequestScrollPosition(id: item.id, store: store, ready: detailReady || confirm.detail.bodyMd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, intent: history?.thread.intent ?? 0))
+                    .background(RequestScrollPosition(id: item.id, store: store, ready: detailReady || confirm.detail.trimmedBody.isEmpty, intent: history?.thread.intent ?? 0))
                     .requestRoom(history)
                 }
                 .background(InboxDropTarget(.page))
@@ -145,14 +145,24 @@ private struct DetailCard: View {
                     }
                 }
             }
-            let body = confirm.detail.bodyMd.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !body.isEmpty {
+            let summary = confirm.detail.distinctSummary
+            let body = confirm.detail.trimmedBody
+            if summary != nil || !body.isEmpty {
                 Divider()
-                WebMarkdownView(text: body, onSettled: onSettled)
-                    .inlineFiles(macId: item.macId, refs: item.view?.inlineAssets ?? [])
-            } else if !confirm.detail.summary.isEmpty {
-                Divider()
-                FindableText(text: confirm.detail.summary).font(.body).textSelection(.enabled)
+                if let summary {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Reason")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        FindableText(text: summary)
+                            .font(.body)
+                            .textSelection(.enabled)
+                    }
+                }
+                if !body.isEmpty {
+                    WebMarkdownView(text: body, onSettled: onSettled)
+                        .inlineFiles(macId: item.macId, refs: item.view?.inlineAssets ?? [])
+                }
             }
         }
         .card()

@@ -130,23 +130,26 @@ pub struct AgentsParams {
 const HELP: &[(&str, &str)] = &[
     ("list", "Filter by title substring, set limit, include ended sessions with all, or group by lineage with tree. Example: {\"action\":\"list\",\"tree\":true}"),
     ("read", "Requires target. Returns status, activity and recent messages. Set limit (default 6), maxChars per message (default 1200) or full (up to 20000). Check clipped before relying on a message."),
-    ("wait", "Specify target or any:true, never both. Wait until a session settles. timeoutSecs defaults to 60, maximum 300. Example: {\"action\":\"wait\",\"any\":true}"),
-    ("send", "Requires target and message. Optional files are paths relative to the server cwd or absolute. Set noWake to avoid waking idle sessions or idleOnly to send only to idle sessions. Use dryRun to preview. Do not send to yourself, ended sessions or sessions waiting for a human. On rateLimited, ask the human to decide."),
+    ("wait", "Specify target or any:true, never both. Wait until a session settles or a supervised child hits a new human approval (status:\"waitingHuman\", waitingReason:\"humanApproval\", pendingApproval); already-seen approvals do not busy-spin. timeoutSecs defaults to 60, maximum 300. Example: {\"action\":\"wait\",\"any\":true}"),
+    ("send", "Requires target and message. Optional files are paths relative to the server cwd or absolute. Set noWake to avoid waking idle or ended sessions, or idleOnly to send only when not working. Use dryRun to preview. Ended sessions can be woken when their native channel is still available; otherwise send returns sessionEnded. Do not send to yourself or sessions waiting for a human. On rateLimited, ask the human to decide."),
     ("spawn", "Requires agent and task. Optional cwd (defaults to parent workspace), title, label, model, effort, permission, placement (auto, split, float, tab), keepOpen and detached (skip supervision). Omit permission to inherit parent YOLO when allowed by policy, otherwise use Agent defaults. Explicit default skips inheritance, yolo requires allowYoloSpawn, read-only is a prompt instruction. Launched means registration is pending. status: \"waitingTrust\" means the child opened in the terminal and is blocked at a workspace trust prompt. See notice for how to proceed. Do not spawn a duplicate child."),
-    ("inbox", "Read supervised requests and consume unread notices. Filter by requestId. Use full:true for clipped messages. Requests remain pending until resolved."),
-    ("reply", r#"Use requestId from inbox. Send message and/or files, or choose by 1-based index or label with options:["1"]. For multiple questions use {"action":"reply","requestId":"req_1","answers":[{"question":1,"options":["1","2"],"text":"details"},{"question":2,"text":"other"}]}. For whats_next set approveEnd:true to finish or send new instructions in message. To hand off to a human use escalate:"reason" alone. On requestClosed check reason and refresh inbox."#),
+    ("inbox", "Read supervised requests, consume unread notices, and inspect read-only pendingHumanApprovals (human-only; never call reply on them). Filter by requestId. Use full:true for clipped messages. Requests remain pending until resolved."),
+    ("reply", r#"Use requestId from inbox. Send message and/or files, or choose by 1-based index, full option text, or unambiguous bare label with options:["1"]. For multiple questions (required for multi-question native prompts) use {"action":"reply","requestId":"req_1","answers":[{"question":1,"options":["1","2"],"text":"details"},{"question":2,"text":"other"}]}. For whats_next set approveEnd:true to finish or send new instructions in message. To hand off to a human use escalate:"reason" alone. On requestClosed check reason and refresh inbox; human-only confirmations return permissionApprovalHumanOnly."#),
     ("adopt", "Supervise target. The human may be asked to confirm."),
-    ("detach", "Release supervision of target and return pending requests to the human."),
+    ("detach", "Release supervision of target and return pending requests to the human. Does not close the child process or free the parent's child-quota slot, and cancels scheduled auto-close (approvedEnd); use close to shut down a finished spawned child."),
     ("close", "Close a spawned child by target. Use force:true only after confirmation. Eligible Rex children auto-close by default 10 minutes after completing a turn approved with approveEnd:true (--approve-end). Reuse idle children with send and idleOnly:true (send --idle-only)."),
     ("history", "Review deliveries with optional session and limit. Check history before repeating a send whose outcome is unknown."),
     ("dock", "Reopen the child-session dock in this Rex tab."),
 ];
 
 fn help(topic: Option<&str>) -> Result<String, McpError> {
-    let mut text = String::from("Target is kind:session_id, kind:prefix or a unique prefix from list. For one action use {\"action\":\"help\",\"topic\":\"send\"}.");
+    let mut text = String::from("Target is kind:session_id, kind:prefix, a unique prefix from list, askhuman://agent/<kind>:<id>, or a full [label](askhuman://agent/<kind>:<id>) link. When mentioning a session to a human, paste the `ref` field from list/spawn/inbox/read verbatim. For one action use {\"action\":\"help\",\"topic\":\"send\"}.");
     for (name, detail) in HELP {
         if topic.is_none_or(|t| t == *name) {
             text.push_str(&format!("\n{name}: {detail}"));
+            if matches!(*name, "list" | "read") {
+                text.push_str(" An ended session may still wake. Check canWake, then use send with dryRun:true (CLI send --dry-run) to verify delivery and permissions.");
+            }
             if topic.is_some() {
                 return Ok(text);
             }
@@ -311,6 +314,45 @@ impl AgentsParams {
     }
 }
 
+fn format_mcp_result(value: serde_json::Value) -> CallToolResult {
+    if value["ok"] == false {
+        return CallToolResult::error(vec![ContentBlock::text(value.to_string())]);
+    }
+    let mut blocks = vec![ContentBlock::text(value.to_string())];
+    if let Some(approvals) = value["pendingHumanApprovals"]
+        .as_array()
+        .filter(|list| !list.is_empty())
+    {
+        let mut lines = vec![
+            "Read-only human approvals pending (human-only; do NOT call agents(action=\"reply\") on these reqIds):".to_string(),
+        ];
+        for item in approvals {
+            let req_id = item["reqId"].as_str().unwrap_or_default();
+            let child_kind = item["childKind"].as_str().unwrap_or_default();
+            let child_id = item["childSessionId"].as_str().unwrap_or_default();
+            let short: String = child_id.chars().take(8).collect();
+            let kind = item["kind"].as_str().unwrap_or_default();
+            let tool = item["tool"].as_str().filter(|s| !s.is_empty());
+            let tag = match tool {
+                Some(tool) => format!("{kind}/{tool}"),
+                None => kind.to_string(),
+            };
+            let title = item["title"].as_str().unwrap_or_default();
+            let summary = item["summary"].as_str().unwrap_or_default();
+            let mut line = format!("- {req_id}  {child_kind}:{short}  [{tag}]  {title}");
+            if !summary.is_empty() && summary != title {
+                line.push_str(&format!(" — {summary}"));
+            }
+            if let Some(child_ref) = item["childRef"].as_str().filter(|s| !s.is_empty()) {
+                line.push_str(&format!("  Ref: {child_ref}"));
+            }
+            lines.push(line);
+        }
+        blocks.push(ContentBlock::text(lines.join("\n")));
+    }
+    CallToolResult::success(blocks)
+}
+
 impl AskServer {
     pub(super) async fn run_agents(
         &self,
@@ -365,10 +407,7 @@ impl AskServer {
             )
             .await
             {
-                Ok(value) if value["ok"] == false => {
-                    CallToolResult::error(vec![ContentBlock::text(value.to_string())])
-                }
-                Ok(value) => CallToolResult::success(vec![ContentBlock::text(value.to_string())]),
+                Ok(value) => format_mcp_result(value),
                 Err(error) => CallToolResult::error(vec![ContentBlock::text(error)]),
             },
         )
@@ -381,8 +420,35 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn help_distinguishes_detach_from_close() {
+        let detach = help(Some("detach")).unwrap();
+        assert!(detach.contains("Does not close the child process"));
+        assert!(detach.contains("or free the parent's child-quota slot"));
+        assert!(detach.contains("cancels scheduled auto-close (approvedEnd)"));
+        assert!(detach.contains("use close to shut down"));
+        let close = help(Some("close")).unwrap();
+        assert!(close.contains("Close a spawned child by target"));
+    }
+
+    #[test]
+    fn issue45_read_and_list_explain_wake_preflight() {
+        for topic in ["read", "list"] {
+            let text = help(Some(topic)).unwrap();
+            assert!(
+                text.contains("canWake")
+                    && text.contains("dryRun:true")
+                    && text.contains("send --dry-run"),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
     fn help_and_public_arguments_are_local_and_token_free() {
-        assert!(help(None).unwrap().contains("timeoutSecs"));
+        let overview = help(None).unwrap();
+        assert!(overview.contains("timeoutSecs"));
+        assert!(overview.contains("askhuman://agent/<kind>:<id>"));
+        assert!(overview.contains("paste the `ref` field"));
         assert!(help(Some("send")).unwrap().contains("dryRun"));
         assert!(help(Some("mode")).is_err());
         let params: AgentsParams = serde_json::from_value(json!({
@@ -549,5 +615,60 @@ mod tests {
                 .into_action()
                 .is_err());
         }
+    }
+
+    #[test]
+    fn mcp_inbox_result_appends_read_only_human_approvals_warning_and_keeps_json_first() {
+        let payload = json!({
+            "ok": true,
+            "items": [],
+            "notices": [],
+            "pendingHumanApprovals": [{
+                "reqId": "confirm-42",
+                "kind": "permission",
+                "tool": "Bash",
+                "title": "Allow Bash?",
+                "summary": "Run tests",
+                "childKind": "claude",
+                "childSessionId": "child-abcdef01",
+                "childRef": "[Worker](askhuman://agent/claude:child-ab)",
+                "createdAt": 123
+            }]
+        });
+        let result = format_mcp_result(payload.clone());
+        assert_eq!(result.is_error, Some(false));
+        assert_eq!(result.content.len(), 2);
+        let first = result.content[0].as_text().unwrap().text.as_str();
+        let parsed: serde_json::Value = serde_json::from_str(first).unwrap();
+        assert_eq!(parsed, payload);
+        let second = result.content[1].as_text().unwrap().text.as_str();
+        assert!(
+            second.contains("do NOT call agents(action=\"reply\")"),
+            "{second}"
+        );
+        assert!(second.contains("confirm-42"), "{second}");
+        assert!(second.contains("[permission/Bash]"), "{second}");
+
+        let empty = format_mcp_result(json!({
+            "ok": true,
+            "items": [],
+            "notices": [],
+            "pendingHumanApprovals": []
+        }));
+        assert_eq!(empty.content.len(), 1);
+
+        let err = format_mcp_result(json!({
+            "ok": false,
+            "code": "permissionApprovalHumanOnly",
+            "requestId": "confirm-42"
+        }));
+        assert_eq!(err.is_error, Some(true));
+        assert!(help(Some("inbox"))
+            .unwrap()
+            .contains("pendingHumanApprovals"));
+        assert!(help(Some("reply"))
+            .unwrap()
+            .contains("permissionApprovalHumanOnly"));
+        assert!(help(Some("wait")).unwrap().contains("humanApproval"));
     }
 }

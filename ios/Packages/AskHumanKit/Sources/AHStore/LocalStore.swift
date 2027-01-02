@@ -57,11 +57,14 @@ public final class LocalStore: @unchecked Sendable {
     private let drafts: JSONDirectory<Draft>
     private let outbox: JSONDirectory<OutboxItem>
     private let metas: JSONDirectory<MacMeta>
+    private let todoProjectsDir: JSONDirectory<CachedMacTodoProjects>
+    private let legacyTodoProjectsCacheURL: URL
     private let historyFile: JSONFile<[HistoryEntry]>
     private let titleTimelinesFile: JSONFile<[SavedTitleTimeline]>
     private let trafficFile: JSONFile<TrafficStats>
     private let trafficLedgerFile: JSONFile<TrafficLedger>
     private let phoneTrafficFile: JSONFile<[String: TrafficStats]>
+    private let focusFilterFile: JSONFile<FocusFilterState>
     private let lock = NSLock()
     private let ioQueue = DispatchQueue(label: "com.askhuman.localstore.io", qos: .utility)
     private var draftCache: [String: Draft] = [:]
@@ -71,6 +74,9 @@ public final class LocalStore: @unchecked Sendable {
     private var cachedHistory: [HistoryEntry]?
     private var cachedTitleTimelines: [SavedTitleTimeline]?
     private var cachedTrafficLedger: TrafficLedger?
+    private var cachedMacTodoProjects: [String: CachedMacTodoProjects]?
+    private var cleanedLegacyTodoCache = false
+    private var cachedFocusFilterState: FocusFilterState??
 
     public init(root: URL) {
         self.root = root
@@ -78,11 +84,14 @@ public final class LocalStore: @unchecked Sendable {
         drafts = JSONDirectory(url: root.appendingPathComponent("drafts", isDirectory: true))
         outbox = JSONDirectory(url: root.appendingPathComponent("outbox", isDirectory: true))
         metas = JSONDirectory(url: root.appendingPathComponent("macs", isDirectory: true))
+        todoProjectsDir = JSONDirectory(url: root.appendingPathComponent("todo-projects", isDirectory: true))
+        legacyTodoProjectsCacheURL = root.appendingPathComponent("todo-projects-cache.json")
         historyFile = JSONFile(url: root.appendingPathComponent("history.json"))
         titleTimelinesFile = JSONFile(url: root.appendingPathComponent("title-timelines.json"))
         trafficFile = JSONFile(url: root.appendingPathComponent("traffic.json"))
         trafficLedgerFile = JSONFile(url: root.appendingPathComponent("traffic-ledger.json"))
         phoneTrafficFile = JSONFile(url: root.appendingPathComponent("phone-traffic.json"))
+        focusFilterFile = JSONFile(url: root.appendingPathComponent("focus-filter.json"))
     }
 
     // MARK: request cache
@@ -264,6 +273,8 @@ public final class LocalStore: @unchecked Sendable {
         saveHistory(kept)
         lock.unlock()
         removeTitleTimelines { $0.macId == macId }
+        removeTodoProjectSnapshot(macId: macId)
+        forgetFocusFilterDevice(macId: macId)
     }
 
     // MARK: history
@@ -439,6 +450,119 @@ public final class LocalStore: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         cachedTrafficLedger = ledger
         return trafficLedgerFile.save(ledger)
+    }
+
+    // MARK: per-Mac todo project snapshots (AppIntents offline picker)
+
+    public func todoProjectSnapshots() -> [String: CachedMacTodoProjects] {
+        lock.lock()
+        let shouldCleanLegacy = claimLegacyTodoCacheCleanupLocked()
+        let result = loadedTodoProjectSnapshotsLocked()
+        lock.unlock()
+        if shouldCleanLegacy { try? FileManager.default.removeItem(at: legacyTodoProjectsCacheURL) }
+        return result
+    }
+
+    public func todoProjectSnapshot(macId: String) -> CachedMacTodoProjects? {
+        lock.lock()
+        let shouldCleanLegacy = claimLegacyTodoCacheCleanupLocked()
+        let result = loadedTodoProjectSnapshotsLocked()[macId]
+        lock.unlock()
+        if shouldCleanLegacy { try? FileManager.default.removeItem(at: legacyTodoProjectsCacheURL) }
+        return result
+    }
+
+    /// Atomically replaces one Mac's ordered `todo.projects` snapshot without altering its canonical ranking.
+    public func saveTodoProjectSnapshot(
+        _ reply: TodoProjects, macId: String, macName: String, now: Date = Date()
+    ) {
+        lock.lock()
+        let shouldCleanLegacy = claimLegacyTodoCacheCleanupLocked()
+        var current = loadedTodoProjectSnapshotsLocked()
+        if let existing = current[macId], existing.projects == reply, existing.macName == macName {
+            lock.unlock()
+            if shouldCleanLegacy { try? FileManager.default.removeItem(at: legacyTodoProjectsCacheURL) }
+            return
+        }
+        let snapshot = CachedMacTodoProjects(macId: macId, macName: macName, projects: reply, updatedAt: now)
+        current[macId] = snapshot
+        cachedMacTodoProjects = current
+        lock.unlock()
+        if shouldCleanLegacy { try? FileManager.default.removeItem(at: legacyTodoProjectsCacheURL) }
+        todoProjectsDir.save(snapshot, key: macId)
+    }
+
+    public func removeTodoProjectSnapshot(macId: String) {
+        lock.lock()
+        let shouldCleanLegacy = claimLegacyTodoCacheCleanupLocked()
+        var current = loadedTodoProjectSnapshotsLocked()
+        current.removeValue(forKey: macId)
+        cachedMacTodoProjects = current
+        lock.unlock()
+        if shouldCleanLegacy { try? FileManager.default.removeItem(at: legacyTodoProjectsCacheURL) }
+        // Remove unconditionally on disk so a corrupt or unreadable snapshot file is still purged.
+        todoProjectsDir.remove(macId)
+    }
+
+    private func claimLegacyTodoCacheCleanupLocked() -> Bool {
+        guard !cleanedLegacyTodoCache else { return false }
+        cleanedLegacyTodoCache = true
+        return true
+    }
+
+    private func loadedTodoProjectSnapshotsLocked() -> [String: CachedMacTodoProjects] {
+        if let cachedMacTodoProjects { return cachedMacTodoProjects }
+        let loaded = Dictionary(
+            todoProjectsDir.all().map { ($0.macId, $0) },
+            uniquingKeysWith: { lhs, rhs in lhs.updatedAt >= rhs.updatedAt ? lhs : rhs }
+        )
+        cachedMacTodoProjects = loaded
+        return loaded
+    }
+
+    // MARK: Focus Filter state (AfterFirstUnlock)
+
+    public func focusFilterState() -> FocusFilterState? {
+        lock.lock(); defer { lock.unlock() }
+        if let cached = cachedFocusFilterState { return cached }
+        let loaded = focusFilterFile.load()
+        cachedFocusFilterState = .some(loaded)
+        return loaded
+    }
+
+    @discardableResult
+    public func saveFocusFilterState(_ state: FocusFilterState?) -> Bool {
+        lock.lock()
+        let effective = state?.isEmpty == true ? nil : state
+        cachedFocusFilterState = .some(effective)
+        lock.unlock()
+        guard let effective else {
+            focusFilterFile.remove()
+            return true
+        }
+        return focusFilterFile.save(effective)
+    }
+
+    private func forgetFocusFilterDevice(macId: String) {
+        lock.lock()
+        let current = (cachedFocusFilterState ?? focusFilterFile.load()) ?? nil
+        lock.unlock()
+        guard var state = current else { return }
+        var changed = false
+        if state.appliedDevices.removeValue(forKey: macId) != nil { changed = true }
+        if var targets = state.targetMacIds, targets.contains(macId) {
+            targets.removeAll { $0 == macId }
+            if targets.isEmpty {
+                // Never let unpairing the last explicitly targeted Mac widen `alwaysRestoreNormal` to all remaining Macs.
+                state.targetMacIds = nil
+                state.alwaysRestoreNormal = false
+            } else {
+                state.targetMacIds = targets
+            }
+            changed = true
+        }
+        guard changed else { return }
+        saveFocusFilterState(state)
     }
 }
 

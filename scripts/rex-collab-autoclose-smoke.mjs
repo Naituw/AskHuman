@@ -140,6 +140,18 @@ export function forwardRex(home) {
         payload.options.shell = "none";
         delete payload.options.interactive;
         args[3] = JSON.stringify(payload);
+      } else if (method === "session.new_layer") {
+        const cmd = payload.layout?.block?.options?.command;
+        assert.ok(Array.isArray(cmd) && cmd.length === 3, `Unexpected new_layer command: ${JSON.stringify(cmd)}`);
+        const [binary, role, launchId] = cmd;
+        assert.equal(binary, path.join(home, "AskHuman"));
+        assert.equal(role, "__agent-launch");
+        assert.ok(launchId);
+        record({ method: "new_block", launchId, keepOpen: payload.layout.block.options?.exit?.on_completion === false });
+        payload.layout.block.options.command = terminalCommand(home, [binary, ...selector(home), role, launchId]);
+        payload.layout.block.options.shell = "none";
+        delete payload.layout.block.options.interactive;
+        args[3] = JSON.stringify(payload);
       } else if (method === "session.new_split") {
         const cmd = payload.layout?.block?.options?.command;
         assert.ok(Array.isArray(cmd) && cmd.includes("__rex-child-dock"), `Unexpected new_split command: ${JSON.stringify(cmd)}`);
@@ -148,15 +160,21 @@ export function forwardRex(home) {
         payload.layout.block.options.shell = "none";
         args[3] = JSON.stringify(payload);
       } else {
+        if (method === "session.swap_blocks") {
+          record({ method: "swap_blocks", blockId: payload.block_id, otherBlockId: payload.other_block_id });
+        }
         assert.ok([
           "session.view",
           "session.list_clients",
           "session.list_blocks",
           "session.move_block",
+          "session.swap_blocks",
           "session.detach_block",
           "session.resize_pane",
           "session.float_block",
           "session.set_layer_state",
+          "com.superlogical.terminal.size",
+          "com.superlogical.terminal.resize",
         ].includes(method), `Unexpected Rex API method ${method}`);
       }
     }
@@ -341,23 +359,45 @@ async function scenarios(home, ah, daemonPid, rex, env, sessionId, hostId) {
   }
   function docked(parent, activeDetail, ...hiddenChildren) {
     const win = windowOf(parent);
-    assert.ok(win.layers.every(layer => layer.kind === "tiled"), "Unexpected floating layer in docked layout");
+    const tiledLayers = win.layers.filter(layer => layer.kind === "tiled");
+    const floatingLayers = win.layers.filter(layer => layer.kind !== "tiled");
+    assert.equal(tiledLayers.length, 1, "Expected exactly one tiled layer in docked layout");
+    assert.ok(floatingLayers.length <= 1, `Expected at most 1 minimized swap-pool layer, got ${floatingLayers.length}`);
+    assert.ok(floatingLayers.every(layer => layer.state === "minimized"), "Floating swap-pool layer must be minimized");
     const dock = dockBlockOf(parent);
     assert.ok(dock, "Missing child dock pane");
-    const ids = win.layers.flatMap(layer => layer.blocks ?? []).map(b => b.block_id);
-    const expected = [parent.blockId, dock.block_id, ...(activeDetail ? [activeDetail.blockId] : [])];
-    assert.deepEqual(ids.sort(), expected.sort());
+    const tiledIds = tiledLayers.flatMap(layer => layer.blocks ?? []).map(b => b.block_id);
+    const expectedTiled = [parent.blockId, dock.block_id, ...(activeDetail ? [activeDetail.blockId] : [])];
+    assert.deepEqual(tiledIds.sort(), expectedTiled.sort());
+    const pooledIds = new Set(floatingLayers.flatMap(layer => layer.blocks ?? []).map(b => b.block_id));
+    assert.ok(pooledIds.size <= 1, `Expected at most 1 block in minimized swap pool, got ${pooledIds.size}`);
     const allBlocks = blocks();
     for (const child of hiddenChildren) {
+      if (pooledIds.has(child.blockId)) {
+        pooledIds.delete(child.blockId);
+        continue;
+      }
       const blk = allBlocks.find(b => b.block_id === child.blockId);
       assert.ok(blk, `Hidden child ${child.name} missing from session blocks`);
       assert.equal(blk.placement, "detached", `Hidden child ${child.name} should be detached`);
     }
+    assert.equal(pooledIds.size, 0, "Minimized swap pool contains unexpected block");
     return dock.block_id;
   }
   function masterRatioOf(parent) {
     const layout = windowOf(parent).layers.find(l => l.kind === "tiled")?.layout;
     return layout?.split?.ratio ?? null;
+  }
+  function verticalSplitOf(parent, dockId, detailId) {
+    const layout = windowOf(parent).layers.find(l => l.kind === "tiled")?.layout;
+    const contains = (node, id) => Boolean(node && (node.block_id === id || (node.split && (contains(node.split.before, id) || contains(node.split.after, id)))));
+    const walk = node => {
+      const sp = node?.split;
+      if (!sp) return null;
+      if (sp.direction === "vertical" && contains(sp.before, dockId) && contains(sp.after, detailId)) return sp;
+      return walk(sp.before) || walk(sp.after);
+    };
+    return walk(layout);
   }
   function assertAlive(actor) {
     assert.ok(present(actor) && alive(actor.pid), `${actor.name} did not survive`);
@@ -521,9 +561,11 @@ async function scenarios(home, ah, daemonPid, rex, env, sessionId, hostId) {
   const third = await spawnChild(parent, "third", "working");
   assert.ok(await closed(oldest) < oldestDue, "Pressure did not reclaim the oldest child early");
   await autoCloseAudit(oldest, "PressureLayout");
-  assert.ok(windowOf(parent).layers.every(layer => layer.kind === "tiled"), "Unexpected floating layer after reclaim");
+  const postReclaimFloats = windowOf(parent).layers.filter(layer => layer.kind !== "tiled");
+  assert.ok(postReclaimFloats.length <= 1 && postReclaimFloats.every(layer => layer.state === "minimized"),
+    "Unexpected visible or extra floating layer after reclaim");
   assert.equal(assertAlive(third).state, "working");
-  console.log("PASS 5  Auto placement reclaimed the oldest idle child with zero floating layers");
+  console.log("PASS 5  Auto placement reclaimed the oldest idle child with <=1 minimized swap pool");
 
   inSession("window", "new", "parent-exit", "--json", "--keep-open", "--cwd", home, "--shell=none",
     "--", ...terminalCommand(home, [process.execPath, agent, "supervisor"]));
@@ -565,25 +607,51 @@ async function scenarios(home, ah, daemonPid, rex, env, sessionId, hostId) {
   await until("detached child joins same tab dock without hijacking d1", () => {
     try { return docked(dockRoot, d1, d2, d3); } catch { return null; }
   });
-  await until("dock TUI renders all 3 children and independent tag", () => {
+  await until("dock TUI renders header collapse control, all 3 children, and no static bottom hint", () => {
     const cap = inSession("block", "capture", "-b", dockId, "--unwrap", "--trim");
-    return cap.includes("子会话") && cap.includes("d1") && cap.includes("d2") && cap.includes("d3") && cap.includes("独立");
+    return cap.includes("子会话") && cap.includes("收起") && cap.includes("d1") && cap.includes("d2")
+      && cap.includes("d3") && cap.includes("独立") && !cap.includes("切详情");
   });
 
-  // Select row 2 -> swaps d2 into detail slot
+  const vSplitBefore = verticalSplitOf(dockRoot, dockId, d1.blockId);
+  assert.ok(vSplitBefore?.split_id, "Missing vertical split between dock and d1");
+
+  // Select row 2 -> atomically swaps pooled d2 into detail slot, preserving vertical split ID!
   inSession("block", "send", "-b", dockId, "2");
-  await until("row 2 swaps d2 into detail", () => {
+  await until("row 2 atomically swaps d2 into detail", () => {
     try { return docked(dockRoot, d2, d1, d3); } catch { return null; }
   });
-  // Select active row 2 again -> collapses detail and widens Master to 72%
-  inSession("block", "send", "-b", dockId, "2");
-  await until("re-selecting active row collapses detail to 72%", () => {
+  assert.equal(verticalSplitOf(dockRoot, dockId, d2.blockId)?.split_id, vSplitBefore.split_id,
+    "Atomic swap recreated vertical split");
+  assert.ok(trace("swap_blocks").length >= 1, "Expected atomic session.swap_blocks call");
+
+  // Select row 3 -> stages detached d3 through minimized pool & atomically swaps, preserving split ID!
+  inSession("block", "send", "-b", dockId, "3");
+  await until("row 3 atomically swaps detached d3 into detail", () => {
+    try { return docked(dockRoot, d3, d1, d2); } catch { return null; }
+  });
+  assert.equal(verticalSplitOf(dockRoot, dockId, d3.blockId)?.split_id, vSplitBefore.split_id,
+    "Detached switch recreated vertical split");
+
+  // Re-selecting already-active row 3 is strictly idempotent (never collapses on click/double-click)
+  inSession("block", "send", "-b", dockId, "3");
+  inSession("block", "send", "-b", dockId, "3");
+  await sleep(350);
+  docked(dockRoot, d3, d1, d2);
+  assert.ok(Math.abs(masterRatioOf(dockRoot) - 0.54) < 0.03, "Re-selecting active row unexpectedly collapsed detail");
+
+  // Explicit collapse via Space -> collapses detail and widens Master to 72%
+  inSession("block", "send", "-b", dockId, " ");
+  await until("Space collapses detail to 72%", () => {
     try {
       docked(dockRoot, null, d1, d2, d3);
       return Math.abs(masterRatioOf(dockRoot) - 0.72) < 0.03;
     } catch { return false; }
   });
-  // Select row 1 while collapsed -> expands straight to d1 and restores 54%
+  await until("collapsed dock header shows expand button", () =>
+    inSession("block", "capture", "-b", dockId, "--unwrap", "--trim").includes("展开"));
+
+  // Select row 1 while collapsed -> widens Master first, expands straight to d1 at 54%
   inSession("block", "send", "-b", dockId, "1");
   await until("selecting row 1 restores detail at 54%", () => {
     try {
@@ -613,19 +681,20 @@ async function scenarios(home, ah, daemonPid, rex, env, sessionId, hostId) {
         && Math.abs(l.bounds[0] - 0.54) < 0.01 && Math.abs(l.bounds[2] - 0.46) < 0.01);
   });
 
-  // Run `agents dock` -> reopens Dock and re-absorbs minimized floats cleanly!
+  // Run `agents dock` -> reopens Dock and re-absorbs floats cleanly (1 detail + <=1 minimized swap pool)!
   const dockRes = await agents(dockRoot, "dock", "--json");
   assert.equal(dockRes.liveChildren, 2);
   dockId = await until("agents dock reopens and re-absorbs minimized floats", () => {
     try {
       const win = windowOf(dockRoot);
-      if (!win.layers.every(l => l.kind === "tiled")) return false;
+      const floats = win.layers.filter(l => l.kind !== "tiled");
+      if (floats.length > 1 || !floats.every(l => l.state === "minimized")) return null;
       const d = dockBlockOf(dockRoot);
-      return d && win.layers[0].blocks.length === 3 ? d.block_id : null;
+      return d && win.layers.find(l => l.kind === "tiled")?.blocks?.length === 3 ? d.block_id : null;
     } catch { return null; }
   });
 
-  // Close d2 -> only d3 left -> Dock dissolves automatically to 54/46 split!
+  // Close d2 -> only d3 left -> Dock dissolves automatically to 54/46 split with zero floating layers!
   run(rex, ["--autostart=false", "api", "call", "block.close", JSON.stringify({ session_id: sessionId, block_id: d2.blockId })], env, home);
   await until("closing down to 1 child dissolves dock back to Master + d3 split", () => {
     try { tiled(dockRoot, d3); return true; } catch { return false; }
@@ -635,7 +704,7 @@ async function scenarios(home, ah, daemonPid, rex, env, sessionId, hostId) {
   await until("closing last child restores Master 100%", () => {
     try { tiled(dockRoot); return true; } catch { return false; }
   });
-  console.log("PASS 7  Single-Tab Master-List-Detail Dock, toggle collapse, Cmd+W recovery, agents dock, and dissolve");
+  console.log("PASS 7  Single-Tab Master-List-Detail Dock, atomic swap, idempotent clicks, collapse, Cmd+W recovery, agents dock, and dissolve");
 }
 
 async function stopDaemon(daemon, ah) {

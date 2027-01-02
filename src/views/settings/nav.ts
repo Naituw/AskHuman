@@ -12,7 +12,6 @@ export type Page =
   | "away"
   | "agents"
   | "remote"
-  | "labs"
   | "about";
 
 /** A page, or one of its sub-pages (`child` is empty for the page itself). */
@@ -28,7 +27,6 @@ export const PAGES: readonly Page[] = [
   "away",
   "agents",
   "remote",
-  "labs",
   "about",
 ];
 
@@ -45,19 +43,24 @@ export type ImChannelId = (typeof IM_CHANNEL_IDS)[number];
 export interface NavLimits {
   everydayIntegrationsReadOnly: boolean;
   supportsAgentTasks: boolean;
+  supportsTodoSync?: boolean;
 }
 
-export const DEFAULT_LIMITS: NavLimits = { everydayIntegrationsReadOnly: false, supportsAgentTasks: true };
+export const DEFAULT_LIMITS: NavLimits = {
+  everydayIntegrationsReadOnly: false,
+  supportsAgentTasks: true,
+  supportsTodoSync: true,
+};
 
 /** The sidebar's groups: the heading's i18n key under `settings.ui.nav` (none for the first). */
 export const NAV_SECTIONS: readonly { id: string; heading: string | null; pages: readonly Page[] }[] = [
   { id: "top", heading: null, pages: ["overview"] },
   { id: "local", heading: "local", pages: ["general", "popup", "away"] },
   { id: "connect", heading: "connect", pages: ["agents", "remote"] },
-  { id: "system", heading: "system", pages: ["labs", "about"] },
+  { id: "system", heading: "system", pages: ["about"] },
 ];
 
-/** Sub-pages listed in the sidebar. General opens preference sync from a single row only. */
+/** Sub-pages listed in the sidebar. General opens its sync sub-pages from rows only. */
 export function childrenOf(page: Page, limits: NavLimits = DEFAULT_LIMITS): readonly string[] {
   if (page === "agents") return limits.everydayIntegrationsReadOnly ? [] : ["behavior", ...AGENT_IDS];
   if (page === "remote") {
@@ -75,7 +78,13 @@ export function isValidRoute(route: SettingsRoute, limits: NavLimits = DEFAULT_L
   if (!isPage(route.page)) return false;
   if (route.page === "agents" && limits.everydayIntegrationsReadOnly) return false;
   if (route.child === "") return true;
-  if (route.page === "general") return route.child === "preference-sync";
+  if (route.page === "general") {
+    if (route.child === "preference-sync") return true;
+    if (route.child === "todo-sync") {
+      return limits.supportsTodoSync !== false && !limits.everydayIntegrationsReadOnly;
+    }
+    return false;
+  }
   return childrenOf(route.page, limits).includes(route.child);
 }
 
@@ -142,8 +151,12 @@ function legacyRoute(tab: string, element: string): SettingsRoute | null {
     }
     case "advanced":
       return { page: "remote", child: "tasks" };
+    case "labs":
     case "experimental":
-      return { page: "labs", child: "" };
+      if (element === "persistent-inbox") return { page: "popup", child: "" };
+      if (element.startsWith("agent-collaboration")) return { page: "agents", child: "behavior" };
+      if (element.startsWith("todo-sync")) return { page: "general", child: "todo-sync" };
+      return { page: "general", child: "" };
     default:
       return null;
   }
@@ -151,16 +164,13 @@ function legacyRoute(tab: string, element: string): SettingsRoute | null {
 
 /**
  * Turn an address into a place on the map: `page[/child][#element[#action]]`, or the old
- * `tab[#element[#action]]` (general, integration, channel, advanced, experimental), which keeps
+ * `tab[#element[#action]]` (general, integration, channel, advanced, experimental, labs), which keeps
  * working for the callers and users that still hold such an address. Null for an address that names
  * nothing the window has (the caller then leaves the window where it is). The limits are not applied
  * here: `limitRoute` does that when the place is shown.
  */
 export function resolveSettingsTarget(raw: string): ResolvedTarget | null {
   const { place, element, action } = parseSettingsTarget(raw);
-  if ((place === "labs" || place === "experimental") && element === "persistent-inbox") {
-    return { route: { page: "popup", child: "" }, element, action };
-  }
   const [pageName = "", child = ""] = place.split("/");
   if (child === "") {
     const moved = legacyRoute(pageName, element);

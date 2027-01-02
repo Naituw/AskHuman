@@ -13,8 +13,8 @@ pub(crate) const RESPONSE_TIMEOUT: Duration = Duration::from_secs(360);
 pub(super) fn disabled_message(lang: Lang) -> String {
     t(
         lang,
-        "Agent collaboration is disabled. Enable it in Settings → Labs.",
-        "Agent 协作未开启，请在「设置 → 实验室」中启用。",
+        "Agent collaboration is disabled. Enable it in Settings → Agents → Behavior.",
+        "Agent 协作未开启，请在「设置 → Agents → 行为」中启用。",
     )
 }
 
@@ -22,15 +22,15 @@ pub(super) fn usage(sub: &str, lang: Lang) -> String {
     let (syntax, en, zh) = match sub {
         "list" => ("[--all] [--tree] [--title <substr>] [--limit N] [--json]", "List sessions and their current activity.", "列出会话及当前活动。"),
         "read" => ("<target> [--limit N] [--max-chars M] [--full] [--json]", "Read status, activity and recent messages.", "查看状态、活动和最近消息。"),
-        "wait" => ("(<target> | --any) [--timeout SEC] [--json]", "Wait for a session to settle (default 60s, maximum 300s).", "等待会话静默（默认 60 秒，最长 300 秒）。"),
-        "send" => ("<target> [--no-wake | --idle-only] [--dry-run] [-f <path>]... [--json] (--stdin | [--] <message>)\n       AskHuman agents send --history [--session <id>] [--limit N] [--json]", "Send a message. Idle sessions may wake unless you specify --no-wake.", "发送消息。默认可唤醒空闲会话，--no-wake 禁止唤醒。"),
+        "wait" => ("(<target> | --any) [--timeout SEC] [--json]", "Wait for a session to settle or hit a new human approval (default 60s, maximum 300s). Already-seen human approvals do not busy-spin.", "等待会话静默或遇到新的待人类审批卡（默认 60 秒，最长 300 秒）；同一已见审批卡不会重复空转唤醒。"),
+        "send" => ("<target> [--no-wake | --idle-only] [--dry-run] [-f <path>]... [--json] (--stdin | [--] <message>)\n       AskHuman agents send --history [--session <id>] [--limit N] [--json]", "Send a message. Idle or resumable ended sessions may wake unless you specify --no-wake.", "发送消息。默认可唤醒空闲或可恢复的已结束会话，--no-wake 禁止唤醒。"),
         "spawn" => ("<agent> [--cwd <dir>] [--title <t>] [--label <l>] [--model <m>] [--effort <e>] [--permission <default|yolo|read-only>] [--placement <auto|split|float|tab>] [--keep-open] [--detached] [--json] (--stdin | [--] <task>)", "Start a child session in the parent directory. Omit --permission to inherit parent YOLO when allowed by policy. Otherwise the Agent uses its defaults. --permission default skips inheritance. Agents need allowYoloSpawn for YOLO. Read-only is a prompt instruction. --detached skips supervision.", "默认在父会话工作目录创建子会话。省略 --permission 时，策略允许则继承父会话的 YOLO，否则遵循 Agent 默认权限。显式 default 跳过继承。Agent 请求或继承 YOLO 均需开启 allowYoloSpawn。只读要求通过提示词传达。--detached 跳过托管。"),
-        "inbox" => ("[--req <req_id>] [--full] [--json]", "Read pending requests and mark notices read. Use --full for clipped messages.", "查看待答请求并将通知标为已读。用 --full 查看完整正文。"),
+        "inbox" => ("[--req <req_id>] [--full] [--json]", "Read pending requests, mark notices read, and view read-only pending human approvals (never reply to those). Use --full for clipped messages.", "查看待答请求、将通知标为已读，并查看只读的待人类审批项（勿对其调用 reply）。用 --full 查看完整正文。"),
         "reply" => ("<req_id> [-o <option>]... [-a <q:opt1,opt2|text>]... [--answers-json <json>] [-f <path>]... [--approve-end] [--escalate <reason>] [--json] [--stdin | [--] <message>]",
-            "Choose by number (from 1) or label. For multiple questions use -a '1:1,2|notes' -a '2:1' or --answers-json '[{\"question\":1,\"options\":[\"1\"],\"text\":\"notes\"}]'. For whats_next approve with --approve-end or send new instructions. Use --escalate alone to ask a human.",
-            "按序号（从 1 开始）或选项原文选择。多题用 -a '1:1,2|说明' -a '2:1' 或 --answers-json '[{\"question\":1,\"options\":[\"1\"],\"text\":\"说明\"}]'。whats_next 用 --approve-end 批准结束，或发送返工指令。单独用 --escalate 转交人类。"),
+            "Choose by number (from 1), full option text, or unambiguous bare label. For multiple questions (required for multi-question native prompts) use -a '1:1,2|notes' -a '2:1' or --answers-json '[{\"question\":1,\"options\":[\"1\"],\"text\":\"notes\"}]'. For whats_next approve with --approve-end or send new instructions. Use --escalate alone to ask a human. Permission/collab/trust confirmations are human-only (permissionApprovalHumanOnly).",
+            "按序号（从 1 开始）、选项原文或无歧义的裸标签选择。多题（原生多题提问必传结构化回答）用 -a '1:1,2|说明' -a '2:1' 或 --answers-json '[{\"question\":1,\"options\":[\"1\"],\"text\":\"说明\"}]'。whats_next 用 --approve-end 批准结束，或发送返工指令。单独用 --escalate 转交人类。权限/协作/信任确认仅归人类审批（permissionApprovalHumanOnly）。"),
         "adopt" => ("<target> [--json]", "Supervise a session. May require human confirmation.", "接管会话监督，可能需要人类确认。"),
-        "detach" => ("<target> [--json]", "Release supervision and return pending requests to the human.", "解除监督，将待答请求转交人类。"),
+        "detach" => ("<target> [--json]", "Release supervision and return pending requests to the human. Does not close the child process or free the parent's child-quota slot, and cancels scheduled auto-close (approvedEnd); use close to shut down a finished spawned child.", "仅解除监督并将待答请求转交人类。不会关闭子进程或释放父会话的子会话配额，且会取消已排期的自动关闭（approvedEnd）；关闭已完成的协作子会话请用 close。"),
         "close" => ("<target> [--force] [--json]", "Close a spawned child session. Use --force only after confirmation.", "关闭协作创建的子会话。请仅在确认后使用 --force。"),
         "history" => ("[--session <id>] [--limit N] [--json]", "Review message delivery history.", "查看消息投递记录。"),
         "dock" => ("[--json]", "Reopen the child-session dock in this Rex tab.", "在当前 Rex 标签页中重新打开子会话列表。"),
@@ -41,11 +41,25 @@ pub(super) fn usage(sub: &str, lang: Lang) -> String {
         t(lang, "Usage:", "用法："),
         t(lang, en, zh)
     );
-    if syntax.contains("<target>") {
+    if matches!(sub, "list" | "read") {
         help.push_str(&t(
             lang,
-            " Target: kind:session_id or a unique prefix (optionally kind:prefix).",
-            " 目标：kind:session_id 或唯一前缀（可带 kind:）。",
+            " An ended session may still wake. Check canWake, then use send --dry-run to verify delivery and permissions.",
+            " 已结束的会话仍可能唤醒。查看 canWake，再用 send --dry-run 检查投递通道和权限。",
+        ));
+    }
+    if syntax.contains("<target>") || sub == "history" {
+        help.push_str(&t(
+            lang,
+            " Target: kind:session_id, unique prefix (optionally kind:prefix), askhuman://agent/<kind>:<id>, or a full [label](askhuman://agent/<kind>:<id>) link.",
+            " 目标：kind:session_id、唯一前缀（可带 kind:）、askhuman://agent/<kind>:<id> 或完整链接 [标签](askhuman://agent/<kind>:<id>)。",
+        ));
+    }
+    if matches!(sub, "list" | "read" | "spawn" | "inbox") {
+        help.push_str(&t(
+            lang,
+            " Paste the returned `ref` link verbatim when mentioning a session to a human.",
+            " 向人类提及会话时，请原样粘贴返回的 `ref` 链接。",
         ));
     }
     help
@@ -388,6 +402,11 @@ fn session_line(row: &Value) -> String {
         field(row, "sessionId"),
         field(row, "quiescence")
     );
+    if row["quiescence"] == "ended" {
+        if let Some(wake) = row["canWake"].as_bool() {
+            line.push_str(&format!("  canWake={wake}"));
+        }
+    }
     if row["isSelf"] == true {
         line.push_str("  (self)");
     }
@@ -406,6 +425,24 @@ fn session_line(row: &Value) -> String {
     let pending = &row["pendingRequest"];
     if let Some(summary) = pending["summary"].as_str() {
         line.push_str(&format!("  [{}] {summary}", request_id(pending)));
+    }
+    let approval = &row["pendingApproval"];
+    if let Some(req_id) = approval["reqId"].as_str() {
+        let kind = field(approval, "kind");
+        let tool = approval["tool"].as_str().filter(|s| !s.is_empty());
+        let tag = match tool {
+            Some(tool) => format!("{kind}/{tool}"),
+            None => kind.to_string(),
+        };
+        let detail = approval["summary"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| approval["title"].as_str())
+            .unwrap_or_default();
+        line.push_str(&format!("  [humanApproval:{tag} {req_id}] {detail}"));
+    }
+    if let Some(reference) = row["ref"].as_str().filter(|s| !s.is_empty()) {
+        line.push_str(&format!("  Ref: {reference}"));
     }
     line
 }
@@ -489,6 +526,9 @@ fn render_request(item: &Value, lang: Lang) -> String {
         }
     }
     let mut lines = vec![header];
+    if let Some(reference) = item["ref"].as_str().filter(|s| !s.is_empty()) {
+        lines.push(format!("Ref: {reference}"));
+    }
     if let Some(files) = item["files"].as_array() {
         for file in files {
             lines.push(format!(
@@ -592,6 +632,13 @@ fn render(result: &Value, lang: Lang) -> String {
             )
         };
     }
+    if result["code"] == "permissionApprovalHumanOnly" {
+        return t(
+            lang,
+            "Permission, collaboration, and workspace-trust confirmations are human-only and cannot be answered via `agents reply` (permissionApprovalHumanOnly).",
+            "权限、协作及工作区信任确认仅可由人类决定，不能通过 `agents reply` 回复（permissionApprovalHumanOnly）。",
+        );
+    }
     if result["code"] == "requestClosed" {
         let reason = field(result, "reason");
         let detail = match reason {
@@ -619,13 +666,50 @@ fn render(result: &Value, lang: Lang) -> String {
             .collect();
         if let Some(notices) = result["notices"].as_array() {
             for notice in notices {
-                blocks.push(format!(
+                let mut line = format!(
                     "[{}] {}  {}",
                     field(notice, "kind"),
                     child_label(notice),
                     field(notice, "summary")
-                ));
+                );
+                if let Some(reference) = notice["ref"].as_str().filter(|s| !s.is_empty()) {
+                    line.push_str(&format!("  Ref: {reference}"));
+                }
+                blocks.push(line);
             }
+        }
+        if let Some(approvals) = result["pendingHumanApprovals"]
+            .as_array()
+            .filter(|list| !list.is_empty())
+        {
+            let mut section = vec![t(
+                lang,
+                "Pending human approvals (read-only; human-only — do not call `agents reply`):",
+                "等待人类审批（只读；仅人类可决定，勿调用 `agents reply`）：",
+            )];
+            for item in approvals {
+                let kind = field(item, "kind");
+                let tool = item["tool"].as_str().filter(|s| !s.is_empty());
+                let tag = match tool {
+                    Some(tool) => format!("{kind}/{tool}"),
+                    None => kind.to_string(),
+                };
+                let mut line = format!(
+                    "- {}  {}  [{tag}]  {}",
+                    request_id(item),
+                    child_label(item),
+                    field(item, "title")
+                );
+                let summary = field(item, "summary");
+                if !summary.is_empty() && summary != field(item, "title") {
+                    line.push_str(&format!(" — {summary}"));
+                }
+                if let Some(reference) = item["childRef"].as_str().filter(|s| !s.is_empty()) {
+                    line.push_str(&format!("  Ref: {reference}"));
+                }
+                section.push(line);
+            }
+            blocks.push(section.join("\n"));
         }
         return if blocks.is_empty() {
             t(lang, "Inbox empty.", "收件箱为空。")
@@ -664,6 +748,9 @@ fn render(result: &Value, lang: Lang) -> String {
             field(result, "agent"),
             field(result, "placementLabel")
         );
+        if let Some(reference) = result["ref"].as_str().filter(|s| !s.is_empty()) {
+            rendered.push_str(&format!("\nRef: {reference}"));
+        }
         if let Some(notice) = result["notice"].as_str().filter(|s| !s.trim().is_empty()) {
             rendered.push('\n');
             rendered.push_str(notice);
@@ -744,8 +831,43 @@ fn render(result: &Value, lang: Lang) -> String {
     if snapshot["status"].is_object() {
         let status = &snapshot["status"];
         lines.push(session_line(status));
+        if status["ref"].as_str().is_none() {
+            if let Some(reference) = snapshot["ref"].as_str().filter(|s| !s.is_empty()) {
+                lines.push(format!("Ref: {reference}"));
+            }
+        }
         if snapshot["pendingRequest"].is_object() {
             lines.push(render_request(&snapshot["pendingRequest"], lang));
+        }
+        let approval = if result["pendingApproval"].is_object() {
+            Some(&result["pendingApproval"])
+        } else if snapshot["pendingApproval"].is_object() {
+            Some(&snapshot["pendingApproval"])
+        } else {
+            None
+        };
+        if let Some(approval) = approval {
+            let kind = field(approval, "kind");
+            let tool = approval["tool"].as_str().filter(|s| !s.is_empty());
+            let tag = match tool {
+                Some(tool) => format!("{kind}/{tool}"),
+                None => kind.to_string(),
+            };
+            lines.push(t(
+                lang,
+                "[Waiting for human approval (read-only; human-only — do not call `agents reply`)]",
+                "[等待人类审批（只读；仅人类可决定，勿调用 `agents reply`）]",
+            ));
+            let mut detail = format!(
+                "{}  [{tag}]  {}",
+                request_id(approval),
+                field(approval, "title")
+            );
+            let summary = field(approval, "summary");
+            if !summary.is_empty() && summary != field(approval, "title") {
+                detail.push_str(&format!(" — {summary}"));
+            }
+            lines.push(detail);
         }
         if let Some(cwd) = status["cwd"].as_str() {
             lines.push(cwd.to_owned());
@@ -836,6 +958,45 @@ mod tests {
 
     fn command(sub: &str, args: &[&str]) -> Command {
         parse(sub, &args.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap()
+    }
+
+    #[test]
+    fn help_distinguishes_detach_from_close() {
+        let en = usage("detach", Lang::En);
+        assert!(en.contains("Does not close the child process"));
+        assert!(en.contains("or free the parent's child-quota slot"));
+        assert!(en.contains("cancels scheduled auto-close (approvedEnd)"));
+        assert!(en.contains("use close to shut down"));
+        assert!(usage("close", Lang::En).contains("Close a spawned child session"));
+
+        let zh = usage("detach", Lang::Zh);
+        assert!(zh.contains("不会关闭子进程或释放父会话的子会话配额"));
+        assert!(zh.contains("取消已排期的自动关闭（approvedEnd）"));
+        assert!(zh.contains("关闭已完成的协作子会话请用 close"));
+        assert!(usage("close", Lang::Zh).contains("关闭协作创建的子会话"));
+    }
+
+    #[test]
+    fn issue45_read_and_list_explain_wake_preflight() {
+        for sub in ["read", "list"] {
+            for lang in [Lang::En, Lang::Zh] {
+                let text = usage(sub, lang);
+                assert!(
+                    text.contains("canWake") && text.contains("send --dry-run"),
+                    "{text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn issue45_ended_session_line_shows_wake_capability() {
+        for value in [true, false] {
+            let line = session_line(
+                &serde_json::json!({"kind":"codex","sessionId":"thread","quiescence":"ended","canWake":value}),
+            );
+            assert!(line.contains(&format!("canWake={value}")), "{line}");
+        }
     }
 
     #[test]
@@ -1322,5 +1483,184 @@ mod tests {
             Lang::En
         )
         .is_err());
+    }
+
+    #[test]
+    fn cli_renders_agent_ref_links_and_accepts_them_as_targets() {
+        use serde_json::json;
+        let reference = "[Fix login](askhuman://agent/codex:0195a1b2-3c4d-7e8f)";
+        for sub in ["read", "wait", "send", "adopt", "detach", "close"] {
+            let args: Vec<&str> = if sub == "send" {
+                vec![reference, "hello"]
+            } else {
+                vec![reference]
+            };
+            assert!(valid_usage(
+                sub,
+                &args.iter().map(|s| s.to_string()).collect::<Vec<_>>()
+            ));
+        }
+        assert!(valid_usage(
+            "history",
+            &["--session".into(), reference.into()]
+        ));
+
+        let list = render(
+            &json!({"sessions":[{"kind":"codex","sessionId":"0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b","quiescence":"working","title":"Fix login","ref":reference}]}),
+            Lang::En,
+        );
+        assert!(list.contains(&format!("Ref: {reference}")), "{list}");
+
+        let spawned = render(
+            &json!({"ok":true,"status":"started","agent":"codex","sessionId":"0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b","placementLabel":"Rex","ref":reference}),
+            Lang::En,
+        );
+        assert!(
+            spawned.contains(&format!("\nRef: {reference}")),
+            "{spawned}"
+        );
+
+        let inbox = render(
+            &json!({"items":[{"reqId":"r1","kind":"ask","childKind":"codex","childSessionId":"0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b","ref":reference,"message":"Done?"}],"notices":[{"kind":"turnEnd","childKind":"codex","childSessionId":"0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b","summary":"ok","ref":reference}]}),
+            Lang::En,
+        );
+        assert_eq!(inbox.matches(&format!("Ref: {reference}")).count(), 2);
+
+        for lang in [Lang::En, Lang::Zh] {
+            assert!(usage("read", lang).contains("askhuman://agent/<kind>:<id>"));
+            assert!(usage("list", lang).contains("`ref`"));
+        }
+    }
+
+    #[test]
+    fn cli_renders_read_only_human_approvals_and_permission_refusal() {
+        use serde_json::json;
+        let approval = json!({
+            "reqId": "confirm-1",
+            "kind": "permission",
+            "tool": "Bash",
+            "title": "Allow Bash command?",
+            "summary": "Run cargo test",
+            "createdAt": 100
+        });
+        let list_out = render(
+            &json!({"sessions":[{"kind":"claude","sessionId":"child-1","quiescence":"waitingHuman","pendingApproval":approval}]}),
+            Lang::En,
+        );
+        assert!(
+            list_out.contains("[humanApproval:permission/Bash confirm-1] Run cargo test"),
+            "{list_out}"
+        );
+
+        let read_out = render(
+            &json!({
+                "ok": true,
+                "status": {"kind":"claude","sessionId":"child-1","quiescence":"waitingHuman"},
+                "pendingApproval": approval,
+                "activity": [],
+                "messages": [],
+                "totalMessages": 0
+            }),
+            Lang::En,
+        );
+        assert!(
+            read_out.contains("do not call `agents reply`"),
+            "{read_out}"
+        );
+        assert!(
+            read_out.contains("confirm-1  [permission/Bash]"),
+            "{read_out}"
+        );
+
+        let inbox_json = json!({
+            "ok": true,
+            "items": [],
+            "notices": [],
+            "pendingHumanApprovals": [{
+                "reqId": "confirm-1",
+                "kind": "permission",
+                "tool": "Bash",
+                "title": "Allow Bash command?",
+                "summary": "Run cargo test",
+                "childKind": "claude",
+                "childSessionId": "child-12345678",
+                "childTitle": "Worker",
+                "childRef": "[Worker](askhuman://agent/claude:child-12)",
+                "createdAt": 100
+            }]
+        });
+        let inbox_en = render(&inbox_json, Lang::En);
+        assert!(inbox_en.contains("Pending human approvals"), "{inbox_en}");
+        assert!(
+            inbox_en.contains("do not call `agents reply`"),
+            "{inbox_en}"
+        );
+        assert!(inbox_en.contains("confirm-1"), "{inbox_en}");
+        assert!(
+            inbox_en.contains("Ref: [Worker](askhuman://agent/claude:child-12)"),
+            "{inbox_en}"
+        );
+        assert!(!inbox_en.contains("Inbox empty."), "{inbox_en}");
+
+        let inbox_zh = render(&inbox_json, Lang::Zh);
+        assert!(inbox_zh.contains("等待人类审批"), "{inbox_zh}");
+        assert!(inbox_zh.contains("勿调用 `agents reply`"), "{inbox_zh}");
+
+        let err_en = render(
+            &json!({"ok": false, "code": "permissionApprovalHumanOnly"}),
+            Lang::En,
+        );
+        assert!(err_en.contains("permissionApprovalHumanOnly"), "{err_en}");
+        assert!(err_en.contains("human-only"), "{err_en}");
+
+        let err_zh = render(
+            &json!({"ok": false, "code": "permissionApprovalHumanOnly"}),
+            Lang::Zh,
+        );
+        assert!(err_zh.contains("permissionApprovalHumanOnly"), "{err_zh}");
+        assert!(err_zh.contains("人类"), "{err_zh}");
+
+        // Concurrent double confirmations on one child: `wait` places the newly triggering confirm
+        // (c2) at top-level `pendingApproval` while `session.pendingApproval` holds the earlier
+        // still-open confirm (c1). CLI must render c2 rather than stale c1.
+        let c1 = json!({
+            "reqId": "confirm-1",
+            "kind": "permission",
+            "tool": "Bash",
+            "title": "Allow old command?",
+            "summary": "Old summary",
+            "createdAt": 100
+        });
+        let c2 = json!({
+            "reqId": "confirm-2",
+            "kind": "permission",
+            "tool": "Write",
+            "title": "Allow new write?",
+            "summary": "New summary",
+            "createdAt": 200
+        });
+        let wait_out = render(
+            &json!({
+                "ok": true,
+                "timedOut": false,
+                "status": "waitingHuman",
+                "waitingReason": "humanApproval",
+                "pendingApproval": c2,
+                "session": {
+                    "ok": true,
+                    "status": {"kind": "claude", "sessionId": "child-1", "quiescence": "waitingHuman"},
+                    "pendingApproval": c1,
+                    "activity": [],
+                    "messages": [],
+                    "totalMessages": 0
+                }
+            }),
+            Lang::En,
+        );
+        assert!(
+            wait_out.contains("confirm-2  [permission/Write]  Allow new write? — New summary"),
+            "{wait_out}"
+        );
+        assert!(!wait_out.contains("confirm-1"), "{wait_out}");
     }
 }

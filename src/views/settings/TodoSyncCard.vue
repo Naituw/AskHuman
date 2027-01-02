@@ -148,7 +148,6 @@ async function onClear(): Promise<void> {
   <SGroup v-if="status" id="todo-sync-card" class="ts-card">
     <template #title>
       {{ t("settings.experimental.todoSync.title") }}
-      <span class="sx-badge">{{ t("settings.ui.common.experimental") }}</span>
       <SInfo :text="t('settings.experimental.todoSync.desc')" />
     </template>
     <SRow v-if="!status.supported" :desc="t('settings.experimental.todoSync.unsupported')" />

@@ -30,6 +30,7 @@ fn get(req_id: &str, key: &str, limit: u32) -> wire::SessionHistoryGet {
         pictures: false,
         inline_assets: false,
         refs: false,
+        agent_refs: false,
     }
 }
 
@@ -343,6 +344,7 @@ fn history_get(req_id: &str, id: &str) -> wire::HistoryExchangeGet {
         id: id.into(),
         inline_assets: false,
         refs: false,
+        agent_refs: false,
     }
 }
 

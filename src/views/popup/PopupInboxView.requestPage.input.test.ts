@@ -1,4 +1,4 @@
-import { config, flushPromises } from "@vue/test-utils";
+import { flushPromises } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isMac } from "../../lib/platform";
 import type { AskRequest, PopupInboxRequest, TodoEntry } from "../../lib/types";
@@ -371,25 +371,21 @@ describe("window input on a real mixed request page", () => {
   });
 
   it("reveals a real mark on sequential question 2 without losing the logical hit", async () => {
-    const stubs = config.global.stubs;
-    config.global.stubs = { ...stubs, transition: false };
-    try {
-      init({ verticalQuestions: false });
-      await mount();
-      press(fieldOf().element, "f", primary);
-      await flushPromises();
-      const find = view().get<HTMLInputElement>(".popup-find-input");
-      await find.setValue("orbit");
-      await flushPromises();
-      const mark = () => view().get("mark.popup-find-hit-current");
-      expect(mark().element.closest("[data-find-seg]")?.getAttribute("data-find-seg")).toBe("q:q-0-msg");
-      press(find.element, "g", primary);
-      await flushPromises();
-      expect(view().get(".q-label").text()).toContain("2/2");
-      expect(mark().text()).toBe("orbit");
-      expect(mark().element.closest("[data-find-seg]")?.getAttribute("data-find-seg")).toBe("q:q-1-msg");
-      expect(view().get(".popup-find-input").element).toBe(find.element);
-    } finally { config.global.stubs = stubs; }
+    init({ verticalQuestions: false });
+    await mount();
+    press(fieldOf().element, "f", primary);
+    await flushPromises();
+    const find = view().get<HTMLInputElement>(".popup-find-input");
+    await find.setValue("orbit");
+    await flushPromises();
+    const mark = () => view().get("mark.popup-find-hit-current");
+    expect(mark().element.closest("[data-find-seg]")?.getAttribute("data-find-seg")).toBe("q:q-0-msg");
+    press(find.element, "g", primary);
+    await flushPromises();
+    expect(view().get(".q-label").text()).toContain("2/2");
+    expect(mark().text()).toBe("orbit");
+    expect(mark().element.closest("[data-find-seg]")?.getAttribute("data-find-seg")).toBe("q:q-1-msg");
+    expect(view().get(".popup-find-input").element).toBe(find.element);
   });
 
   it.each(["ordinary", "What's next", "sequential first and last"])("routes %s todo keys and writes through Q only", async mode => {

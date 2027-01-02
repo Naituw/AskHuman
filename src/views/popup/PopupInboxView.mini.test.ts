@@ -200,6 +200,9 @@ describe("the small window and the body swap", () => {
       expect(layouts()).toHaveLength(1);
       expect(layouts()[0].sidebar).toBe(true);
       expect(layouts()[0].collapsed!.width).toBe(PREFERRED);
+      expect(attr("data-motion-paused")).toBeUndefined();
+      expect(wrapper.get(".inbox-sidebar").element.closest("[data-motion-paused]")).toBeNull();
+      expect(wrapper.get(".inbox-body").attributes("data-motion-paused")).toBe("");
       expect(wrapper.find(".inbox-error").exists()).toBe(false);
       expect(wrapper.find(".inbox-sidebar").exists()).toBe(true);
       expect(wrapper.findAll(".inbox-row")).toHaveLength(1);

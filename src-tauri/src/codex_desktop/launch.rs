@@ -1,13 +1,17 @@
 use super::{runtime, Config, CreateTransport, LaunchTarget};
 use crate::i18n::Lang;
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 pub fn integration_enabled() -> bool {
     cfg!(target_os = "macos")
         && !crate::dev_instance::is_dev_instance_context()
-        && crate::integrations::agent_mode::current(
-            crate::integrations::agent_rules::AgentTarget::Codex,
-        ) != crate::integrations::agent_mode::Mode::None
+        && integration_configured()
+}
+
+fn integration_configured() -> bool {
+    crate::integrations::agent_mode::current(crate::integrations::agent_rules::AgentTarget::Codex)
+        != crate::integrations::agent_mode::Mode::None
 }
 
 pub fn available(config: &Config) -> bool {
@@ -15,17 +19,32 @@ pub fn available(config: &Config) -> bool {
 }
 
 pub fn queue_send_available(session_id: &str) -> bool {
-    if uuid::Uuid::parse_str(session_id).is_err() || !integration_enabled() {
-        return false;
+    uuid::Uuid::parse_str(session_id).is_ok()
+        && integration_enabled()
+        && queue_home().is_some_and(|home| runtime::is_desktop_thread(&home, session_id))
+}
+
+pub fn queue_sendable<'a>(ids: impl Iterator<Item = &'a str>) -> HashSet<String> {
+    queue_sendable_with(ids, integration_enabled)
+}
+
+fn queue_sendable_with<'a>(
+    ids: impl Iterator<Item = &'a str>,
+    enabled: impl FnOnce() -> bool,
+) -> HashSet<String> {
+    let ids: Vec<_> = ids.filter(|id| uuid::Uuid::parse_str(id).is_ok()).collect();
+    if ids.is_empty() || !enabled() {
+        return HashSet::new();
     }
+    queue_home()
+        .and_then(|home| runtime::desktop_threads(&home, &ids))
+        .unwrap_or_default()
+}
+
+fn queue_home() -> Option<PathBuf> {
     let config = crate::config::AppConfig::load_without_secrets().codex_desktop;
-    match runtime::inspect_control(&config) {
-        Ok(runtime::ControlInstallation {
-            installation,
-            transport: CreateTransport::Queue,
-        }) => runtime::is_desktop_thread(&installation.home, session_id),
-        _ => false,
-    }
+    let control = runtime::inspect_control(&config).ok()?;
+    (control.transport == CreateTransport::Queue).then_some(control.installation.home)
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -290,6 +309,87 @@ impl LaunchStatus {
 mod tests {
     use super::*;
     use crate::integrations::agent_lifecycle::LifecycleStatus;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn queue_probe_reads_once_per_list_and_reloads_all_sources() {
+        use crate::{onboarding::testutil, paths};
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "queue_probe_reads_once_per_list_and_reloads_all_sources",
+            );
+        }
+        let home = testutil::throwaway_home();
+        let codex = paths::codex_dir();
+        let app = home.join("Sample.app");
+        let exe = app.join("Contents/Resources/codex");
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(&exe, "#!/bin/sh\necho 'codex-cli 0.148.0'\n").unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+        let plist = app.join("Contents/Info.plist");
+        let version = |v: &str| {
+            let xml = format!("<plist><dict><key>CFBundleShortVersionString</key><string>{v}</string></dict></plist>");
+            fs::write(&plist, xml).unwrap();
+        };
+        version("26.1117.31558");
+        fs::create_dir_all(&codex).unwrap();
+        let toml = paths::codex_config_toml();
+        fs::write(&toml, "[mcp_servers.askhuman]").unwrap();
+        let configure = |dir: &std::path::Path| {
+            fs::write(
+                paths::config_file(),
+                serde_json::json!({"codexDesktop":{"appPath":app,"codexHome":dir}}).to_string(),
+            )
+            .unwrap()
+        };
+        configure(&codex);
+        let db = rusqlite::Connection::open(codex.join("state_5.sqlite")).unwrap();
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL;
+            CREATE TABLE threads(id TEXT PRIMARY KEY, archived INTEGER DEFAULT 0,
+            originator TEXT DEFAULT 'Codex Desktop', source TEXT);",
+        )
+        .unwrap();
+        let ids: Vec<_> = (0..34).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+        for id in &ids {
+            db.execute("INSERT INTO threads(id) VALUES (?1)", [id])
+                .unwrap();
+        }
+        let calls = std::cell::Cell::new(0);
+        let probe = || {
+            queue_sendable_with(ids.iter().map(String::as_str), || {
+                calls.set(calls.get() + 1);
+                integration_configured()
+            })
+        };
+        assert_eq!(probe().len(), ids.len());
+        assert_eq!(calls.get(), 1);
+        assert_eq!(runtime::tests::DB_OPENS.get(), 1);
+        assert_eq!(runtime::tests::PLIST_READS.get(), 1);
+
+        db.execute("UPDATE threads SET archived=1 WHERE id=?1", [&ids[0]])
+            .unwrap();
+        assert!(!probe().contains(&ids[0]));
+        db.execute("UPDATE threads SET archived=0", []).unwrap();
+        assert!(probe().contains(&ids[0]));
+        version("26.1117.31557");
+        assert!(probe().is_empty());
+        version("26.1117.31558");
+        assert_eq!(probe().len(), 34);
+        fs::write(&toml, "[mcp_servers.examplex]").unwrap();
+        assert!(probe().is_empty());
+        fs::write(&toml, "[mcp_servers.askhuman]").unwrap();
+        paths::with_agent_root(crate::agents::AgentKind::Codex, &home, || {
+            assert!(probe().is_empty())
+        });
+        configure(&home);
+        assert!(probe().is_empty());
+        configure(&codex);
+        assert_eq!(probe().len(), 34);
+    }
 
     fn tracking() -> LifecycleStatus {
         LifecycleStatus {

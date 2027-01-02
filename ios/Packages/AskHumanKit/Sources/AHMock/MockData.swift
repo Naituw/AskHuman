@@ -25,7 +25,8 @@ public enum MockData {
         annotations: Bool = false, attachmentAnnotations: Bool = false, htmlAnnotations: Bool = false,
         sessionHistoryMacs: Set<String> = [], historyPictureMacs: Set<String> = [],
         assetPreviewMacs: Set<String> = [], notes: Bool = false, taskSkills: Bool = true,
-        inlineAssets: Bool = false, messageRefs: Bool = false, sessionMarks: Bool = false, homeDirectMode: Bool = false
+        inlineAssets: Bool = false, messageRefs: Bool = false, agentRefs: Bool = false,
+        sessionMarks: Bool = false, homeDirectMode: Bool = false
     ) -> [MacState] {
         [
             MacState(
@@ -37,7 +38,7 @@ public enum MockData {
                     htmlAnnotations: htmlAnnotations, sessionHistory: sessionHistoryMacs.contains(homeMacId),
                     historyPictures: historyPictureMacs.contains(homeMacId), assetPreview: assetPreviewMacs.contains(homeMacId),
                     notes: notes, batchNoteAck: true, taskSkills: taskSkills, inlineAssets: inlineAssets, messageRefs: messageRefs,
-                    sessionMarks: sessionMarks
+                    agentRefs: agentRefs, sessionMarks: sessionMarks
                 ),
                 slot: SlotInfo(active: false, autoActivation: true),
                 pairedAt: now.addingTimeInterval(-86_400 * 12), lastSeenAt: now, pendingCount: 0, pushStatus: "ok",
@@ -49,7 +50,7 @@ public enum MockData {
                     newTask: true, interject: true, watch: true, todos: knowTodos, answerTodos: knowTodos && pickTodos,
                     away: awayMode, annotations: annotations, sessionHistory: sessionHistoryMacs.contains(officeMacId),
                     historyPictures: historyPictureMacs.contains(officeMacId), messageRefs: messageRefs,
-                    sessionMarks: sessionMarks
+                    agentRefs: agentRefs, sessionMarks: sessionMarks
                 ),
                 slot: SlotInfo(active: true, autoActivation: false),
                 pairedAt: now.addingTimeInterval(-86_400 * 3), lastSeenAt: now.addingTimeInterval(link == .online ? 0 : -3_600),
@@ -504,7 +505,7 @@ public enum MockData {
                     ConfirmFieldView(id: "at", label: "时间", value: "\(ms(now.addingTimeInterval(-40)))", kind: "timestamp"),
                 ],
                 detail: ConfirmDetailView(
-                    summary: "git push --force-with-lease origin feature/ios",
+                    summary: "将整理后的 iOS 分支强制推送到远端（已启用 lease 保护）",
                     bodyMd: "```bash\ngit push --force-with-lease origin feature/ios\n```\n\n将覆盖远端分支上的 3 个提交。"
                 ),
                 choices: [

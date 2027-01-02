@@ -95,14 +95,21 @@ extension PhoneEngine {
         }
         mac.agentsRev = delta.rev
         for key in delta.remove { mac.agents[key] = nil }
+        var revivedWatchKeys: [String] = []
         for view in delta.upsert {
             let id = AgentItem.key(macId, view.key)
             if wantedWatches.contains(id), Self.changesTheFrame(from: mac.agents[view.key], to: view) {
                 watchHealth[id]?.changedAt = clock.now()
             }
+            if view.state != "ended", wantedWatches.contains(id), watches[id]?.closed == "ended" {
+                revivedWatchKeys.append(view.key)
+            }
             mac.agents[view.key] = view
         }
         macs[macId] = mac
+        if !revivedWatchKeys.isEmpty {
+            await reopenRevivedWatches(macId, agentKeys: revivedWatchKeys)
+        }
     }
 
     /// Whether the change of an Agent in the list is one a live view shows too, so that a frame is due after it.
@@ -225,14 +232,45 @@ extension PhoneEngine {
     /// Mac knows none of them).
     func reopenWatches(_ macId: String) async {
         guard foreground else { return }
+        let mac = macs[macId]
+        var reopened = false
         for id in wantedWatches.sorted() where id.hasPrefix(macId + "|") {
+            let agentKey = String(id.dropFirst(macId.count + 1))
+            if let closed = watches[id]?.closed {
+                // Only reopen a watch closed with `"ended"` once the session has revived; never reopen `"limit"` or `"notFound"`.
+                guard closed == "ended", let view = mac?.agents[agentKey], view.state != "ended" else { continue }
+                watches[id]?.closed = nil
+                watches[id]?.latestHeld = nil
+                watches[id]?.frame = nil
+            }
             // A Mac that restarted numbers its frames from 1 again: they are not old frames to be dropped, and without this
             // the page would stay as it was until the user left it and came back.
             watches[id]?.seq = 0
             watchHealth[id] = WatchHealth(openedAt: clock.now())
-            await send(WatchOpen(agentKey: String(id.dropFirst(macId.count + 1))), to: macId)
+            reopened = true
+            await send(WatchOpen(agentKey: agentKey), to: macId)
         }
-        armWatchdog()
+        if reopened { armWatchdog() }
+    }
+
+    /// Reopens watches previously closed with `"ended"` when a session revives via `agents.delta`.
+    func reopenRevivedWatches(_ macId: String, agentKeys: [String]) async {
+        guard foreground, let mac = macs[macId], mac.sync == .synced else { return }
+        var reopened = false
+        for agentKey in agentKeys {
+            let id = AgentItem.key(macId, agentKey)
+            guard wantedWatches.contains(id), watches[id]?.closed == "ended",
+                  let view = mac.agents[agentKey], view.state != "ended"
+            else { continue }
+            watches[id]?.seq = 0
+            watches[id]?.closed = nil
+            watches[id]?.latestHeld = nil
+            watches[id]?.frame = nil
+            watchHealth[id] = WatchHealth(openedAt: clock.now())
+            reopened = true
+            await send(WatchOpen(agentKey: agentKey), to: macId)
+        }
+        if reopened { armWatchdog() }
     }
 
     func suspendWatches() async {

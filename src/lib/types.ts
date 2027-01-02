@@ -511,6 +511,37 @@ export interface TodoRefStateEntry {
   project: string;
 }
 
+/** Live or historical state of an inline Agent session reference (`agent-ref`, docs/specs/agent-refs.md). */
+export type AgentRefState = "working" | "waiting" | "idle" | "ended" | "gone";
+
+export interface AgentRefStateEntry {
+  /** Normalized query key `<kind>:<id_or_prefix>` (or original input if malformed). */
+  id: string;
+  /** Canonical `<kind>:<full_session_id>` when uniquely resolved; null when gone or ambiguous. */
+  resolvedId: string | null;
+  agentKind: AgentKind | null;
+  /** Live latest session title; null when untitled, gone, or ambiguous. */
+  title: string | null;
+  state: AgentRefState;
+  /** True when prefix matched 2+ distinct sessions of that kind (fail-closed). */
+  ambiguous: boolean;
+}
+
+/** Candidate session offered by Popup `@` mention (`agent_mention_list`). */
+export interface AgentMentionItem {
+  kind: AgentKind;
+  sessionId: string;
+  shortId: string;
+  ref: string;
+  title: string | null;
+  state: Exclude<AgentRefState, "gone">;
+  parentSessionId: string | null;
+  supervisorSessionId: string | null;
+  spawnLabel: string | null;
+  cwd: string | null;
+  lastActivity: number;
+}
+
 /** The todo a reference opens: still pending (the thread panel works on it) or finished (read only). */
 export interface TodoRefDetail {
   project: string;
@@ -737,11 +768,24 @@ export interface InlineAssetRef {
 }
 
 export interface RemoteTodoRef {
-  kind: string;
+  kind: "todo";
   id: string;
   state: TodoRefState;
   project?: string;
 }
+
+export interface RemoteAgentRef {
+  kind: "agent";
+  id: string;
+  state: AgentRefState;
+  resolvedId?: string;
+  agentKind?: AgentKind;
+  title?: string;
+  ambiguous?: boolean;
+}
+
+/** One entry in `RequestView.refs` or `SessionExchange.refs` over the Mac/mobile wire protocol. */
+export type RemoteRefView = RemoteTodoRef | RemoteAgentRef;
 
 export interface RemoteSessionQuestion {
   text: string;
@@ -795,7 +839,7 @@ export interface RemoteSessionExchange {
   awayReport?: boolean;
   noteReply?: RemoteSessionNoteReply | null;
   inlineAssets?: InlineAssetRef[];
-  refs?: RemoteTodoRef[];
+  refs?: RemoteRefView[];
 }
 
 export type PopupSessionHistoryPage =
@@ -830,7 +874,7 @@ export interface RemoteOrigin {
   attachments?: RemoteAttachmentRef[];
   view?: {
     inlineAssets?: InlineAssetRef[];
-    refs?: RemoteTodoRef[];
+    refs?: RemoteRefView[];
   } | null;
 }
 
@@ -1168,6 +1212,64 @@ export interface HistoryEntry {
   noteReply?: NoteReply | null;
   /** Set when another Mac asked this request and this one only received it (Mac Multiplex); absent on this Mac's own. */
   remote?: RemoteHistory | null;
+}
+
+export interface HistoryListAttachmentSummary {
+  question: number;
+  reply: number;
+  questionExts: string[];
+  replyExts: string[];
+}
+
+export interface HistoryListRemote {
+  hostId: string;
+  hostName: string;
+  hostIcon?: string | null;
+  outcome: RemoteOutcome;
+  by?: string | null;
+}
+
+export interface HistoryListEntry {
+  id: string;
+  timestampMs: number;
+  project: string;
+  source: string;
+  agentKind?: string | null;
+  agentSessionId?: string | null;
+  sessionTitle?: string | null;
+  mcpInstanceId?: string | null;
+  channel: string;
+  deviceName?: string;
+  platform?: IosPhone["platform"];
+  action: ChannelAction;
+  summary: string;
+  async?: boolean;
+  awayReport?: boolean;
+  noteDelivery?: NoteDelivery | null;
+  /** Present only on cancel entries carrying a draft: false = waiting, true = claimed. */
+  draftClaimed?: boolean | null;
+  remote?: HistoryListRemote | null;
+  attachments?: HistoryListAttachmentSummary | null;
+}
+
+export interface HistoryListResponse {
+  revision: string;
+  projects: ProjectInfo[];
+  entries: HistoryListEntry[];
+  /** Parallel to normalized non-empty `words`. Each array lists indices into `entries`. Empty when `words` is empty. */
+  hitsByWord: number[][];
+}
+
+export interface HistorySearchResponse {
+  revision: string;
+  stale: boolean;
+  hitsByWord: number[][];
+}
+
+export interface HistoryEntryResponse {
+  revision: string;
+  stale: boolean;
+  entry: HistoryEntry | null;
 }
 
 /** How a request another Mac asked ended, as this Mac learned it. */
@@ -1626,7 +1728,7 @@ export interface GeneralConfig {
   collaborationStyleCustomText: string;
   /** Per-family preferences. Missing styles inherit the default. */
   agentCollaborationStyles?: Partial<Record<AgentId, AgentCollaborationStyle>>;
-  /** 回复历史保留条数上限。默认 200；0 = 停止新增记录（但保留旧记录）。 */
+  /** Reply history limit (default 2000). Zero stops recording new replies and keeps old entries. */
   historyLimit: number;
   /** 待办执行历史保留条数（每项目）。默认 100；0 = 停止新增记录（保留旧历史）。 */
   todoHistoryLimit: number;
@@ -1726,6 +1828,7 @@ export interface IosChannelConfig {
   mode?: IosTransportMode;
   directHost?: string;
   directPort?: number;
+  insecureLocal?: boolean;
   enabled: boolean;
   host: string;
   port: number;
@@ -1752,7 +1855,7 @@ export interface ChannelsConfig {
   feishu: FeishuChannelConfig;
   slack: SlackChannelConfig;
   ios: IosChannelConfig;
-  /** 「IM 渠道按需发送」开关（默认关；显式配置的用户设置保持原值）。 */
+  /** On-demand IM channel activation (default on). */
   autoActivation: boolean;
   /** 「自动结束 watch」——「按需发送」子开关（默认开，仅 autoActivation 开时生效）。 */
   autoEndWatch: boolean;
@@ -2049,7 +2152,7 @@ export interface AgentCollaborationConfig {
 
 /** Session title settings (Rust `config::SessionTitleConfig`). */
 export interface SessionTitleConfig {
-  /** "Allow Agents to update the session title" (default off); off removes the rule from every Agent's instructions. */
+  /** "Allow Agents to update the session title" (default on); off removes the rule from every Agent's instructions. */
   enabled: boolean;
   /** Which Agents' instructions carry the rule (the command itself follows `enabled` alone). */
   perAgent: Record<AgentId, boolean>;
@@ -2151,11 +2254,15 @@ export type PermissionRulesResult =
   | { kind: "rules"; rules: PermissionRuleInfo[] }
   | { kind: "reset"; removed: number };
 
+export type ConfigPatchOp =
+  | { op: "set"; path: string; value: unknown }
+  | { op: "remove"; path: string };
+
 /** Per-secret edit intent sent on save. Secrets never round-trip through the config object. */
 export type SecretAction =
   | { kind: "unchanged" }
   | { kind: "set"; value: string }
-  | { kind: "clear" };
+  | { kind: "clear"; strict?: boolean };
 
 export interface SecretActions {
   dingdingSecret: SecretAction;

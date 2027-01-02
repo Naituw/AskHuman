@@ -75,7 +75,7 @@ describe("CollaborationStyleEditor", () => {
       props: { general, defaults }, global: { plugins: [i18n] },
     });
     await wrapper.get('button:nth-child(2)').trigger("click");
-    expect(wrapper.emitted("save")?.[0]).toEqual(["autonomous", ""]);
+    expect(wrapper.emitted("save")?.[0]).toEqual(["autonomous", null]);
     await wrapper.get('button:nth-child(3)').trigger("click");
     expect(wrapper.get("textarea").element.value).toBe(defaults.aligned);
     await wrapper.get("textarea").setValue("edited default body");
@@ -83,5 +83,17 @@ describe("CollaborationStyleEditor", () => {
     const buttons = wrapper.findAll("button");
     await buttons[buttons.length - 1].trigger("click");
     expect(wrapper.emitted("save")?.[2]).toEqual(["custom", "edited default body"]);
+  });
+
+  it("does not emit an empty custom text override when switching to custom before defaults load", async () => {
+    const general = settings().config.general;
+    general.collaborationStyle = "aligned";
+    general.collaborationStyleCustomText = "";
+    const wrapper = mount(CollaborationStyleEditor, {
+      props: { general, defaults: { aligned: "", autonomous: "" } },
+      global: { plugins: [i18n] },
+    });
+    await wrapper.get("button:nth-child(3)").trigger("click");
+    expect(wrapper.emitted("save")).toEqual([["custom", null]]);
   });
 });

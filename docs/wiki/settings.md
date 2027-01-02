@@ -2,13 +2,13 @@
 
 简体中文 | [English](./settings.en.md)
 
-运行 `AskHuman --settings`（或在主窗口侧栏底部点「设置」；经典弹窗在右上角点齿轮；macOS 上也可以在屏幕左上角的应用菜单选「AskHuman → 设置…」，或按 ⌘,）打开设置界面。左侧是分类列表：**概览**；本机的 **通用**、**提问窗口**、**离开模式**；连接的 **Agents**（下含各个 Agent）和 **远程控制**（下含多设备互联、各 IM 渠道和 Agent 任务）；以及 **实验室**、**关于与更新**。窗口顶部的搜索（⌘F / Ctrl+F）可按名称或说明直达某一项设置；`AskHuman --settings <页面>` 直接打开某一页，例如 `agents/cursor`、`remote/ios`、`remote/telegram`。本文介绍这些页面里的偏好。Agent 的接入在「设置 → Agents」（或重新运行 `AskHuman setup`），各渠道的接入指南见 [README](../../README.zh-CN.md#文档)。
+运行 `AskHuman --settings`（或在主窗口侧栏底部点「设置」；经典弹窗在右上角点齿轮；macOS 上也可以在屏幕左上角的应用菜单选「AskHuman → 设置…」，或按 ⌘,）打开设置界面。左侧是分类列表：**概览**；本机的 **通用**、**提问窗口**、**离开模式**；连接的 **Agents**（下含行为与各个 Agent）和 **远程控制**（下含多设备互联、各 IM 渠道和 Agent 任务）；以及 **关于与更新**。窗口顶部的搜索（⌘F / Ctrl+F）可按名称或说明直达某一项设置；`AskHuman --settings <页面>` 直接打开某一页，例如 `agents/cursor`、`remote/ios`、`remote/telegram`。本文介绍这些页面里的偏好。Agent 的接入在「设置 → Agents」（或重新运行 `AskHuman setup`），各渠道的接入指南见 [README](../../README.zh-CN.md#文档)。
 
 ## 偏好同步
 
 在「设置 → 通用 → 偏好同步」选择一个私有文件夹。在第一台设备上预览并创建共享配置，其他设备选同一个目录，核对设备别名、配置 ID 和差异后再加入。建议用 iCloud Drive，也可使用其他能在本机提供文件夹的服务。普通 Git 目录仍要自己提交和拉取。已创建过的共享配置还没出现时，等云端文件下载完成再加入。
 
-默认同步 36 项。另有 14 项可选配置，协作风格和自定义正文一起选。凭据、连接、接入授权、窗口尺寸、历史记录和待办数据保留在本机。文件夹中的偏好是可读的明文，请特别留意快捷回复和自定义内容。调试实例使用单独的目录。
+默认同步 36 项。另有 13 项可选配置，协作风格和自定义正文一起选。凭据、连接、接入授权、窗口尺寸、历史记录和待办数据保留在本机。文件夹中的偏好是可读的明文，请特别留意快捷回复和自定义内容。调试实例使用单独的目录。
 
 - **采用共享值** 会在本机应用所选候选。**共享本机值** 会让其他参与设备也收到这个选择。如果两个版本都已发布，解决冲突时会把共同决定写到文件夹。
 - **仅本机保留** 让某项停止接收和发布。打开「管理同步」重新比较即可恢复。**稍后决定** 保留分歧，其他项目继续同步。
@@ -17,31 +17,38 @@
 
 ## Agent 协作风格
 
-在「设置 → Agents」顶部选择默认协作风格。打开某个 Agent 的页面（如「Agents → Codex」），在「协作风格」里可选择「跟随默认 / 对齐 / 自主 / 自定义」，编辑后点击「保存并应用」。每家独立保存完整自定义正文，切换风格后保留草稿。Agents 列表里每个 Agent 那一行会显示它当前使用的风格。要让某段文案仅供 Codex 使用，将其保存为 Codex 的自定义正文，再把默认风格设为其他 Agent 所需的档位。Codex 在后续会话协议注入时加载，规则文件型 Agent 请重新开启会话。
+在「设置 → Agents → 行为」顶部选择默认协作风格。打开某个 Agent 的页面（如「Agents → Codex」），在「协作风格」里可选择「跟随默认 / 对齐 / 自主 / 自定义」，编辑后点击「保存并应用」。每家独立保存完整自定义正文，切换风格后保留草稿。Agents 列表中，已接入且状态可读的 Agent 仅在单独覆盖了默认协作风格时，才会在该行显示当前使用的风格。要让某段文案仅供 Codex 使用，将其保存为 Codex 的自定义正文，再把默认风格设为其他 Agent 所需的档位。Codex 在后续会话协议注入时加载，规则文件型 Agent 请重新开启会话。
 
 ## 会话标题
 
 Agent 在同一个会话里先后做几件事时，可以按当前任务给会话命名。Agent 通过 `AskHuman agents title -v -- "<标题>"` 或 MCP 工具 `set_session_title` 发起命名。标题会出现在你看这个会话的各个地方：AskHuman 的弹窗、历史与 Agent 控制台，Agent 所在的终端，以及 Agent 自身的会话列表（Agent 有接收方式时）。这条命令取代你以前为此自备的封装脚本，且绝不让 Agent 报错：不在会话内，或开关已关闭时，它什么也不做并正常退出。
 
-「设置 → Agents → **会话标题**」：
+「设置 → Agents → 行为 → **会话标题**」：
 
-- **允许 Agent 更新会话标题**是总开关，默认关闭。新安装或旧配置缺少这一项时，开关跟随当前版本的默认值。已经保存的开启或关闭会一直保留。可以用 `AskHuman config unset sessionTitle.enabled` 恢复跟随版本默认值。开启时，每个已接入 Agent 的提示词里带一条简短规则，让它在新任务开始时给会话命名（后续追问、小改动不改名）；关闭后，所有 Agent 的提示词里不再带这条规则，命令也不再生效。某个 Agent 自己的页面里有一行「会话标题规则」，可以只对这个 Agent 关掉。升级 AskHuman 后，AskHuman 不会自己改写你的 Agent 文件：请在各个 Agent 上点一次「更新」（或运行 `AskHuman agents update`），让早先安装的提示词带上这条规则。
+- **允许 Agent 更新会话标题**是总开关，默认开启。新安装或旧配置缺少这一项时，开关跟随当前版本的默认值。已经保存的开启或关闭会一直保留。可以用 `AskHuman config unset sessionTitle.enabled` 恢复跟随版本默认值。开启时，每个已接入 Agent 的提示词里带一条简短规则，让它在新任务开始时给会话命名（后续追问、小改动不改名）；关闭后，所有 Agent 的提示词里不再带这条规则，命令也不再生效。某个 Agent 自己的页面里有一行「会话标题规则」，可以只对这个 Agent 关掉。升级 AskHuman 后，AskHuman 不会自己改写你的 Agent 文件：请在各个 Agent 上点一次「更新」（或运行 `AskHuman agents update`），让早先安装的提示词带上这条规则。
 - **在终端里显示标题**会重命名 Agent 所在的 Rex 窗口、tmux 窗口或 Zellij 标签页（按这个顺序，第一个适用的生效），其他终端则设置标签页标题。身处多路复用器内时只改多路复用器，不会把标题写到别处。
 - **在 Agent 自身界面里显示标题**会在 Agent 有接收方式时，把标题写进它自己的会话列表。Cursor、Antigravity 和已连接宿主的 DeepSeek Harness 立即显示。Antigravity 首次同步前会替换宿主自动生成的初始标题；AskHuman 同步过一次后，如果你再手动改名，两边都会保留你的名字并停止自动命名。同名不会重复写入。若读取或改名失败，AskHuman 也不显示这次提议的新名。Claude Code 在下次发消息或启动会话时显示。如果你已在 Claude 用 `/rename` 取名，Claude 和 AskHuman 都保留这个名字。AskHuman 会提醒 Agent 停止给该会话自动命名。只有发起改名和应用待写标题时才会向前查找早期手动名，每次最多查 1 秒，超时跳过这次改名。新版 Grok CLI 在 macOS 和 Linux 上可实时更新打开的会话。你用 `/rename` 设置的名字会保留，用 `/rename --auto` 可恢复自动命名。Pi 通过 AskHuman 扩展更新打开的会话。开启会话追踪或结束确认后生效，保留你用 `/name` 设置的名字。Codex 桌面版通过内置工具实时更新。若桌面版提示你已手动命名，AskHuman 也会保留该名字，并通知 Agent 停止自动命名。Codex CLI 或缺少内置工具时，标题在重新读取会话后可见。
 - **记录会话标题历史**独立于以上开关。在 Codex、Claude Code 和 Grok 中，如果会话开头的自动标题之后两分钟内出现 Agent 标题，历史只显示 Agent 标题，开始时间和请求数从自动标题算起。开启后，记下每个会话的每次标题变化（见[回复历史](#回复历史)）；**清除标题历史**会删除这些记录，不影响当前显示的标题。
 
 命令行里，`AskHuman agents title --dry-run -v "<标题>"` 只展示标题在各处会做什么、不做任何修改，`AskHuman agents title --clear` 撤销这样设置的标题，`AskHuman agents title --history` 列出当前会话的命名历史。
 
+## Agent 留言与 Agent 协作
+
+这两项功能均位于「设置 → Agents → 行为」：
+
+- **Agent 留言**（`experimental.agentNotes`）：默认开启，允许 Agent 通过 `--no-reply`（MCP `no_reply: true`）发送无需等待回复的非阻塞留言。子开关「像提问一样提醒留言」（`experimental.noteAlert`）默认关闭，开启后留言沿用与提问相同的提醒强度。
+- **Agent 协作**（`agentCollaboration.enabled`）：默认开启（缺省时跟随版本默认值；可用 `AskHuman config unset agentCollaboration.enabled` 恢复跟随默认）。允许 Agent 通过 `AskHuman agents`（或 MCP `agents` 工具）查看其他会话进度、发消息、创建和监督子会话。全局默认授权策略对所有 7 家 Agent 统一为「询问」（首次弹单张语义授权卡：可记忆按对的允许或拒绝，以及按目标的允许；接管监督仅匹配按对规则、不继承按目标规则）；「高级选项」里可配置接管监督策略、允许子 Agent 使用 YOLO（及默认权限继承）、关联 worktree 继承目录信任、已批准完工子会话自动关闭宽限期（默认 10 分钟 / 600 秒）以及 macOS 上的 Rex 标签页布局优化。关闭总开关后，CLI 帮助与 MCP 工具列表都会隐藏协作入口。
+
 ## 通用与提问窗口
 
-iCloud 待办同步在「实验室」里（先打开页面顶部的总开关）；系统要求、启用步骤与限制见
+iCloud 待办同步在「设置 → 通用 → 待办存储」里（仅 macOS）；系统要求、启用步骤与限制见
 [iCloud 待办同步](todo-sync.md)。
 
 **设置 → 通用**
 
 - **外观**：主题（跟随系统 / 浅色 / 深色）与界面语言。
 - **菜单栏与后台**：显示图标（关闭 / 运行时 / 一直显示）、开机自启，以及后台服务的运行方式（按需启动 / 常驻）。
-- **回复历史保留条数**：默认 200；设为 `0` 则停止新增并清理已有记录。当已有条数超过上限时，会出现「立即清理」按钮可立刻裁剪。待办历史另有自己的保留条数。
+- **回复历史保留条数**：默认 2000（超出后分批自动裁剪）；设为 `0` 则停止新增并清理已有记录。当已有条数超过上限时，会出现「立即清理」按钮可立刻裁剪。待办历史另有自己的保留条数。
 
 **设置 → 提问窗口**
 
@@ -151,8 +158,8 @@ macOS 的「Agents → Cursor」页（「Cursor 专属」一栏）提供 **Curso
 **设置 → 远程控制** 汇集了「人不在电脑前也能响应」的入口。
 
 - **渠道**　在「多设备互联」里配置 [iOS](ios-setup.md)、[Android](android-setup.md) 和「关联设备」。iOS 和 Android 均支持免 Broker 直连模式或 MQTT Broker，关联设备需要 MQTT Broker。[飞书](feishu-setup.md)、[Telegram](telegram-setup.md)、[钉钉](dingtalk-setup.md) 和 [Slack](slack-setup.md) 可分别开启。
-- **Agent 任务**　「允许从手机 / IM 创建 Agent 任务」由手机 App 和所有 IM 渠道共用。开启后，后台服务固定为「常驻」，系统支持时会自动启动。运行环境、权限与安全、可启动任务的位置都在这一页。Cursor、Codex、Antigravity 和 DeepSeek Harness 各自的新建任务选项在对应的 Agent 页面。
-- **IM 分发**（在「远程控制」页）：「IM 渠道按需发送」和「切换渠道时自动结束关注」。
+- **Agent 任务**　「允许从手机 / IM 创建 Agent 任务」由手机 App 和所有 IM 渠道共用。开启后，后台服务固定为「常驻」，系统支持时会自动启动。运行环境、权限与安全、可启动任务的位置都在这一页；在 macOS 上通过 `AskHuman setup`（图形界面或 `--text`）开启 Agent 任务时，如检测到已安装 Rex，还会提示是否优先用 Rex 运行终端类任务（之后可在这一页随时切换）。Cursor、Codex、Antigravity 和 DeepSeek Harness 各自的新建任务选项在对应的 Agent 页面。
+- **IM 分发**（在「远程控制」页）：「IM 渠道按需发送」（`channels.autoActivation`，默认开启；可用 `AskHuman config unset channels.autoActivation` 恢复跟随版本默认）和「切换渠道时自动结束关注」（默认开启）。
 
 使用命令行时，可运行 `AskHuman channel mobile --agent-guide` 查看配置步骤。用 `AskHuman channel mobile peer list` 列出关联设备，用 `AskHuman channel set mobile --device-name "Studio"` 设置本机显示名称。原有的 `channel ios mac`、`--computer-name` 和 `--mac-name` 仍可使用。
 

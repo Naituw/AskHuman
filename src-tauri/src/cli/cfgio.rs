@@ -2,6 +2,8 @@
 //! 脱敏、交互输入与异步运行时助手。仅供 `cli/{config_cmd,channel_cmd,agents_cmd,doctor}` 复用。
 
 use crate::config::AppConfig;
+pub use crate::config_store::{get_path, validate_task_lifecycle};
+use crate::config_store::{SecretEdit, SecretOp};
 use crate::i18n::Lang;
 use crate::secrets;
 use serde_json::Value;
@@ -27,9 +29,20 @@ pub const SECRET_KEYS: [&str; 6] = [
     secrets::ACCOUNT_IOS_BROKER_PASSWORD,
 ];
 
-/// 该点号键是否为密钥键（值只进钥匙串、不落 config.json、不进 argv）。
-pub fn is_secret_key(key: &str) -> bool {
-    SECRET_KEYS.contains(&key)
+pub fn secret_account(key: &str) -> Option<&'static str> {
+    SECRET_KEYS.into_iter().find(|&account| account == key)
+}
+
+/// Explicit inputs replace credentials. Only the interactive channel wizard treats Enter as keep.
+pub fn explicit_secret_edit(account: &'static str, value: String) -> SecretEdit {
+    let op = if value.trim().is_empty() {
+        SecretOp::Clear {
+            strict: account == secrets::ACCOUNT_IOS_BROKER_PASSWORD,
+        }
+    } else {
+        SecretOp::Set(value)
+    };
+    SecretEdit { account, op }
 }
 
 /// 创建一次性当前线程 tokio 运行时并 block_on（与 `client::run_ask` 同款）。
@@ -53,33 +66,14 @@ pub fn daemon_status_result() -> std::io::Result<Option<crate::ipc::StatusInfo>>
 
 // ——— 点号路径读写（基于 serde_json::Value，camelCase）———
 
-/// 取点号路径的引用（任一段缺失返回 None）。
-pub fn get_path<'a>(root: &'a Value, key: &str) -> Option<&'a Value> {
-    let mut cur = root;
-    for seg in key.split('.') {
-        cur = cur.get(seg)?;
-    }
-    Some(cur)
-}
-
-/// 写点号路径；中间 / 末段缺失即报「未知键」（配置 schema 固定，不自动建节点）。
-pub fn set_path(root: &mut Value, key: &str, val: Value) -> Result<(), String> {
-    let segs: Vec<&str> = key.split('.').collect();
-    let mut cur = root;
-    for seg in &segs[..segs.len() - 1] {
-        cur = cur.get_mut(*seg).ok_or_else(|| unknown_key(key))?;
-    }
-    let last = segs[segs.len() - 1];
-    let obj = cur.as_object_mut().ok_or_else(|| unknown_key(key))?;
-    if !obj.contains_key(last) {
-        return Err(unknown_key(key));
-    }
-    obj.insert(last.to_string(), val);
+/// Redaction can replace a field but must never create one.
+fn set_path(root: &mut Value, key: &str, val: Value) -> Result<(), String> {
+    let field = key
+        .split('.')
+        .try_fold(root, |node, part| node.get_mut(part))
+        .ok_or_else(|| format!("unknown config key: {key}"))?;
+    *field = val;
     Ok(())
-}
-
-fn unknown_key(key: &str) -> String {
-    format!("unknown config key: {key}")
 }
 
 /// 把字符串输入按「该键现有值的 JSON 类型」转成 `Value`（无 schema 的类型化写入）。
@@ -119,21 +113,33 @@ pub fn parse_bool(s: &str) -> Result<bool, String> {
 
 /// 取「不含密钥真值」的配置 `Value`，并把各密钥键替换为 `●●●`（已设）/ 空串（未设）。
 pub fn redacted_value() -> Value {
-    let mut cfg = AppConfig::load_without_secrets();
-    cfg.session_title = cfg.session_title.for_display();
-    redact(&cfg, secret_is_set)
+    let cfg = AppConfig::load_without_secrets();
+    redact(&cfg, |account| {
+        plaintext_secret_is_set(&cfg, account) || secrets::has(account)
+    })
 }
 
 /// `cfg` as JSON with every secret key replaced by the marker. A key that is not a real config
 /// path would leave a plaintext fallback value untouched, so `secret_keys_are_real_config_paths`
 /// guards the list.
 fn redact(cfg: &AppConfig, is_set: impl Fn(&str) -> bool) -> Value {
-    let mut v = serde_json::to_value(cfg).unwrap_or(Value::Null);
+    let mut v = cfg.to_complete_value();
     for key in SECRET_KEYS {
         let mark = if is_set(key) { "●●●" } else { "" };
         let _ = set_path(&mut v, key, Value::String(mark.to_string()));
     }
     v
+}
+
+/// Show only credentials actually present in the file, without consulting the keychain.
+pub fn redact_raw_overrides(raw: &Value) -> Value {
+    let mut shown = raw.clone();
+    for key in SECRET_KEYS {
+        if get_path(raw, key).is_some_and(|v| !v.is_null() && v != "") {
+            set_path(&mut shown, key, Value::from("●●●")).expect("path exists in cloned overrides");
+        }
+    }
+    shown
 }
 
 /// 密钥是否已设置（钥匙串有，或旧明文回退仍在磁盘配置里）。
@@ -400,7 +406,7 @@ mod tests {
 
     #[test]
     fn path_get_set_on_config() {
-        let cfg = AppConfig::default();
+        let cfg = AppConfig::default().for_display();
         let mut v = serde_json::to_value(&cfg).unwrap();
         assert_eq!(
             get_path(&v, "channels.telegram.apiBaseUrl")
@@ -431,10 +437,13 @@ mod tests {
 
     #[test]
     fn secret_keys_match_accounts() {
-        assert!(is_secret_key("channels.telegram.botToken"));
-        assert!(is_secret_key("channels.slack.appToken"));
-        assert!(is_secret_key("channels.ios.password"));
-        assert!(!is_secret_key("channels.telegram.chatId"));
+        assert_eq!(
+            secret_account("channels.telegram.botToken"),
+            Some(secrets::ACCOUNT_TELEGRAM_TOKEN)
+        );
+        assert!(secret_account("channels.slack.appToken").is_some());
+        assert!(secret_account("channels.ios.password").is_some());
+        assert!(secret_account("channels.telegram.chatId").is_none());
     }
 
     #[test]
@@ -461,6 +470,9 @@ mod tests {
         cfg.channels.slack.bot_token = "plain-slack-bot".into();
         cfg.channels.slack.app_token = "plain-slack-app".into();
         cfg.channels.ios.password = "plain-ios".into();
+        let raw =
+            crate::config_store::parse_raw_strict(&cfg.to_complete_value().to_string()).unwrap();
+        assert_eq!(redact_raw_overrides(&raw), redact(&cfg, |_| true));
         for is_set in [true, false] {
             let shown = redact(&cfg, |_| is_set);
             let text = serde_json::to_string(&shown).unwrap();
@@ -476,6 +488,60 @@ mod tests {
                     "{key}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn malformed_credentials_are_redacted_regardless_of_type() {
+        use serde_json::json;
+        for value in [
+            json!(12345),
+            json!(false),
+            json!(["text"]),
+            json!({"nested":"text"}),
+        ] {
+            let raw = json!({"channels":{"ios":{"password":value}}});
+            assert_eq!(
+                redact_raw_overrides(&raw),
+                json!({"channels":{"ios":{"password":"●●●"}}})
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_empty_secrets_clear_the_keychain_strictly_only_for_ios() {
+        for account in SECRET_KEYS {
+            for input in ["", "  \n"] {
+                assert_eq!(
+                    explicit_secret_edit(account, input.into()).op,
+                    SecretOp::Clear {
+                        strict: account == secrets::ACCOUNT_IOS_BROKER_PASSWORD
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn raw_redaction_keeps_missing_empty_and_null_fields_as_they_are() {
+        let raw = serde_json::json!({
+            "channels": {"ios":{"password":null},"slack":{"appToken":""},"future":{"password":"keep"}},
+            "general":{"quickReplies":[]}
+        });
+        assert_eq!(redact_raw_overrides(&raw), raw);
+        for key in SECRET_KEYS {
+            assert!(crate::config_store::is_secret_path(key));
+            let mut raw = serde_json::json!({});
+            crate::config_store::apply_patch_op(
+                &mut raw,
+                &crate::config_store::ConfigPatchOp::Set {
+                    path: key.into(),
+                    value: Value::from("example"),
+                },
+            );
+            let shown = redact_raw_overrides(&raw);
+            set_path(&mut raw, key, Value::from("●●●")).unwrap();
+            assert_eq!(shown, raw);
         }
     }
 

@@ -198,4 +198,50 @@ mod tests {
             "todos.json"
         ));
     }
+
+    #[test]
+    fn rename_matches_either_end_of_a_move() {
+        let rename = |mode| EventKind::Modify(ModifyKind::Name(mode));
+        for (from, to, changed) in [
+            ("tmp", "config.json", true),
+            ("config.json", "backup", true),
+            ("tmp_a", "tmp_b", false),
+        ] {
+            let moved = event(rename(RenameMode::Both), from)
+                .add_path(PathBuf::from("/tmp/askhuman").join(to));
+            assert_eq!(is_config_change(&moved), changed);
+        }
+        for mode in [RenameMode::From, RenameMode::Any] {
+            assert!(is_config_change(&event(rename(mode), "config.json")));
+        }
+    }
+
+    #[test]
+    fn multi_path_changes_require_a_matching_basename_and_non_access_kind() {
+        let paths = |kind| {
+            event(kind, "daemon.log")
+                .add_path(PathBuf::from("/tmp/askhuman/agents.json"))
+                .add_path(PathBuf::from("/tmp/askhuman/config.json"))
+        };
+        let write = EventKind::Modify(ModifyKind::Data(DataChange::Any));
+        assert!(is_config_change(&paths(write)));
+        assert!(!is_config_change(&Event::new(write)));
+        assert!(!is_config_change(&event(write, "config.json/other")));
+        for access in [
+            AccessKind::Open(AccessMode::Write),
+            AccessKind::Close(AccessMode::Write),
+        ] {
+            assert!(!is_config_change(&paths(EventKind::Access(access))));
+        }
+        for kind in [
+            EventKind::Modify(ModifyKind::Metadata(notify::event::MetadataKind::Any)),
+            EventKind::Any,
+            EventKind::Other,
+        ] {
+            for name in ["config.json", "preference-sync.json", "session-marks.json"] {
+                assert!(is_file_change(&event(kind, name), name));
+                assert!(!is_file_change(&event(kind, "daemon.log"), name));
+            }
+        }
+    }
 }

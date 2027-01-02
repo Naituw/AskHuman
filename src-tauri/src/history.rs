@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
 use std::time::SystemTime;
 
 /// One question's recorded answer (paths only, no base64).
@@ -246,6 +246,89 @@ pub struct ProjectInfo {
     pub last_ms: i64,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryListAttachmentSummary {
+    pub question: usize,
+    pub reply: usize,
+    pub question_exts: Vec<String>,
+    pub reply_exts: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryListRemote {
+    pub host_id: String,
+    pub host_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_icon: Option<String>,
+    pub outcome: RemoteOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+/// Desktop list metadata. The full record stays in the snapshot until selected.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryListEntry {
+    pub id: String,
+    pub timestamp_ms: i64,
+    pub project: String,
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_instance_id: Option<String>,
+    pub channel: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    pub action: ChannelAction,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub r#async: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub away_report: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_delivery: Option<NoteDelivery>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_claimed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<HistoryListRemote>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<HistoryListAttachmentSummary>,
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryListResponse {
+    pub revision: String,
+    pub projects: Vec<ProjectInfo>,
+    pub entries: Vec<HistoryListEntry>,
+    pub hits_by_word: Vec<Vec<usize>>,
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistorySearchResponse {
+    pub revision: String,
+    pub stale: bool,
+    pub hits_by_word: Vec<Vec<usize>>,
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryEntryResponse {
+    pub revision: String,
+    pub stale: bool,
+    pub entry: Option<HistoryEntry>,
+}
+
 /// Current unix time in milliseconds.
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -269,9 +352,10 @@ pub fn snapshot_session_title(
 
 // ===== Public API (locks + default file path) =====
 
-/// Append one entry (only when `limit > 0`) then trim to the most recent `limit`. When `limit == 0`
-/// no new entry is recorded, but existing entries are still trimmed to the limit (i.e. cleared) on
-/// the same schedule as a positive limit. Best-effort: errors do not affect the reply.
+/// Append one entry (only when `limit > 0`) and compact to the most recent `limit` once the count
+/// exceeds `limit + compact_slack(limit)` (exact trimming when `limit < 100`). When `limit == 0`
+/// no new entry is recorded, and any non-empty existing file is cleared. Best-effort: errors do
+/// not affect the reply.
 pub fn record(entry: HistoryEntry, limit: u32) {
     if let Err(error) =
         lock_strict().and_then(|_guard| record_at(&paths::history_file(), entry, limit))
@@ -283,6 +367,72 @@ pub fn record(entry: HistoryEntry, limit: u32) {
 /// Load entries (optionally filtered to one project), most recent first.
 pub fn load(project: Option<&str>, all: bool) -> Vec<HistoryEntry> {
     load_at(&paths::history_file(), project, all)
+}
+
+pub fn list_projection(words: &[String]) -> HistoryListResponse {
+    list_projection_at(&paths::history_file(), words)
+}
+
+pub fn search_projection(revision: &str, words: &[String]) -> HistorySearchResponse {
+    search_projection_at(&paths::history_file(), revision, words)
+}
+
+pub fn entry_for_revision(revision: &str, id: &str) -> HistoryEntryResponse {
+    entry_for_revision_at(&paths::history_file(), revision, id)
+}
+
+/// Borrow the cached read-only history snapshot for the default history store.
+pub(crate) fn snapshot() -> Arc<HistorySnapshot> {
+    snapshot_for_window(&paths::history_file())
+}
+
+/// Compact projection of one own historical Agent session (no message bodies, questions, or attachments).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnSessionSummary {
+    pub agent_kind: crate::agents::AgentKind,
+    pub session_id: String,
+    pub session_title: Option<String>,
+    pub timestamp_ms: i64,
+}
+
+impl OwnSessionSummary {
+    pub(crate) fn from_entry(entry: &HistoryEntry) -> Option<Self> {
+        if !is_own(entry) {
+            return None;
+        }
+        let agent_kind = entry
+            .agent_kind
+            .as_deref()
+            .and_then(crate::agents::AgentKind::parse)?;
+        let session_id = entry
+            .agent_session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?
+            .to_string();
+        let session_title = entry
+            .session_title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        Some(Self {
+            agent_kind,
+            session_id,
+            session_title,
+            timestamp_ms: entry.timestamp_ms,
+        })
+    }
+}
+
+/// Deduplicated summaries of this Mac's own historical Agent sessions from the cached snapshot,
+/// avoiding cloning full [`HistoryEntry`] message bodies or attachments.
+pub fn own_session_summaries() -> Vec<OwnSessionSummary> {
+    own_session_summaries_at(&paths::history_file())
+}
+
+pub(crate) fn own_session_summaries_at(path: &Path) -> Vec<OwnSessionSummary> {
+    snapshot_for_window(path).own_sessions.clone()
 }
 
 /// Whether any recorded reply came from a real Agent (`agent_kind` set). A question typed by hand
@@ -508,17 +658,230 @@ pub fn clear_all() -> io::Result<usize> {
 
 // ===== Core logic (writers run under the caller's file lock) =====
 
+/// Extra valid entries tolerated past `limit` before compacting via full rewrite.
+/// Small limits (< 100) stay exact; larger limits compact in batches to keep appends O(1).
+fn compact_slack(limit: usize) -> usize {
+    if limit < 100 {
+        0
+    } else {
+        (limit / 10).min(200)
+    }
+}
+
+/// A request can take any matching unclaimed draft except one on its own entry.
+#[derive(Default)]
+enum UnclaimedDrafts {
+    #[default]
+    None,
+    OnlyEntryId(String),
+    MultipleDistinctIds,
+}
+
+impl UnclaimedDrafts {
+    fn record(&mut self, entry_id: &str) {
+        match self {
+            Self::None => *self = Self::OnlyEntryId(entry_id.to_owned()),
+            Self::OnlyEntryId(id) if id.as_str() != entry_id => *self = Self::MultipleDistinctIds,
+            _ => {}
+        }
+    }
+
+    fn has_other_than(&self, request_id: &str) -> bool {
+        match self {
+            Self::None => false,
+            Self::OnlyEntryId(id) => id != request_id,
+            Self::MultipleDistinctIds => true,
+        }
+    }
+}
+
+#[derive(Default)]
+struct DraftBucket<C> {
+    unclaimed: UnclaimedDrafts,
+    claimed_by: HashMap<String, C>,
+}
+
+#[derive(Default)]
+struct DraftIndex<C> {
+    by_session: HashMap<String, HashMap<String, DraftBucket<C>>>,
+}
+
+impl<C: Copy + Default + Ord> DraftIndex<C> {
+    fn record(&mut self, entry: &HistoryEntry, position: C) {
+        let Some(draft) = &entry.draft else {
+            return;
+        };
+        let Some(DraftKey {
+            session_key: Some(session),
+            fingerprint,
+        }) = &draft.key
+        else {
+            return;
+        };
+        let bucket = self
+            .by_session
+            .entry(session.clone())
+            .or_default()
+            .entry(fingerprint.clone())
+            .or_default();
+        if let Some(id) = &draft.claimed_by {
+            // Snapshots keep the last append even when timestamps run backwards.
+            // Writers store only presence, so all positions there are ().
+            bucket
+                .claimed_by
+                .entry(id.clone())
+                .and_modify(|old| *old = (*old).max(position))
+                .or_insert(position);
+        } else {
+            bucket.unclaimed.record(&entry.id);
+        }
+    }
+
+    fn get(&self, session_key: &str, fingerprint: &str) -> Option<&DraftBucket<C>> {
+        self.by_session.get(session_key)?.get(fingerprint)
+    }
+}
+
+#[derive(Default)]
+struct WriterIndex {
+    fingerprint: String,
+    valid_count: usize,
+    ids: HashSet<String>,
+    drafts: DraftIndex<()>,
+    ends_with_newline: bool,
+    is_empty: bool,
+}
+
+impl WriterIndex {
+    fn from_entries(
+        fingerprint: String,
+        ends_with_newline: bool,
+        is_empty: bool,
+        entries: impl Iterator<Item = HistoryEntry>,
+    ) -> Self {
+        let mut index = Self {
+            fingerprint,
+            ends_with_newline,
+            is_empty,
+            ..Self::default()
+        };
+        for entry in entries {
+            index.record(entry);
+        }
+        index
+    }
+
+    fn record(&mut self, entry: HistoryEntry) {
+        self.valid_count += 1;
+        self.drafts.record(&entry, ());
+        self.ids.insert(entry.id);
+    }
+}
+
+static WRITER_INDEX: LazyLock<Mutex<HashMap<PathBuf, WriterIndex>>> = LazyLock::new(Mutex::default);
+
+fn lock_writer_index() -> MutexGuard<'static, HashMap<PathBuf, WriterIndex>> {
+    WRITER_INDEX.lock().unwrap_or_else(|error| {
+        let mut guard = error.into_inner();
+        guard.clear();
+        WRITER_INDEX.clear_poison();
+        guard
+    })
+}
+
+fn load_writer_index(path: &Path) -> io::Result<WriterIndex> {
+    let generation = lock_cache(&CACHE).generation(path);
+    let current_fp = match path.metadata() {
+        Ok(meta) => Some(fingerprint(&meta, generation)?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let Some(fp) = current_fp else {
+        lock_writer_index().remove(path);
+        return Ok(WriterIndex {
+            ends_with_newline: true,
+            is_empty: true,
+            ..WriterIndex::default()
+        });
+    };
+    if let Some(cached) = lock_writer_index().remove(path) {
+        if cached.fingerprint == fp {
+            return Ok(cached);
+        }
+    }
+    let (revision, text) = read_revision(path, generation)?;
+    Ok(WriterIndex::from_entries(
+        revision,
+        text.ends_with('\n'),
+        text.is_empty(),
+        parse_lines(&text).flatten(),
+    ))
+}
+
 fn record_at(path: &Path, entry: HistoryEntry, limit: u32) -> io::Result<()> {
-    let mut lines = read_for_update(path)?;
-    // limit == 0 stops recording new entries, but existing ones are still trimmed to the limit
-    // (i.e. cleared) on the same schedule as a positive limit. Skip touching disk when there is
-    // nothing to add and nothing to clear.
-    if limit > 0 && !lines.iter().flatten().any(|saved| saved.id == entry.id) {
-        lines.push(Ok(entry));
-    } else if lines.is_empty() {
+    let limit = limit as usize;
+    if limit == 0 {
+        // limit == 0 stops recording new entries and clears existing ones; skip touching disk
+        // only when the file is already absent or empty.
+        match path.metadata() {
+            Ok(meta) if meta.is_file() && meta.len() == 0 => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+            Ok(_) => {
+                let lines = read_for_update(path)?;
+                return write_lines_at(path, &lines, 0).map(|_| ());
+            }
+        }
+    }
+
+    let mut index = load_writer_index(path)?;
+    let is_dup = index.ids.contains(&entry.id);
+    let prospective_count = index.valid_count + usize::from(!is_dup);
+    if prospective_count > limit.saturating_add(compact_slack(limit)) {
+        let mut lines = read_for_update(path)?;
+        if !is_dup {
+            lines.push(Ok(entry));
+        }
+        return write_lines_at(path, &lines, limit).map(|_| ());
+    }
+    if is_dup {
+        lock_writer_index().insert(path.to_path_buf(), index);
         return Ok(());
     }
-    write_lines_at(path, &lines, limit as usize).map(|_| ())
+
+    let mut bytes = Vec::new();
+    // Separate from an existing incomplete line so it cannot swallow the newly appended JSON.
+    if !index.is_empty && !index.ends_with_newline {
+        bytes.push(b'\n');
+    }
+    serde_json::to_writer(&mut bytes, &entry)?;
+    bytes.push(b'\n');
+
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(path)?;
+    let prev_len = file.metadata()?.len();
+    if let Err(error) = io::Write::write_all(&mut file, &bytes) {
+        let _ = file.set_len(prev_len);
+        note_write(path);
+        return Err(error);
+    }
+    harden(path);
+    let next_gen = note_write(path);
+    index.fingerprint = fingerprint(&file.metadata()?, next_gen)?;
+    index.record(entry);
+    index.ends_with_newline = true;
+    index.is_empty = false;
+    lock_writer_index().insert(path.to_path_buf(), index);
+    Ok(())
 }
 
 /// The one rule for who may take a draft: the cancel entry of the abandoned ask, once.
@@ -551,37 +914,97 @@ fn attach_draft_at(path: &Path, id: &str, draft: HistoryDraft) -> bool {
 fn claim_draft_at(
     path: &Path,
     session_key: &str,
-    fingerprint: &str,
+    question_fingerprint: &str,
     request_id: &str,
 ) -> Option<HistoryDraft> {
-    let mut lines = read_for_update(path).ok()?;
+    let meta = match path.metadata() {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            lock_writer_index().remove(path);
+            return None;
+        }
+        Err(_) => return None,
+    };
+    let (generation, fp, snapshot) = {
+        let cache = lock_cache(&CACHE);
+        let generation = cache.generation(path);
+        let fp = fingerprint(&meta, generation).ok()?;
+        let snapshot = cache
+            .snapshots
+            .get(path)
+            .filter(|snapshot| snapshot.revision == fp)
+            .cloned();
+        (generation, fp, snapshot)
+    };
+    let mut writer_matched = false;
+    if let Some(snapshot) = snapshot {
+        let bucket = snapshot.drafts.get(session_key, question_fingerprint)?;
+        if let Some(&(_, sorted_idx)) = bucket.claimed_by.get(request_id) {
+            return snapshot.entries[sorted_idx].draft.clone();
+        }
+        if !bucket.unclaimed.has_other_than(request_id) {
+            return None;
+        }
+    } else if let Some(index) = lock_writer_index()
+        .get(path)
+        .filter(|index| index.fingerprint == fp)
+    {
+        let bucket = index.drafts.get(session_key, question_fingerprint)?;
+        if !bucket.claimed_by.contains_key(request_id)
+            && !bucket.unclaimed.has_other_than(request_id)
+        {
+            return None;
+        }
+        writer_matched = true;
+    }
+
+    // A possible claim always needs the complete, locked file, including malformed lines.
+    let (revision, text) = read_revision(path, generation).ok()?;
+    let ends_with_newline = text.ends_with('\n');
+    let is_empty = text.is_empty();
+    let mut lines = parse_for_update(&text);
+    drop(text);
     let belongs = |draft: &HistoryDraft| {
         draft.key.as_ref().is_some_and(|key| {
-            key.session_key.as_deref() == Some(session_key) && key.fingerprint == fingerprint
+            key.session_key.as_deref() == Some(session_key)
+                && key.fingerprint == question_fingerprint
         })
     };
     // Entries are in append order: the newest one comes last.
-    if let Some(draft) = lines
+    let replay = lines
         .iter()
         .flatten()
         .rev()
         .filter_map(|entry| entry.draft.as_ref())
         .find(|draft| belongs(draft) && draft.claimed_by.as_deref() == Some(request_id))
-    {
-        return Some(draft.clone());
+        .cloned();
+    if replay.is_none() {
+        if let Some(draft) = lines
+            .iter_mut()
+            .flatten()
+            .rev()
+            .filter(|entry| entry.id != request_id)
+            .filter_map(|entry| entry.draft.as_mut())
+            .find(|draft| belongs(draft) && draft.claimed_by.is_none())
+        {
+            draft.claimed_by = Some(request_id.to_string());
+            let claimed = draft.clone();
+            write_lines_at(path, &lines, usize::MAX).ok()?;
+            return Some(claimed);
+        }
     }
-    let entry = lines.iter_mut().flatten().rev().find(|entry| {
-        entry.id != request_id
-            && entry
-                .draft
-                .as_ref()
-                .is_some_and(|draft| belongs(draft) && draft.claimed_by.is_none())
-    })?;
-    let draft = entry.draft.as_mut()?;
-    draft.claimed_by = Some(request_id.to_string());
-    let claimed = draft.clone();
-    write_lines_at(path, &lines, usize::MAX).ok()?;
-    Some(claimed)
+
+    // Reuse the strict read on a miss or replay without retaining draft contents.
+    if !(writer_matched && revision == fp) && lock_cache(&CACHE).generation(path) == generation {
+        let index = WriterIndex::from_entries(
+            revision,
+            ends_with_newline,
+            is_empty,
+            lines.into_iter().flatten(),
+        );
+        lock_writer_index().insert(path.to_path_buf(), index);
+    }
+    replay
 }
 
 /// Whether the entry records a reply to one of this Mac's own requests. What another Mac asked and this one only
@@ -664,6 +1087,182 @@ fn load_at(path: &Path, project: Option<&str>, all: bool) -> Vec<HistoryEntry> {
         .filter(|entry| entry.project == key)
         .cloned()
         .collect()
+}
+
+fn list_projection_at(path: &Path, words: &[String]) -> HistoryListResponse {
+    let snap = snapshot_for_window(path);
+    HistoryListResponse {
+        revision: snap.revision.clone(),
+        projects: snap.projects.clone(),
+        entries: snap.desktop_projection().to_vec(),
+        hits_by_word: snap.search_words(words),
+    }
+}
+
+fn search_projection_at(path: &Path, revision: &str, words: &[String]) -> HistorySearchResponse {
+    let snap = snapshot_for_window(path);
+    let stale = snap.revision != revision;
+    HistorySearchResponse {
+        revision: snap.revision.clone(),
+        stale,
+        hits_by_word: if stale {
+            Vec::new()
+        } else {
+            snap.search_words(words)
+        },
+    }
+}
+
+fn entry_for_revision_at(path: &Path, revision: &str, id: &str) -> HistoryEntryResponse {
+    let snap = snapshot_for_window(path);
+    let stale = snap.revision != revision;
+    HistoryEntryResponse {
+        revision: snap.revision.clone(),
+        stale,
+        entry: if stale { None } else { snap.entry(id).cloned() },
+    }
+}
+
+fn desktop_note_reply(entry: &HistoryEntry) -> Option<&NoteReply> {
+    entry.note_reply.as_ref().filter(|_| entry.r#async)
+}
+
+fn desktop_draft(entry: &HistoryEntry) -> Option<&HistoryDraft> {
+    entry
+        .draft
+        .as_ref()
+        .filter(|_| entry.action == ChannelAction::Cancel)
+}
+
+fn desktop_summary(entry: &HistoryEntry) -> String {
+    use crate::preview_line::{preview_line, MAX_CHARS};
+
+    for text in
+        std::iter::once(&entry.message.text).chain(entry.questions.iter().map(|q| &q.message))
+    {
+        let preview = preview_line(text, MAX_CHARS);
+        if !preview.is_empty() {
+            return preview;
+        }
+    }
+    if entry.r#async {
+        return entry
+            .message
+            .files
+            .first()
+            .map(|f| f.name.clone())
+            .unwrap_or_default();
+    }
+    String::new()
+}
+
+fn desktop_attachments(entry: &HistoryEntry) -> Option<HistoryListAttachmentSummary> {
+    fn name(file: &FileAttachment) -> &str {
+        if file.name.is_empty() {
+            &file.path
+        } else {
+            &file.name
+        }
+    }
+
+    fn summarize<'a>(paths: impl Iterator<Item = &'a str>) -> (usize, Vec<String>) {
+        let mut count = 0;
+        let mut exts = Vec::new();
+        for path in paths {
+            count += 1;
+            let name = path.rsplit(['/', '\\']).next().unwrap();
+            let ext = match name.rsplit_once('.') {
+                Some((stem, ext)) if !stem.is_empty() => ext.trim().to_lowercase(),
+                _ => String::new(),
+            };
+            if !exts.contains(&ext) {
+                exts.push(ext);
+            }
+        }
+        (count, exts)
+    }
+
+    let (question, question_exts) = summarize(entry.message.files.iter().map(name));
+    let answers = entry
+        .answers
+        .iter()
+        .flat_map(|answer| answer.images.iter().chain(&answer.files));
+    // Attachment filters count every recorded note attachment, even on a non-async entry.
+    let notes = entry.note_reply.iter().flat_map(|reply| &reply.attachments);
+    let (reply, reply_exts) = summarize(answers.map(String::as_str).chain(notes.map(name)));
+    (question + reply > 0).then_some(HistoryListAttachmentSummary {
+        question,
+        reply,
+        question_exts,
+        reply_exts,
+    })
+}
+
+impl HistoryListEntry {
+    fn from_entry(entry: &HistoryEntry) -> Self {
+        Self {
+            id: entry.id.clone(),
+            timestamp_ms: entry.timestamp_ms,
+            project: entry.project.clone(),
+            source: entry.source.clone(),
+            agent_kind: entry.agent_kind.clone(),
+            agent_session_id: entry.agent_session_id.clone(),
+            session_title: entry.session_title.clone(),
+            mcp_instance_id: entry.mcp_instance_id.clone(),
+            channel: entry.channel.clone(),
+            device_name: entry.device_name.clone(),
+            platform: entry.platform.clone(),
+            action: entry.action,
+            summary: desktop_summary(entry),
+            r#async: entry.r#async,
+            away_report: entry.away_report,
+            note_delivery: desktop_note_reply(entry).map(|reply| reply.delivery),
+            draft_claimed: desktop_draft(entry).map(|draft| draft.claimed_by.is_some()),
+            remote: entry.remote.as_ref().map(|remote| HistoryListRemote {
+                host_id: remote.host_id.clone(),
+                host_name: remote.host_name.clone(),
+                host_icon: remote.host_icon.clone(),
+                outcome: remote.outcome,
+                by: remote.by.clone(),
+            }),
+            attachments: desktop_attachments(entry),
+        }
+    }
+}
+
+/// Only the text omitted from the list. The window searches its own metadata and labels.
+fn desktop_search_body(entry: &HistoryEntry) -> String {
+    fn take_answers<'a>(parts: &mut Vec<&'a str>, answers: &'a [HistoryAnswer]) {
+        for answer in answers {
+            parts.extend(answer.selected_options.iter().map(String::as_str));
+            if let Some(text) = answer.user_input.as_deref().filter(|text| !text.is_empty()) {
+                parts.push(text);
+            }
+            for path in answer.images.iter().chain(&answer.files) {
+                parts.push(
+                    path.rsplit(['/', '\\'])
+                        .next()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(path),
+                );
+            }
+        }
+    }
+
+    let mut parts = vec![entry.message.text.as_str()];
+    parts.extend(entry.message.files.iter().map(|file| file.name.as_str()));
+    parts.extend(entry.questions.iter().map(|q| q.message.as_str()));
+    take_answers(&mut parts, &entry.answers);
+    if let Some(reply) = desktop_note_reply(entry) {
+        parts.push(&reply.text);
+        parts.extend(reply.attachments.iter().map(|file| file.name.as_str()));
+        parts.extend(reply.annotations.iter().map(|note| note.note.as_str()));
+    }
+    if let Some(draft) = desktop_draft(entry) {
+        take_answers(&mut parts, &draft.answers);
+        parts.extend(draft.annotations.iter().map(|note| note.note.as_str()));
+    }
+    parts.join("\n").to_lowercase()
 }
 
 fn find_note_at(
@@ -963,9 +1562,13 @@ thread_local! {
 type HistoryLine = Result<HistoryEntry, String>;
 
 fn read_for_update(path: &Path) -> io::Result<Vec<HistoryLine>> {
-    Ok(parse_lines(&read_text_strict_at(path)?)
+    Ok(parse_for_update(&read_text_strict_at(path)?))
+}
+
+fn parse_for_update(text: &str) -> Vec<HistoryLine> {
+    parse_lines(text)
         .map(|line| line.map_err(str::to_owned))
-        .collect())
+        .collect()
 }
 
 fn write_lines_at(path: &Path, lines: &[HistoryLine], limit: usize) -> io::Result<usize> {
@@ -988,6 +1591,13 @@ fn write_lines_at(path: &Path, lines: &[HistoryLine], limit: usize) -> io::Resul
     }
     write_bytes_at(path, &bytes)?;
     Ok(count.min(limit))
+}
+
+/// Take the revision from the open file so a concurrent rename cannot label new data as old.
+fn read_revision(path: &Path, generation: u64) -> io::Result<(String, String)> {
+    let file = std::fs::File::open(path)?;
+    let revision = fingerprint(&file.metadata()?, generation)?;
+    Ok((revision, io::read_to_string(file)?))
 }
 
 /// The local generation distinguishes writes even when the filesystem repeats its metadata.
@@ -1018,9 +1628,17 @@ pub(crate) struct HistorySnapshot {
     pub(crate) entries: Vec<HistoryEntry>,
     pub(crate) projects: Vec<ProjectInfo>,
     pub(crate) requests: RequestIndex,
+    pub(crate) own_sessions: Vec<OwnSessionSummary>,
     has_own_agent_origin: bool,
     id_index: HashMap<String, usize>,
+    drafts: DraftIndex<(usize, usize)>,
     attachments: HashMap<String, Vec<FileAttachment>>,
+    desktop_projection: OnceLock<Vec<HistoryListEntry>>,
+    desktop_search_bodies: OnceLock<Vec<String>>,
+    /// Lazy snapshot-scoped lookup index mapping iOS picture asset ids to own entry indices.
+    pub(crate) ios_pictures: OnceLock<HashMap<String, usize>>,
+    /// Lazy snapshot-scoped candidate index mapping inline asset ids to own entry indices.
+    pub(crate) ios_inline_candidates: OnceLock<HashMap<String, Vec<usize>>>,
 }
 
 impl HistorySnapshot {
@@ -1039,40 +1657,102 @@ impl HistorySnapshot {
         let mut attachments = HashMap::with_capacity(entries.len());
         let mut ordered: Vec<_> = entries
             .into_iter()
-            .map(|entry| {
+            .enumerate()
+            .map(|(append_idx, entry)| {
                 let mut files = entry.message.files.clone();
                 if let Some(reply) = &entry.note_reply {
                     files.extend_from_slice(&reply.attachments);
                 }
                 let first = attachments.insert(entry.id.clone(), files).is_none();
-                (first, entry)
+                (append_idx, first, entry)
             })
             .collect();
-        ordered.sort_by_key(|(_, entry)| std::cmp::Reverse(entry.timestamp_ms));
+        ordered.sort_by_key(|(_, _, entry)| std::cmp::Reverse(entry.timestamp_ms));
         let mut id_index = HashMap::with_capacity(ordered.len());
+        let mut drafts = DraftIndex::default();
         let entries: Vec<_> = ordered
             .into_iter()
             .enumerate()
-            .map(|(i, (first, entry))| {
+            .map(|(i, (append_idx, first, entry))| {
                 if first {
                     id_index.insert(entry.id.clone(), i);
                 }
+                drafts.record(&entry, (append_idx, i));
                 entry
             })
             .collect();
+        let mut own_session_index: HashMap<(crate::agents::AgentKind, String), usize> =
+            HashMap::new();
+        let mut own_sessions: Vec<OwnSessionSummary> = Vec::new();
+        for entry in &entries {
+            let Some(summary) = OwnSessionSummary::from_entry(entry) else {
+                continue;
+            };
+            let key = (summary.agent_kind, summary.session_id.clone());
+            if let Some(&idx) = own_session_index.get(&key) {
+                // `entries` is sorted newest-first, so only fill title if newer entries lacked one.
+                if own_sessions[idx].session_title.is_none() && summary.session_title.is_some() {
+                    own_sessions[idx].session_title = summary.session_title;
+                }
+            } else {
+                own_session_index.insert(key, own_sessions.len());
+                own_sessions.push(summary);
+            }
+        }
         Self {
             revision,
             requests: RequestIndex::new(&entries),
             entries,
             projects,
+            own_sessions,
             has_own_agent_origin,
             id_index,
+            drafts,
             attachments,
+            desktop_projection: OnceLock::new(),
+            desktop_search_bodies: OnceLock::new(),
+            ios_pictures: OnceLock::new(),
+            ios_inline_candidates: OnceLock::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_entries_for_test(entries: Vec<HistoryEntry>) -> Self {
+        Self {
+            entries,
+            ..Self::default()
         }
     }
 
     fn entry(&self, id: &str) -> Option<&HistoryEntry> {
         self.id_index.get(id).map(|&i| &self.entries[i])
+    }
+
+    fn desktop_projection(&self) -> &[HistoryListEntry] {
+        self.desktop_projection.get_or_init(|| {
+            self.entries
+                .iter()
+                .map(HistoryListEntry::from_entry)
+                .collect()
+        })
+    }
+
+    fn search_words(&self, words: &[String]) -> Vec<Vec<usize>> {
+        words
+            .iter()
+            .map(|word| {
+                let word = word.trim().to_lowercase();
+                if word.is_empty() {
+                    return Vec::new();
+                }
+                self.desktop_search_bodies
+                    .get_or_init(|| self.entries.iter().map(desktop_search_body).collect())
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, body)| body.contains(&word).then_some(i))
+                    .collect()
+            })
+            .collect()
     }
 }
 
@@ -1102,12 +1782,22 @@ fn lock_cache(cache: &Mutex<SnapshotCache>) -> MutexGuard<'_, SnapshotCache> {
 
 pub(crate) fn invalidate_snapshot(path: &Path) {
     lock_cache(&CACHE).snapshots.remove(path);
+    lock_writer_index().remove(path);
 }
 
-fn note_write(path: &Path) {
-    let mut cache = lock_cache(&CACHE);
-    *cache.generations.entry(path.to_path_buf()).or_default() += 1;
-    cache.snapshots.remove(path);
+fn note_write(path: &Path) -> u64 {
+    let next = {
+        let mut cache = lock_cache(&CACHE);
+        let next = {
+            let gen = cache.generations.entry(path.to_path_buf()).or_default();
+            *gen += 1;
+            *gen
+        };
+        cache.snapshots.remove(path);
+        next
+    };
+    lock_writer_index().remove(path);
+    next
 }
 
 /// A single stat on a hit. Serialize cold reads so simultaneous consumers share the parse too.
@@ -1132,10 +1822,7 @@ fn read_snapshot(path: &Path, cache: &mut SnapshotCache) -> io::Result<Arc<Histo
             return Ok(Arc::clone(snapshot));
         }
     }
-    // Take the revision from the open file so a concurrent rename cannot label new data as old.
-    let file = std::fs::File::open(path)?;
-    let revision = fingerprint(&file.metadata()?, generation)?;
-    let text = io::read_to_string(file)?;
+    let (revision, text) = read_revision(path, generation)?;
     let snapshot = Arc::new(HistorySnapshot::parse(revision, &text));
     cache
         .snapshots
@@ -1177,6 +1864,10 @@ fn lock_strict() -> io::Result<crate::file_lock::FileLock> {
 }
 
 #[cfg(test)]
+#[path = "history_bench.rs"]
+pub(crate) mod bench;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use tempfile::tempdir;
@@ -1193,7 +1884,7 @@ mod tests {
             .collect()
     }
 
-    fn entry(id: &str, project: &str, ts: i64) -> HistoryEntry {
+    pub(super) fn entry(id: &str, project: &str, ts: i64) -> HistoryEntry {
         HistoryEntry {
             winner_device: None,
             device_name: None,
@@ -1477,7 +2168,7 @@ mod tests {
         cancelled
     }
 
-    fn draft_of(session: Option<&str>, fingerprint: &str, text: &str) -> HistoryDraft {
+    pub(super) fn draft_of(session: Option<&str>, fingerprint: &str, text: &str) -> HistoryDraft {
         HistoryDraft {
             key: Some(DraftKey {
                 session_key: session.map(str::to_string),
@@ -1645,10 +2336,11 @@ mod tests {
 
     /// Spec popup-draft-on-cancel D6: the newest draft of the same session and question, once.
     #[test]
-    fn a_draft_is_claimed_newest_first_and_only_once() {
+    fn a_draft_is_claimed_in_reverse_append_order_and_only_once() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("history.jsonl");
-        for (id, ts, text) in [("older", 1, "first try"), ("newer", 2, "second try")] {
+        // The clock went backwards between appends.
+        for (id, ts, text) in [("older", 2, "first try"), ("newer", 1, "second try")] {
             record_at(&path, cancel_entry(id, ts), 200);
             assert!(attach_draft_at(
                 &path,
@@ -1673,6 +2365,348 @@ mod tests {
         let older = stored_draft(&path, "older").unwrap();
         assert_eq!(newer.claimed_by.as_deref(), Some("r1"));
         assert_eq!(older.claimed_by.as_deref(), Some("r2"));
+    }
+
+    fn with_draft(id: &str, ts: i64) -> HistoryEntry {
+        let mut cancelled = cancel_entry(id, ts);
+        cancelled.draft = Some(draft_of(Some("sid:a"), "f", id));
+        cancelled
+    }
+
+    fn claimed_entry(id: &str, ts: i64, request_id: &str) -> HistoryEntry {
+        let mut row = with_draft(id, ts);
+        row.draft.as_mut().unwrap().claimed_by = Some(request_id.into());
+        row
+    }
+
+    #[test]
+    fn warm_claim_misses_and_snapshot_replays_do_not_parse() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        let check = |session: &str, key: &str, id: &str, expected: Option<&str>| {
+            let generation = lock_cache(&CACHE).generation(&path);
+            let before = PARSES.get();
+            let result = claim_draft_at(&path, session, key, id);
+            assert_eq!(PARSES.get() - before, 0, "{session} {key} {id}");
+            assert_eq!(lock_cache(&CACHE).generation(&path), generation);
+            assert_eq!(
+                result
+                    .as_ref()
+                    .map(|draft| draft.answers[0].user_input.as_deref().unwrap()),
+                expected
+            );
+        };
+
+        check("sid:a", "f", "missing", None);
+        record_at(&path, with_draft("self", 90), 100);
+        assert!(!lock_cache(&CACHE).snapshots.contains_key(&path));
+        check("sid:a", "absent", "r", None);
+        check("sid:a", "f", "self", None);
+        invalidate_snapshot(&path);
+        let before = PARSES.get();
+        assert!(claim_draft_at(&path, "sid:b", "f", "r").is_none());
+        assert_eq!(PARSES.get() - before, 1);
+        assert!(lock_writer_index().contains_key(&path));
+        assert!(!lock_cache(&CACHE).snapshots.contains_key(&path));
+        check("sid:b", "f", "r", None);
+        check("sid:a", "f", "self", None);
+
+        snapshot_for_window(&path);
+        lock_writer_index().remove(&path);
+        check("sid:a", "absent", "r", None);
+        check("sid:a", "f", "self", None);
+        claim_draft_at(&path, "sid:a", "f", "r").unwrap();
+        // A cold replay also primes the writer for subsequent misses.
+        claim_draft_at(&path, "sid:a", "f", "r").unwrap();
+        assert!(lock_writer_index().contains_key(&path));
+        check("sid:a", "f", "other", None);
+
+        // The latest append is neither the first nor the last entry in timestamp order.
+        record_at(&path, claimed_entry("middle", 1, "r"), 100);
+        record_at(&path, claimed_entry("last", 5, "r"), 100);
+        check("sid:a", "f", "other", None);
+        check("sid:b", "f", "r", None);
+        check("sid:a", "g", "r", None);
+        snapshot_for_window(&path);
+        lock_writer_index().remove(&path);
+        check("sid:a", "f", "other", None);
+        check("sid:b", "f", "r", None);
+        check("sid:a", "g", "r", None);
+        check("sid:a", "f", "r", Some("last"));
+    }
+
+    // Keep the original full scan independent of both indexes.
+    fn oracle_claim(
+        path: &Path,
+        session_key: &str,
+        fingerprint: &str,
+        request_id: &str,
+    ) -> Option<HistoryDraft> {
+        let mut lines = read_for_update(path).ok()?;
+        let belongs = |draft: &HistoryDraft| {
+            draft.key.as_ref().is_some_and(|key| {
+                key.session_key.as_deref() == Some(session_key) && key.fingerprint == fingerprint
+            })
+        };
+        if let Some(draft) = lines
+            .iter()
+            .flatten()
+            .rev()
+            .filter_map(|entry| entry.draft.as_ref())
+            .find(|draft| belongs(draft) && draft.claimed_by.as_deref() == Some(request_id))
+        {
+            return Some(draft.clone());
+        }
+        let entry = lines.iter_mut().flatten().rev().find(|entry| {
+            entry.id != request_id
+                && entry
+                    .draft
+                    .as_ref()
+                    .is_some_and(|draft| belongs(draft) && draft.claimed_by.is_none())
+        })?;
+        let draft = entry.draft.as_mut()?;
+        draft.claimed_by = Some(request_id.to_string());
+        let claimed = draft.clone();
+        write_lines_at(path, &lines, usize::MAX).ok()?;
+        Some(claimed)
+    }
+
+    #[test]
+    fn indexed_claims_match_full_scans_across_history_changes() {
+        use std::fs;
+        use std::io::Write;
+
+        #[track_caller]
+        fn both<T: PartialEq + std::fmt::Debug>(paths: [&Path; 2], op: impl Fn(&Path) -> T) -> T {
+            let [actual, expected] = paths.map(op);
+            assert_eq!(actual, expected);
+            let [actual_bytes, oracle_bytes] =
+                paths.map(|path| path.try_exists().unwrap().then(|| fs::read(path).unwrap()));
+            assert_eq!(actual_bytes, oracle_bytes);
+            actual
+        }
+
+        let dir = tempdir().unwrap();
+        let actual_path = dir.path().join("actual.jsonl");
+        let oracle_path = dir.path().join("oracle.jsonl");
+        let paths = [actual_path.as_path(), oracle_path.as_path()];
+        let claim = |session: &str, key: &str, id: &str| {
+            both(paths, |path| {
+                let result = if path == actual_path.as_path() {
+                    claim_draft_at(path, session, key, id)
+                } else {
+                    oracle_claim(path, session, key, id)
+                };
+                serde_json::to_value(result).unwrap()
+            })
+        };
+        let record =
+            |row: HistoryEntry, limit| both(paths, |path| record_at(path, row.clone(), limit));
+        let attach = |id: &str, draft: HistoryDraft| {
+            both(paths, |path| attach_draft_at(path, id, draft.clone()))
+        };
+        let warm = || {
+            both(paths, |path| {
+                serde_json::to_value(&snapshot_for_window(path).entries).unwrap()
+            });
+        };
+        let overwrite = |bytes: &[u8]| both(paths, |path| fs::write(path, bytes).unwrap());
+        let line = |row: &HistoryEntry| format!("{}\n", serde_json::to_string(row).unwrap());
+        let append = |bytes: &[u8]| {
+            both(paths, |path| {
+                let mut file = fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .unwrap();
+                file.write_all(bytes).unwrap();
+            });
+        };
+
+        assert!(claim("sid:a", "f", "r").is_null());
+        record(entry("sent", "/p", 90), 100);
+        record(cancel_entry("self", 90), 100);
+        let typed = || draft_of(Some("sid:a"), "f", "attached");
+        assert!(!attach("sent", typed()));
+        assert!(!attach("self", HistoryDraft::default()));
+        assert!(attach("self", typed()));
+        assert!(!attach("self", typed()));
+        assert!(claim("sid:a", "f", "self").is_null());
+        assert!(claim("sid:b", "f", "r").is_null());
+        warm();
+        assert!(claim("sid:a", "f", "self").is_null());
+        assert_eq!(claim("sid:a", "f", "r")["claimedBy"], "r");
+
+        record(claimed_entry("middle", 1, "r"), 100);
+        record(claimed_entry("last", 5, "r"), 100);
+        record(with_draft("pending", 5), 100);
+        for snapshot in [false, true] {
+            if snapshot {
+                warm();
+            }
+            assert!(claim("sid:b", "f", "r").is_null());
+            assert!(claim("sid:a", "g", "r").is_null());
+            assert_eq!(claim("sid:a", "f", "r")["answers"][0]["userInput"], "last");
+        }
+
+        let saved = fs::read(&actual_path).unwrap();
+        append(&[0xff]);
+        assert!(claim("sid:a", "f", "r").is_null());
+        assert!(claim("sid:a", "f", "new").is_null());
+        overwrite(&saved);
+        assert_eq!(
+            claim("sid:a", "f", "new")["answers"][0]["userInput"],
+            "pending"
+        );
+        both(paths, |path| clear_all_at(path).unwrap());
+        let mut keyless = with_draft("keyless", 1);
+        keyless.draft.as_mut().unwrap().key = None;
+        record(keyless, 3);
+        let mut anonymous = cancel_entry("anonymous", 2);
+        anonymous.draft = Some(draft_of(None, "f", "anonymous"));
+        record(anonymous, 3);
+        assert!(claim("", "f", "r").is_null());
+        warm();
+        assert!(claim("sid:a", "f", "r").is_null());
+        append(line(&entry("sent", "/p", 1)).as_bytes());
+        assert!(claim("sid:a", "f", "r").is_null());
+        append(line(&with_draft("external", 1)).as_bytes());
+        assert_eq!(
+            claim("sid:a", "f", "r")["answers"][0]["userInput"],
+            "external"
+        );
+
+        // Repeated ids count as separate lines for compaction but as one id for self exclusion.
+        let duplicate = line(&with_draft("dup", 1));
+        overwrite(format!("bad head\r\n{}{{\"id\":\"cut", duplicate.repeat(110)).as_bytes());
+        assert!(claim("sid:a", "f", "dup").is_null());
+        record(with_draft("dup", 2), 100);
+        warm();
+        assert!(claim("sid:a", "f", "dup").is_null());
+        record(with_draft("extra", 0), 100);
+        assert_eq!(both(paths, count_at), 100);
+        assert_eq!(
+            claim("sid:a", "f", "extra")["answers"][0]["userInput"],
+            "dup"
+        );
+        record(with_draft("small", 0), 3);
+        assert_eq!(both(paths, count_at), 3);
+        assert_eq!(both(paths, |path| trim_at(path, 2).unwrap()), 2);
+        assert_eq!(
+            both(paths, |path| delete_ids_at(path, &["small".into()])
+                .unwrap()),
+            1
+        );
+
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        for step in 0..256 {
+            let id = format!("id{}", next(6));
+            let session = if next(3) == 0 { "sid:b" } else { "sid:a" };
+            let key = if next(3) == 0 { "g" } else { "f" };
+            let limit = if next(3) == 0 { 3 } else { 100 };
+            let mut row = cancel_entry(&id, next(4) as i64);
+            let draft = draft_of(Some(session), key, &format!("draft-{step}"));
+            match next(5) {
+                0 => row.action = ChannelAction::Send,
+                1 => {}
+                _ => row.draft = Some(draft.clone()),
+            }
+            match next(20) {
+                0..=4 => record(row, limit),
+                5 => {
+                    attach(&id, draft);
+                }
+                6..=11 => {
+                    claim(session, key, &id);
+                }
+                12 => warm(),
+                13 => both(paths, invalidate_snapshot),
+                14 | 15 => append(format!("\n{}", line(&row)).as_bytes()),
+                16 => overwrite(format!("bad\n{}{{\"id\":", line(&row)).as_bytes()),
+                17 => {
+                    both(paths, |path| trim_at(path, limit).unwrap());
+                }
+                18 => {
+                    both(paths, |path| {
+                        delete_ids_at(path, std::slice::from_ref(&id)).unwrap()
+                    });
+                }
+                _ => {
+                    both(paths, |path| clear_all_at(path).unwrap());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn claim_replays_the_original_without_consuming_a_later_draft_or_writing() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        record_at(&path, with_draft("d1", 1), 200);
+        let original = claim_draft_at(&path, "sid:a", "f", "r1").unwrap();
+        record_at(&path, with_draft("d2", 2), 200);
+        let before = std::fs::read(&path).unwrap();
+        let generation = lock_cache(&CACHE).generation(&path);
+        let replay = claim_draft_at(&path, "sid:a", "f", "r1").unwrap();
+        assert_eq!(replay.answers[0].user_input, original.answers[0].user_input);
+        assert_eq!(replay.claimed_by.as_deref(), Some("r1"));
+        assert_eq!(stored_draft(&path, "d2").unwrap().claimed_by, None);
+        assert_eq!(lock_cache(&CACHE).generation(&path), generation);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn claim_skips_inexact_keys_and_preserves_the_entire_draft() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        let mut expected = draft_of(Some("sid:a"), "f", "typed");
+        expected.answers[0].selected_options.push("yes".into());
+        expected.answers[0].images.push("/p/shot.png".into());
+        expected.answers[0].files.push("/p/spec.md".into());
+        expected
+            .annotations
+            .push(crate::annotations::UserAnnotation {
+                quote: "scope".into(),
+                note: "clarify".into(),
+            });
+        expected.attachment_annotations.push(
+            serde_json::from_value(serde_json::json!({
+                "kind": "text", "target": {"kind": "linkedFile", "path": "/p/spec.md"},
+                "entries": [{"quote": "deadline", "note": "extend"}]
+            }))
+            .unwrap(),
+        );
+        let mut exact = cancel_entry("match", 1);
+        exact.draft = Some(expected.clone());
+        record_at(&path, exact, 200);
+        let mut keyless = draft_of(Some("sid:a"), "f", "missing key");
+        keyless.key = None;
+        for (id, draft) in [
+            ("missing", keyless),
+            ("anonymous", draft_of(None, "f", "no session")),
+            ("session", draft_of(Some("sid:ab"), "f", "wrong session")),
+            ("question", draft_of(Some("sid:a"), "ff", "wrong question")),
+        ] {
+            let mut other = cancel_entry(id, 2);
+            other.draft = Some(draft);
+            record_at(&path, other, 200);
+        }
+
+        let claimed = claim_draft_at(&path, "sid:a", "f", "r").unwrap();
+        expected.claimed_by = Some("r".into());
+        for draft in [claimed, stored_draft(&path, "match").unwrap()] {
+            assert_eq!(
+                serde_json::to_value(draft).unwrap(),
+                serde_json::to_value(&expected).unwrap()
+            );
+        }
+        assert!(claim_draft_at(&path, "sid:a", "f", "next").is_none());
     }
 
     #[test]
@@ -1726,7 +2760,69 @@ mod tests {
         ));
 
         assert!(claim_draft_at(&path, "sid:a", "f", "r").is_none());
-        assert!(claim_draft_at(&path, "sid:a", "f", "other").is_some());
+        record_at(&path, with_draft("other", 2), 200);
+        let older = claim_draft_at(&path, "sid:a", "f", "other").unwrap();
+        assert_eq!(older.answers[0].user_input.as_deref(), Some("x"));
+        assert_eq!(stored_draft(&path, "other").unwrap().claimed_by, None);
+    }
+
+    #[test]
+    fn claim_invalidates_both_caches_and_a_miss_sees_the_next_external_append() {
+        use std::io::Write;
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        record_at(&path, with_draft("d", 1), 200);
+        let before = snapshot_for_window(&path);
+        assert!(lock_writer_index().contains_key(&path));
+        let generation = lock_cache(&CACHE).generation(&path);
+        claim_draft_at(&path, "sid:a", "f", "r").unwrap();
+        assert_eq!(lock_cache(&CACHE).generation(&path), generation + 1);
+        assert!(!lock_writer_index().contains_key(&path));
+        assert!(!lock_cache(&CACHE).snapshots.contains_key(&path));
+        let after = snapshot_for_window(&path);
+        assert_ne!(before.revision, after.revision);
+        assert_eq!(before.entries[0].draft.as_ref().unwrap().claimed_by, None);
+        assert_eq!(
+            after.entries[0]
+                .draft
+                .as_ref()
+                .unwrap()
+                .claimed_by
+                .as_deref(),
+            Some("r")
+        );
+        assert_eq!(
+            entry_by_id_at(&path, "d")
+                .unwrap()
+                .draft
+                .unwrap()
+                .claimed_by
+                .as_deref(),
+            Some("r")
+        );
+
+        record_at(&path, entry("later", "/p", 2), 200);
+        assert_eq!(count_at(&path), 2);
+        let bytes = std::fs::read(&path).unwrap();
+        let generation = lock_cache(&CACHE).generation(&path);
+        assert!(claim_draft_at(&path, "sid:a", "f", "next").is_none());
+        assert_eq!(lock_cache(&CACHE).generation(&path), generation);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        writeln!(
+            file,
+            "{}",
+            serde_json::to_string(&with_draft("external", 3)).unwrap()
+        )
+        .unwrap();
+        drop(file);
+        let next = claim_draft_at(&path, "sid:a", "f", "next").unwrap();
+        assert_eq!(next.answers[0].user_input.as_deref(), Some("external"));
+        assert_eq!(count_at(&path), 3);
     }
 
     /// Drafts follow the history's own capacity and deletion rules (spec D8): no second store.
@@ -1886,14 +2982,24 @@ mod tests {
     fn failed_reads_never_rewrite_a_store_from_the_cache() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("history.jsonl");
-        record_at(&path, entry("original", "/p", 30), 10);
-        assert_eq!(count_at(&path), 1);
-        std::fs::write(&path, [0xff]).unwrap();
+        record_at(&path, cancel_entry("original", 30), 10);
+        record_at(&path, with_draft("available", 31), 10);
+        assert_eq!(count_at(&path), 2);
+        assert!(lock_writer_index().contains_key(&path));
+        let mut invalid = std::fs::read(&path).unwrap();
+        invalid.push(0xff);
+        std::fs::write(&path, &invalid).unwrap();
+        assert!(claim_draft_at(&path, "sid:a", "f", "r").is_none());
+        assert!(!attach_draft_at(
+            &path,
+            "original",
+            draft_of(Some("sid:a"), "f", "x")
+        ));
         assert!(super::record_at(&path, entry("new", "/p", 40), 10).is_err());
         assert!(trim_at(&path, 0).is_err());
         assert!(delete_ids_at(&path, &["original".to_string()]).is_err());
         assert!(clear_all_at(&path).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), [0xff]);
+        assert_eq!(std::fs::read(&path).unwrap(), invalid);
     }
 
     #[test]
@@ -2299,6 +3405,312 @@ mod tests {
     }
 
     #[test]
+    fn desktop_summary_uses_the_first_visible_preview_then_the_async_filename() {
+        let mut e = entry("a", "/work/SampleApp", 1);
+        e.message.files = vec![
+            attachment("/work/**literal**.md"),
+            attachment("/work/second"),
+        ];
+        e.questions = ["---", "## Next\n**step**", "Later"]
+            .map(|text| Question::new(text.into(), vec![]))
+            .into();
+        e.message.text = format!("# {}", "界".repeat(101));
+        assert_eq!(desktop_summary(&e), format!("{}…", "界".repeat(100)));
+        e.message.text = "\n***".into();
+        assert_eq!(desktop_summary(&e), "Next step");
+        e.questions.clear();
+        assert_eq!(desktop_summary(&e), "");
+        e.r#async = true;
+        assert_eq!(desktop_summary(&e), "**literal**.md");
+        e.message.files[0].name.clear();
+        assert_eq!(desktop_summary(&e), "");
+    }
+
+    #[test]
+    fn desktop_attachment_counts_include_note_files_and_exclude_drafts() {
+        let mut e = cancel_entry("a", 1);
+        let mut draft = draft_of(None, "fp", "partial");
+        draft.answers[0].images.push("draft.tiff".into());
+        e.draft = Some(draft);
+        assert!(desktop_attachments(&e).is_none());
+        let mut unnamed = attachment(r"C:\dir.v1\file.TAR.Gz");
+        unnamed.name.clear();
+        let mut renamed = attachment("/work/original.txt");
+        renamed.name = "display. Md ".into();
+        e.message.files = vec![
+            renamed,
+            attachment(".gitignore"),
+            unnamed.clone(),
+            attachment("Makefile"),
+            attachment("report."),
+            attachment("readme.MD"),
+        ];
+        e.answers = vec![
+            HistoryAnswer {
+                images: vec![r"C:\dir.v1\photo.PNG".into(), "/work/a.png".into()],
+                files: vec!["/work/dir.v1/noext".into(), "archive.TAR.XZ".into()],
+                ..Default::default()
+            },
+            HistoryAnswer {
+                files: vec!["report.md".into()],
+                ..Default::default()
+            },
+        ];
+        e.note_reply = Some(NoteReply {
+            delivery: NoteDelivery::Wake,
+            text: "ignored".into(),
+            attachments: vec![unnamed, attachment("copy.xz")],
+            annotations: vec![],
+        });
+        let row = HistoryListEntry::from_entry(&e);
+        assert_eq!(row.note_delivery, None);
+        assert_eq!(row.draft_claimed, Some(false));
+        assert_eq!(
+            serde_json::to_value(row.attachments).unwrap(),
+            serde_json::json!({
+                "question": 6, "reply": 7, "questionExts": ["md", "", "gz"],
+                "replyExts": ["png", "", "xz", "md", "gz"],
+            })
+        );
+    }
+
+    #[test]
+    fn desktop_remote_projection_keeps_metadata_and_reserves_assets_for_detail() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        let remote: HistoryEntry = serde_json::from_value(serde_json::json!({
+            "id": "mac:peer:a", "timestampMs": 3, "askedAtMs": 1, "project": "mac:peer:/work/SampleApp",
+            "source": "Codex", "agentKind": "codex", "agentSessionId": "session",
+            "sessionTitle": "Review", "mcpInstanceId": "instance", "channel": "phone",
+            "deviceName": "Phone", "platform": "ios", "action": "cancel",
+            "remote": {
+                "hostId": "peer", "hostName": "Studio", "hostIcon": "desktopcomputer",
+                "outcome": "answeredElsewhere", "by": "Tablet",
+                "inlineAssets": [{"refKeys": ["diagram"], "status": "missing"}],
+                "attachmentThumbs": {"image": "thumbnail"}
+            }
+        })).unwrap();
+        record_at(&path, remote.clone(), 10);
+        let list = list_projection_at(&path, &["Studio".into(), "diagram".into()]);
+        assert!(list.hits_by_word.iter().all(Vec::is_empty));
+        assert_eq!(
+            serde_json::to_value(&list.entries[0]).unwrap(),
+            serde_json::json!({
+                "id": "mac:peer:a", "timestampMs": 3, "project": "mac:peer:/work/SampleApp",
+                "source": "Codex", "agentKind": "codex", "agentSessionId": "session",
+                "sessionTitle": "Review", "mcpInstanceId": "instance", "channel": "phone",
+                "deviceName": "Phone", "platform": "ios", "action": "cancel", "summary": "",
+                "remote": {
+                    "hostId": "peer", "hostName": "Studio", "hostIcon": "desktopcomputer",
+                    "outcome": "answeredElsewhere", "by": "Tablet"
+                }
+            })
+        );
+        let detail = entry_for_revision_at(&path, &list.revision, &remote.id);
+        assert_eq!(
+            serde_json::to_value(detail.entry).unwrap(),
+            serde_json::to_value(remote).unwrap()
+        );
+    }
+
+    #[test]
+    fn desktop_search_matches_the_omitted_text_by_word_and_row_position() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        let mut sent: HistoryEntry = serde_json::from_value(serde_json::json!({
+            "id": "sent", "timestampMs": 3, "action": "send", "project": "/work/SampleApp",
+            "message": {"text": "报告 CAFÉ", "files": [attachment("/hidden/Design.MD")]},
+            "questions": [{"message": "部署？", "predefinedOptions": ["Unselected", "Proceed"]}],
+            "answers": [{
+                "selectedOptions": ["Proceed"], "userInput": "Über",
+                "images": [r"C:\hidden\Chart.PNG"], "files": ["/hidden/Data.CSV"]
+            }, {"selectedOptions": ["Second"], "userInput": ""}],
+            "annotations": [{"quote": "quoted", "note": "ordinary"}],
+            "attachmentAnnotations": [{
+                "kind": "text", "target": {"kind": "linkedFile", "path": "/hidden/design.md"},
+                "entries": [{"quote": "quoted", "note": "attachment-only"}]
+            }]
+        }))
+        .unwrap();
+        let mut note: HistoryEntry = serde_json::from_value(serde_json::json!({
+            "id": "note", "timestampMs": 2, "action": "send", "async": true, "awayReport": true,
+            "noteReply": {
+                "delivery": "interject", "text": "收到报告",
+                "attachments": [attachment("/hidden/Receipt.PDF")],
+                "annotations": [{"quote": "quoted", "note": "Comment"}]
+            }
+        }))
+        .unwrap();
+        let mut draft: HistoryEntry = serde_json::from_value(serde_json::json!({
+            "id": "draft", "timestampMs": 1, "action": "cancel",
+            "draft": {
+                "answers": [{"selectedOptions": ["Pause"], "userInput": "Café",
+                    "images": ["/hidden/Photo.png"], "files": [r"C:\hidden\Plan.txt"]}],
+                "annotations": [{"quote": "quoted", "note": "Reminder"}],
+                "claimedBy": "new"
+            }
+        }))
+        .unwrap();
+        // A reply on an ordinary entry and a draft on a send have no searchable text.
+        sent.note_reply.clone_from(&note.note_reply);
+        sent.draft.clone_from(&draft.draft);
+        note.message.text = "Status".into();
+        draft.message.text = "Later".into();
+        for e in [note, draft, sent] {
+            record_at(&path, e, 10);
+        }
+        let bodies = [
+            "报告 café\ndesign.md\n部署？\nproceed\nüber\nchart.png\ndata.csv\nsecond",
+            "status\n收到报告\nreceipt.pdf\ncomment",
+            "later\npause\ncafé\nphoto.png\nplan.txt\nreminder",
+        ];
+        let words = [
+            " 报告 ",
+            "CAFÉ",
+            "   ",
+            "部署",
+            "design",
+            "proceed",
+            "ÜBER",
+            "chart",
+            "DATA",
+            "second",
+            "收到",
+            "receipt",
+            "comment",
+            "pause",
+            "photo",
+            "plan",
+            "reminder",
+            "quoted",
+            "ordinary",
+            "attachment-only",
+            "hidden",
+            "unselected",
+            "SampleApp",
+            "café",
+            "报",
+            "proceedüber",
+        ]
+        .map(String::from);
+        let expected: Vec<Vec<_>> = words
+            .iter()
+            .map(|word| {
+                let term = word.trim().to_lowercase();
+                (0..bodies.len())
+                    .filter(|&i| !term.is_empty() && bodies[i].contains(&term))
+                    .collect()
+            })
+            .collect();
+        let list = list_projection_at(&path, &words);
+        assert_eq!(list.hits_by_word, expected);
+        let search = search_projection_at(&path, &list.revision, &words);
+        assert!(!search.stale);
+        assert_eq!(search.revision, list.revision);
+        assert_eq!(search.hits_by_word, expected);
+        assert_eq!(
+            snapshot_for_window(&path)
+                .desktop_search_bodies
+                .get()
+                .unwrap(),
+            &bodies
+        );
+        assert_eq!(list.entries[0].note_delivery, None);
+        assert_eq!(list.entries[0].draft_claimed, None);
+        assert_eq!(list.entries[1].note_delivery, Some(NoteDelivery::Interject));
+        assert!(list.entries[1].r#async && list.entries[1].away_report);
+        assert_eq!(list.entries[2].draft_claimed, Some(true));
+    }
+
+    #[test]
+    fn desktop_caches_are_lazy_and_stale_reads_never_cross_revisions() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        let mut first = entry("first", "/work/SampleApp", 1);
+        first.message.text = "First".into();
+        record_at(&path, first, 10);
+        let snap = snapshot_for_window(&path);
+        assert!(snap.desktop_projection.get().is_none());
+        let initial = list_projection_at(&path, &[]);
+        assert_eq!(initial.revision, snap.revision);
+        assert!(initial.hits_by_word.is_empty());
+        let rows = snap.desktop_projection.get().unwrap();
+        let empty = list_projection_at(&path, &["".into(), " \n".into()]);
+        assert_eq!(empty.hits_by_word, [Vec::<usize>::new(), vec![]]);
+        assert!(std::ptr::eq(
+            rows,
+            snapshot_for_window(&path).desktop_projection.get().unwrap()
+        ));
+        assert!(snap.desktop_search_bodies.get().is_none());
+        let missing = entry_for_revision_at(&path, &initial.revision, "missing");
+        assert_eq!(
+            serde_json::to_value(missing).unwrap(),
+            serde_json::json!({
+                "revision": initial.revision, "stale": false, "entry": null,
+            })
+        );
+
+        let words = ["first".into()];
+        let matches = search_projection_at(&path, &initial.revision, &words);
+        assert_eq!(matches.hits_by_word, [vec![0]]);
+        record_at(&path, entry("second", "/work/SampleApp", 2), 10);
+        let current = snapshot_for_window(&path);
+        let stale = search_projection_at(&path, &initial.revision, &words);
+        assert_eq!(
+            serde_json::to_value(stale).unwrap(),
+            serde_json::json!({
+                "revision": current.revision, "stale": true, "hitsByWord": [],
+            })
+        );
+        let detail = entry_for_revision_at(&path, &initial.revision, "first");
+        assert!(detail.stale && detail.entry.is_none());
+        assert_eq!(detail.revision, current.revision);
+        assert!(current.desktop_search_bodies.get().is_none());
+        assert!(current.desktop_projection.get().is_none());
+        let fresh = list_projection_at(&path, &words);
+        assert_eq!(fresh.revision, current.revision);
+        assert_eq!(fresh.projects[0].count, 2);
+        assert_eq!(fresh.hits_by_word, [vec![1]]);
+        assert_eq!(snap.search_words(&words), [vec![0]]);
+    }
+
+    #[test]
+    fn desktop_duplicate_ids_keep_list_positions_and_first_line_lookup() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        std::fs::write(
+            &path,
+            concat!(
+                r#"{"id":"dup","timestampMs":1,"action":"send","message":{"text":"old"}}"#,
+                "\n",
+                r#"{"id":"dup","timestampMs":2,"action":"send","message":{"text":"new"}}"#,
+                "\n",
+                r#"{"id":"tie","timestampMs":2,"action":"send","message":{"text":"new"}}"#,
+            ),
+        )
+        .unwrap();
+        let list = list_projection_at(&path, &["old".into(), "new".into()]);
+        let full = load_at(&path, None, true);
+        assert_eq!(
+            list.entries
+                .iter()
+                .map(|e| (&e.id, e.timestamp_ms))
+                .collect::<Vec<_>>(),
+            full.iter()
+                .map(|e| (&e.id, e.timestamp_ms))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(list.hits_by_word, [vec![2], vec![0, 1]]);
+        let detail = entry_for_revision_at(&path, &list.revision, "dup");
+        assert!(!detail.stale);
+        assert_eq!(detail.entry.as_ref().unwrap().message.text, "old");
+        assert_eq!(
+            serde_json::to_value(detail.entry).unwrap(),
+            serde_json::to_value(entry_by_id_at(&path, "dup")).unwrap()
+        );
+    }
+
+    #[test]
     fn attachment_index_follows_the_history_file() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("history.jsonl");
@@ -2554,5 +3966,196 @@ mod tests {
             ),
             Some(vec![])
         );
+    }
+
+    #[test]
+    fn warm_consecutive_appends_avoid_full_parses_and_deduplicate_without_disk_writes() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        let before = PARSES.get();
+        for i in 0..20 {
+            record_at(&path, entry(&format!("e{i}"), "/p", i), 200);
+        }
+        assert_eq!(PARSES.get() - before, 0);
+        assert_eq!(count_at(&path), 20);
+
+        // Duplicate id within budget does zero parses and does not grow the file.
+        let len_before = path.metadata().unwrap().len();
+        let parses_before = PARSES.get();
+        record_at(&path, entry("e5", "/p", 999), 200);
+        assert_eq!(PARSES.get() - parses_before, 0);
+        assert_eq!(path.metadata().unwrap().len(), len_before);
+    }
+
+    #[test]
+    fn append_separates_from_missing_trailing_newline_and_preserves_unrecognized_lines() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        let first = serde_json::to_string(&entry("first", "/p", 1)).unwrap();
+        std::fs::write(&path, format!("{first}\npartial-malformed")).unwrap();
+
+        record_at(&path, entry("second", "/p", 2), 200);
+        let raw = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = raw.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[1], "partial-malformed");
+        let loaded = load_at(&path, None, true);
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0].id, "second");
+        assert_eq!(loaded[1].id, "first");
+    }
+
+    #[test]
+    fn a_truncated_tail_survives_claim_and_append_in_either_order_then_slack_compaction() {
+        const HEAD: &str = "bad head\r\n";
+        const MIDDLE: &str = "not json\n";
+        const TAIL: &str = "{\"id\":\"unfinished";
+        let row = |i: usize| entry(&i.to_string(), "/p", i as i64);
+        for claim_first in [true, false] {
+            let dir = tempdir().unwrap();
+            let path = dir.path().join("history.jsonl");
+            let mut seed = HEAD.to_owned();
+            for i in 0..100 {
+                if i == 50 {
+                    seed.push_str(MIDDLE);
+                }
+                let item = if i == 11 {
+                    with_draft("11", 11)
+                } else {
+                    row(i)
+                };
+                seed.push_str(&serde_json::to_string(&item).unwrap());
+                seed.push('\n');
+            }
+            seed.push_str(TAIL);
+            std::fs::write(&path, seed).unwrap();
+
+            let check = |first: usize, end: usize, claimed: bool| {
+                let raw = read_for_update(&path).unwrap();
+                let tail = if end == 100 {
+                    TAIL.to_owned()
+                } else {
+                    format!("{TAIL}\n")
+                };
+                assert_eq!(
+                    raw.iter()
+                        .filter_map(|line| line.as_ref().err().map(String::as_str))
+                        .collect::<Vec<_>>(),
+                    [HEAD, MIDDLE, tail.as_str()]
+                );
+                let loaded = load_at(&path, None, true);
+                assert_eq!(
+                    loaded.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+                    (first..end)
+                        .rev()
+                        .map(|i| i.to_string())
+                        .collect::<Vec<_>>()
+                );
+                if first <= 11 {
+                    let draft = loaded[end - 1 - 11].draft.as_ref().unwrap();
+                    assert_eq!(draft.claimed_by.as_deref(), claimed.then_some("r"));
+                }
+            };
+
+            if !claim_first {
+                record_at(&path, row(100), 100);
+                check(0, 101, false);
+            }
+            claim_draft_at(&path, "sid:a", "f", "r").unwrap();
+            let start = if claim_first { 100 } else { 101 };
+            check(0, start, true);
+            // A duplicate primes the writer without changing the incomplete tail.
+            record_at(&path, row(99), 100);
+            let before = PARSES.get();
+            for i in start..110 {
+                record_at(&path, row(i), 100);
+            }
+            assert_eq!(PARSES.get() - before, 0);
+            check(0, 110, true);
+            record_at(&path, row(110), 100);
+            check(11, 111, true);
+            for i in 111..122 {
+                record_at(&path, row(i), 100);
+            }
+            check(22, 122, true);
+        }
+    }
+
+    #[test]
+    fn compaction_separates_a_new_entry_from_an_unterminated_truncated_tail() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        let mut seed = String::new();
+        for i in 0..5 {
+            seed.push_str(&serde_json::to_string(&entry(&format!("e{i}"), "/p", i)).unwrap());
+            seed.push('\n');
+        }
+        seed.push_str("{\"id\":\"unfinished");
+        std::fs::write(&path, seed).unwrap();
+
+        // limit = 5 (slack = 0): the 6th entry compacts directly through write_lines_at
+        // while the truncated tail still has no trailing newline.
+        record_at(&path, entry("e5", "/p", 5), 5);
+
+        let raw = read_for_update(&path).unwrap();
+        assert_eq!(
+            raw.iter()
+                .filter_map(|line| line.as_ref().err().map(String::as_str))
+                .collect::<Vec<_>>(),
+            ["{\"id\":\"unfinished\n"]
+        );
+        let loaded = load_at(&path, None, true);
+        assert_eq!(
+            loaded.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["e5", "e4", "e3", "e2", "e1"]
+        );
+    }
+
+    #[test]
+    fn slack_compaction_triggers_at_limit_plus_slack_plus_one_and_small_limits_stay_exact() {
+        assert_eq!(compact_slack(0), 0);
+        assert_eq!(compact_slack(50), 0);
+        assert_eq!(compact_slack(99), 0);
+        assert_eq!(compact_slack(100), 10);
+        assert_eq!(compact_slack(200), 20);
+        assert_eq!(compact_slack(2000), 200);
+        assert_eq!(compact_slack(5000), 200);
+
+        let dir = tempdir().unwrap();
+        let small = dir.path().join("small.jsonl");
+        for i in 0..10 {
+            record_at(&small, entry(&format!("s{i}"), "/p", i), 5);
+        }
+        assert_eq!(count_at(&small), 5);
+
+        let large = dir.path().join("large.jsonl");
+        let limit = 100u32;
+        let slack = compact_slack(limit as usize);
+        let before = PARSES.get();
+        // Up to limit + slack stays append-only with zero full parses.
+        for i in 0..(limit as usize + slack) {
+            record_at(&large, entry(&format!("l{i}"), "/p", i as i64), limit);
+        }
+        assert_eq!(PARSES.get() - before, 0);
+        assert_eq!(count_at(&large), limit as usize + slack);
+
+        // One more distinct entry crosses limit + slack and compacts back to exact limit.
+        record_at(&large, entry("trigger", "/p", 9999), limit);
+        assert_eq!(count_at(&large), limit as usize);
+        let loaded = load_at(&large, None, true);
+        assert_eq!(loaded[0].id, "trigger");
+        assert_eq!(loaded.last().unwrap().id, "l11");
+    }
+
+    #[test]
+    fn pre_existing_duplicate_ids_count_valid_lines_independently_for_compaction() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("dups.jsonl");
+        let line = serde_json::to_string(&entry("dup", "/p", 1)).unwrap();
+        std::fs::write(&path, format!("{line}\n{line}\n{line}\n")).unwrap();
+
+        // Three valid lines with only one unique id exceed limit = 2 (slack = 0) and must compact.
+        record_at(&path, entry("dup", "/p", 2), 2);
+        assert_eq!(count_at(&path), 2);
     }
 }

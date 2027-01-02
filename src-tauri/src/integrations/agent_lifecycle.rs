@@ -431,7 +431,7 @@ fn disk_status(kind: AgentKind) -> DiskLifecycleStatus {
 /// `None + lifecycle` state and is rejected.
 pub fn set_enabled(kind: AgentKind, value: bool) -> Result<String> {
     let _lock = super::mutation_lock::IntegrationMutationLock::acquire()?;
-    let mode = super::agent_mode::current(target_for_kind(kind));
+    let mode = super::agent_mode::current_strict(target_for_kind(kind))?;
     if value && mode == super::agent_mode::Mode::None {
         return Err(anyhow!(
             "enable an automatic Agent integration before enabling lifecycle tracking"

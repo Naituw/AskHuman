@@ -169,6 +169,7 @@ public final class AppStore {
             if tab != .inbox {
                 stopEndedCountdown()
                 pendingInboxSidebarReveal = false
+                pendingOpenTopRequest = false
             }
         }
     }
@@ -182,7 +183,10 @@ public final class AppStore {
     public var inboxPath: [String] = [] {
         didSet {
             if oldValue != inboxPath { Diagnostics.note("nav", "inbox stack \(oldValue.count) → \(inboxPath.count)") }
-            if !inboxPath.isEmpty { pendingInboxSidebarReveal = false }
+            if !inboxPath.isEmpty {
+                pendingInboxSidebarReveal = false
+                pendingOpenTopRequest = false
+            }
             if oldValue.last != inboxPath.last { requestNavigationEpoch &+= 1 }
             // Another page, or none: the countdown was for the page that left.
             if (endedCountdown?.id ?? pendingEndedCountdownId) != inboxPath.last { stopEndedCountdown() }
@@ -235,6 +239,10 @@ public final class AppStore {
     public var taskComposer: TaskComposer? {
         didSet { lastTaskSkillsKey = nil }
     }
+    /// Deferred New Task prefill queued when an AppIntent launches cold before Macs finish syncing.
+    public internal(set) var pendingNewTaskPrefill: PendingNewTaskPrefill?
+    /// Deferred top-request open queued when `OpenPendingQuestionIntent(request: nil)` launches cold before initial inbox arrives.
+    public internal(set) var pendingOpenTopRequest = false
     @ObservationIgnored var lastTaskSkillsKey: TaskSkillsKey?
     /// The task whose progress the sheet shows (after sending it, or when opened from the list).
     public var viewingTask: String?
@@ -581,6 +589,8 @@ public final class AppStore {
             todoPickers[key] = nil
         }
         taskOptionsArrived()
+        consumePendingNewTaskPrefillIfReady()
+        consumePendingOpenTopRequestIfReady()
         for item in next.agents { retainedAgents[item.id] = (item, now) }
         for (key, entry) in retainedAgents where now.timeIntervalSince(entry.at) > 600 && !agentPath.contains(key) {
             retainedAgents[key] = nil
@@ -754,7 +764,11 @@ public final class AppStore {
                     sentHere = epoch == requestNavigationEpoch
                 } else if case .sending = prior {
                     sentHere = accepted && (epoch == nil || epoch == requestNavigationEpoch)
-                } else { sentHere = false }
+                } else {
+                    // The state stream can skip .sending. An answer from this visit still counts,
+                    // but an unnamed cancellation can also come from the agent.
+                    sentHere = event.outcome == .answered && event.by == nil && epoch == requestNavigationEpoch
+                }
                 if pages[pageID]?.sentHere != true || (sentHere && canTick && pages[pageID]?.haptic == false) {
                     pages[pageID] = (end, operation, sentHere, event.receivedOnly, canTick)
                 }
@@ -1044,9 +1058,25 @@ public final class AppStore {
     public var unreadCount: Int { inboxSlice.filter(\.unread).count }
 
     public func hasDraft(for item: InboxItem) -> Bool {
-        if hasTodoDraft(for: item.id) { return true }
-        if let composer = composers[item.id] { return composer.hasContent || composer.directive != nil }
-        return drafts.hasDraft(key: item.id)
+        hasDraft(forItemId: item.id)
+    }
+
+    public func hasDraft(forItemId id: String) -> Bool {
+        if hasTodoDraft(for: id) { return true }
+        if let composer = composers[id] { return composer.hasContent || composer.directive != nil }
+        return drafts.hasDraft(key: id)
+    }
+
+    /// The request shown first at the top of Inbox under the active filter, falling back to `.all`
+    /// if the active filter currently has no matching items.
+    public var topVisibleInboxItem: InboxItem? {
+        func firstRow(for targetFilter: InboxFilter) -> InboxItem? {
+            inboxSections(filter: targetFilter)
+                .lazy
+                .compactMap { self.requestPages($0.items).rows.first?.anchor }
+                .first
+        }
+        return firstRow(for: filter) ?? (filter == .all ? nil : firstRow(for: .all))
     }
 
     /// A row can stand for several cards. The placement anchor is for navigation only.

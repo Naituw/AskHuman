@@ -28,11 +28,10 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
   getCurrentWebviewWindow: () => ({ close: vi.fn(async () => {}) }),
 }));
 vi.mock("@crabnebula/tauri-plugin-drag", () => ({ startDrag: vi.fn(async () => {}) }));
-vi.mock("../lib/ipc", () => ({
+vi.mock("../lib/ipc", async () => ({
   clearAllHistory: vi.fn(async () => 0),
   deleteHistoryEntries: vi.fn(async () => 0),
-  getHistory: vi.fn(async () => mocks.entries),
-  getHistoryProjects: vi.fn(async () => mocks.projects),
+  ...(await import("./history/testHistoryAdapter")).createHistoryAdapter(() => mocks.entries, () => mocks.projects),
   historyInit: vi.fn(async () => ({
     theme: "light",
     lang: "zh",
@@ -154,12 +153,12 @@ describe("HistoryView layered session titles", () => {
 
     // Selecting the older task entry shows its recorded title plus the inline current session title.
     await rows[1].trigger("click");
-    await nextTick();
+    await flushPromises();
     expect(view.get(".meta-session").text()).toBe("会话 · 修复推送重复（现：排查历史标题） · session-…");
 
     // Selecting the legacy entry shows only the current title without a redundant "(now: ...)" suffix.
     await rows[2].trigger("click");
-    await nextTick();
+    await flushPromises();
     expect(view.find(".meta-session-current").exists()).toBe(false);
     expect(view.get(".meta-session").text()).toBe("会话 · 排查历史标题 · session-…");
 

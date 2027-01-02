@@ -451,6 +451,27 @@ describe("Agent console Sidebar", () => {
       expect(JSON.parse(localStorage.getItem("askhuman.console.collapsed")!)).toEqual([]);
     });
 
+    it("unfolds only the requested host without highlighting a session and clears a prior highlight", async () => {
+      const storage = "askhuman.console.collapsed";
+      localStorage.setItem(storage, JSON.stringify(["host:studio", "host:air", "studio::/p/gamma"]));
+      const wrapper = mountMacs();
+      await wrapper.setProps({ locateRequest: { key: "l1", seq: 1 } });
+      await flushPromises();
+      expect(wrapper.find(".located").exists()).toBe(true);
+      expect(folded(wrapper, "studio")).toBe(true);
+      await wrapper.setProps({ locateRequest: { hostId: "studio", seq: 2 } });
+      expect(folded(wrapper, "studio")).toBe(false);
+      expect(folded(wrapper, "air")).toBe(true);
+      expect(JSON.parse(localStorage.getItem(storage)!)).toEqual(["host:air", "studio::/p/gamma"]);
+      expect(wrapper.find(".located").exists()).toBe(false);
+
+      await wrapper.setProps({ locateRequest: { key: "l1", seq: 3 } });
+      await flushPromises();
+      expect(wrapper.find(".located").exists()).toBe(true);
+      await wrapper.setProps({ locateRequest: null });
+      expect(wrapper.find(".located").exists()).toBe(false);
+    });
+
     it("folds a Mac from the control at the end of its head too, which only the pointer needs", async () => {
       const wrapper = mountMacs();
       const studio = deviceOf(wrapper, "studio");

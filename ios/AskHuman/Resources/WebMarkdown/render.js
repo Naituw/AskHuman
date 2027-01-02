@@ -167,14 +167,35 @@
   // emphasis, but never through a break. Mark only one side of adjacent items.
   const renderInline = md.renderer.renderInline;
   md.renderer.renderInline = function (tokens, options, env) {
+    let list = tokens;
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].type !== 'link_open') continue;
+      const target = agentRefTarget(list[i].attrGet('href') || '');
+      if (!target) continue;
+      let close = i + 1;
+      while (close < list.length && list[close].type !== 'link_close') close++;
+      if (close >= list.length) break;
+      // Render the authored fallback once, before applying any live title.
+      const hasLabel = list.slice(i + 1, close).some(child => child.type === 'image' ||
+        ((child.type === 'text' || child.type === 'code_inline') && child.content.trim()));
+      if (!hasLabel) {
+        if (list === tokens) list = tokens.slice();
+        const textToken = new list[i].constructor('text', '', 0);
+        textToken.content = shortAgentFallbackId(target.id);
+        list.splice(i + 1, close - i - 1, textToken);
+        i += 2;
+      } else {
+        i = close;
+      }
+    }
     let previous = null;
-    for (let i = 0; i < tokens.length; i++) {
-      const token = tokens[i];
+    for (let i = 0; i < list.length; i++) {
+      const token = list[i];
       if (token.type === 'link_open' || token.type === 'code_inline') {
         if (token.type === 'link_open') {
           let image = false;
-          while (tokens[++i].type !== 'link_close') {
-            if (tokens[i].type === 'image') image = true;
+          while (list[++i].type !== 'link_close') {
+            if (list[i].type === 'image') image = true;
           }
           if (image) { previous = null; continue; }
         }
@@ -192,7 +213,7 @@
         previous = null;
       }
     }
-    return renderInline.call(this, tokens, options, env);
+    return renderInline.call(this, list, options, env);
   };
 
   // Synchronous pure-JS SHA-256 + RFC 4648 base32 for `refKey` matching (WKWebView has no crypto.subtle on file://).
@@ -328,16 +349,69 @@
   var TODO_REF_PREFIX = 'askhuman://todo/';
   var TODO_STATES = { pending: 1, claimed: 1, waiting: 1, done: 1, gone: 1 };
   var todoRefs = {};
+  function asciiLower(s) {
+    return s.replace(/[A-Z]/g, function (c) {
+      return String.fromCharCode(c.charCodeAt(0) + 32);
+    });
+  }
   function todoRefId(href) {
     var value = String(href || '').trim();
     if (value.length <= TODO_REF_PREFIX.length) return null;
     // Only the ASCII letters fold: the scheme and host match without regard to case, and nothing else does.
-    var head = value.slice(0, TODO_REF_PREFIX.length).replace(/[A-Z]/g, function (c) {
-      return String.fromCharCode(c.charCodeAt(0) + 32);
-    });
+    var head = asciiLower(value.slice(0, TODO_REF_PREFIX.length));
     if (head !== TODO_REF_PREFIX) return null;
     var id = value.slice(TODO_REF_PREFIX.length);
     return /^[A-Za-z0-9_-]{1,64}$/.test(id) ? id : null;
+  }
+
+  // Links to an Agent session, `[label](askhuman://agent/<kind>:<id_or_prefix>)` (docs/specs/agent-refs.md §2, §7):
+  // drawn as an inline chip with the Agent's brand badge, tiny live status dot, and live latest session title.
+  // Checked against ios/Fixtures/wire-v1/agent_refs.json on every side.
+  var AGENT_REF_PREFIX = 'askhuman://agent/';
+  var AGENT_KINDS = { claude: 1, codex: 1, cursor: 1, grok: 1, pi: 1, antigravity: 1, dsh: 1 };
+  var AGENT_STATES = { working: 1, waiting: 1, idle: 1, ended: 1, gone: 1 };
+  var agentRefs = {};
+  function agentRefTarget(href) {
+    var value = String(href || '').trim();
+    if (value.length <= AGENT_REF_PREFIX.length) return null;
+    if (asciiLower(value.slice(0, AGENT_REF_PREFIX.length)) !== AGENT_REF_PREFIX) return null;
+    var rest = value.slice(AGENT_REF_PREFIX.length);
+    var colon = rest.indexOf(':');
+    if (colon <= 0) return null;
+    var kind = asciiLower(rest.slice(0, colon));
+    if (!Object.prototype.hasOwnProperty.call(AGENT_KINDS, kind)) return null;
+    var id = rest.slice(colon + 1);
+    if (!/^[A-Za-z0-9_.-]{4,128}$/.test(id) || id.indexOf('..') !== -1) return null;
+    return { kind: kind, id: id, key: kind + ':' + id };
+  }
+  function isUuidV7(id) {
+    return /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$/.test(id);
+  }
+  function shortAgentFallbackId(id) {
+    if (isUuidV7(id)) return id.slice(0, 18);
+    return id.length > 18 ? id.slice(0, 8) : id;
+  }
+
+  var agentLabels = new WeakMap();
+
+  function agentChip(target) {
+    const entry = Object.prototype.hasOwnProperty.call(agentRefs, target.key) ? agentRefs[target.key] : null;
+    const ambiguous = !!entry?.ambiguous;
+    const state = !ambiguous && typeof entry?.state === 'string' && Object.prototype.hasOwnProperty.call(AGENT_STATES, entry.state)
+      ? entry.state : 'gone';
+    const kind = typeof entry?.agentKind === 'string' && Object.prototype.hasOwnProperty.call(AGENT_KINDS, entry.agentKind)
+      ? entry.agentKind : target.kind;
+    return {
+      liveTitle: !ambiguous && typeof entry?.title === 'string' ? entry.title.replace(/[\r\n]+/g, ' ').trim() : '',
+      attrs: {
+        class: 'md-agent-ref is-' + state + (ambiguous ? ' is-ambiguous' : '') + (state === 'gone' ? ' is-unavailable' : ''),
+        href: state === 'gone' ? null : AGENT_REF_PREFIX + target.key,
+        'data-agent-kind': kind,
+        'data-agent-resolved': !ambiguous && typeof entry?.resolvedId === 'string' && entry.resolvedId || null,
+        'aria-disabled': state === 'gone' ? 'true' : null,
+        title: ambiguous ? word('agentAmbiguous') : word('agent' + state.charAt(0).toUpperCase() + state.slice(1))
+      }
+    };
   }
 
   var INLINE_ICONS = {
@@ -371,7 +445,9 @@
     htmlTooLarge: 'HTML preview exceeds the 256 KB safety limit; showing source',
     htmlTooMany: 'Auto-preview limit reached; tap Preview to render',
     todoPending: 'To do', todoClaimed: 'In progress', todoWaiting: 'Waiting for your reply',
-    todoDone: 'Done', todoGone: 'Not on that device'
+    todoDone: 'Done', todoGone: 'Not on that device',
+    agentWorking: 'Working', agentWaiting: 'Waiting for your reply', agentIdle: 'Idle',
+    agentEnded: 'Ended', agentGone: 'Session not found', agentAmbiguous: 'Ambiguous session reference'
   };
   var strings = DEFAULT_STRINGS;
   function word(key) { return (strings && strings[key]) || DEFAULT_STRINGS[key]; }
@@ -596,6 +672,21 @@
         tokens[idx].attrJoin('class', 'is-' + todoState);
         tokens[idx].attrSet('title', word('todo' + todoState.charAt(0).toUpperCase() + todoState.slice(1)));
       }
+      inlineLinkStack.push(null);
+      return defaultLinkOpen(tokens, idx, options, env, self);
+    }
+    var agentTarget = agentRefTarget(href);
+    if (agentTarget) {
+      const { attrs, liveTitle } = agentChip(agentTarget);
+      tokens[idx].attrSet('data-agent-ref', agentTarget.key);
+      for (const [name, value] of Object.entries(attrs)) {
+        if (value !== null) tokens[idx].attrSet(name, value);
+        else if (name === 'href') {
+          const attrIdx = tokens[idx].attrIndex(name);
+          if (attrIdx >= 0) tokens[idx].attrs.splice(attrIdx, 1);
+        }
+      }
+      if (liveTitle) tokens[idx].attrSet('data-live-title', liveTitle);
       inlineLinkStack.push(null);
       return defaultLinkOpen(tokens, idx, options, env, self);
     }
@@ -1905,6 +1996,7 @@
         darkImages = !!options.dark;
         inlineAutoUpgrade = !!options.inlineAutoUpgrade;
         todoRefs = (options.todoRefs && typeof options.todoRefs === 'object') ? options.todoRefs : {};
+        agentRefs = (options.agentRefs && typeof options.agentRefs === 'object') ? options.agentRefs : {};
         lastOptions = {
           strings: options.strings,
           tableSurface: options.tableSurface,
@@ -1919,7 +2011,8 @@
           viewport: imageViewport,
           dark: darkImages,
           inlineAutoUpgrade: inlineAutoUpgrade,
-          todoRefs: todoRefs
+          todoRefs: todoRefs,
+          agentRefs: agentRefs
         };
         strings = options.strings || DEFAULT_STRINGS;
         content = document.getElementById('content');
@@ -1936,7 +2029,17 @@
         var prevBudget = activeHighlightBudget;
         activeHighlightBudget = { remaining: DOCUMENT_HIGHLIGHT_SPAN_BUDGET };
         try {
+          agentLabels = new WeakMap();
           content.innerHTML = md.render(String(source), env);
+          content.querySelectorAll('a.md-agent-ref').forEach(el => {
+            const liveTitle = el.getAttribute('data-live-title') || '';
+            const plainFallback = el.childNodes.length === 1 && el.firstChild.nodeType === 3 ? el.firstChild.nodeValue : null;
+            agentLabels.set(el, { fallback: el.innerHTML, plainFallback, liveTitle });
+            if (liveTitle) {
+              el.removeAttribute('data-live-title');
+              if (plainFallback !== liveTitle) el.textContent = liveTitle;
+            }
+          });
         } finally {
           activeHighlightBudget = prevBudget;
         }
@@ -2017,6 +2120,46 @@
     },
     _inlineRefKey: inlineRefKey,
     _todoRefId: todoRefId,
+    _agentRefTarget: agentRefTarget,
+
+    updateAgentRefs: function (next) {
+      agentRefs = next && typeof next === 'object' ? next : {};
+      if (lastOptions) lastOptions.agentRefs = agentRefs;
+      if (!content) return 0;
+      let changed = 0;
+      let textChanged = false;
+      content.querySelectorAll('a.md-agent-ref[data-agent-ref]').forEach(el => {
+        const target = agentRefTarget(AGENT_REF_PREFIX + el.getAttribute('data-agent-ref'));
+        const { attrs, liveTitle } = agentChip(target);
+        const label = agentLabels.get(el);
+        let dirty = false;
+        for (const [name, value] of Object.entries(attrs)) {
+          if (el.getAttribute(name) === value) continue;
+          if (value === null) el.removeAttribute(name);
+          else el.setAttribute(name, value);
+          dirty = true;
+        }
+        if (label.liveTitle !== liveTitle) {
+          const currentPlain = el.childNodes.length === 1 && el.firstChild.nodeType === 3 ? el.firstChild.nodeValue : null;
+          if (liveTitle) {
+            if (currentPlain !== liveTitle) {
+              el.textContent = liveTitle;
+              textChanged = true;
+              dirty = true;
+            }
+          } else if (label.plainFallback === null || currentPlain !== label.plainFallback) {
+            el.innerHTML = label.fallback;
+            textChanged = true;
+            dirty = true;
+          }
+          label.liveTitle = liveTitle;
+        }
+        if (dirty) changed++;
+      });
+      if (textChanged && typeof window.AH._syncNotes === 'function') window.AH._syncNotes();
+      if (changed) reportHeight();
+      return changed;
+    },
     mountHtml: function (token) {
       var frame = pendingHtmlFrames[token];
       if (!frame) return 0;
@@ -2057,6 +2200,8 @@
       projectFileLinks = false;
       inlineAutoUpgrade = false;
       todoRefs = {};
+      agentRefs = {};
+      agentLabels = new WeakMap();
       content = document.getElementById('content');
       if (content) content.innerHTML = '';
       if ((window.scrollX || window.scrollY) && typeof window.scrollTo === 'function') window.scrollTo(0, 0);

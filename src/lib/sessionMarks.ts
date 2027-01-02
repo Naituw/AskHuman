@@ -22,7 +22,7 @@ export interface StoredSessionMark extends SessionMark {
 export const MARK_COLORS = vocab.colors as MarkColor[];
 export const MARK_ICON_NAMES: readonly string[] = vocab.icons;
 export const MAX_LABEL_CHARS: number = vocab.maxLabelChars;
-export const ICON_PREFIX = "i:";
+const ICON_PREFIX = "i:";
 /** The glyph of a mark that only has a colour. */
 export const DEFAULT_GLYPH = `${ICON_PREFIX}circle`;
 
@@ -44,10 +44,6 @@ export function isIconGlyph(glyph: string): boolean {
 
 export function iconNameOf(glyph: string): string {
   return glyph.slice(ICON_PREFIX.length);
-}
-
-export function isMarkColor(value: unknown): value is MarkColor {
-  return typeof value === "string" && (MARK_COLORS as string[]).includes(value);
 }
 
 /**

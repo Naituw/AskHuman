@@ -116,7 +116,7 @@ fn notes_on() -> bool {
     crate::config::AppConfig::agent_notes_enabled()
 }
 
-/// Whether the Labs Agent-collaboration switch is on (`agentCollaboration.enabled`).
+/// Whether Agent collaboration is enabled (`agentCollaboration.enabled`).
 fn collab_on() -> bool {
     crate::config::AppConfig::agent_collaboration_enabled()
 }
@@ -193,7 +193,7 @@ fn parse_show_last(args: &[String], notes: bool) -> Result<ShowLastArgs, String>
 /// `place/child` is where `AskHuman --settings <place>` opens it. Keep in step with
 /// `src/views/settings/nav.ts` (a test there reads this file to check it).
 const SETTINGS_PAGES: &[&str] = &[
-    "overview", "general", "popup", "away", "agents", "remote", "labs", "about",
+    "overview", "general", "popup", "away", "agents", "remote", "about",
 ];
 const SETTINGS_AGENT_PAGES: &[&str] = &[
     "behavior",
@@ -212,6 +212,7 @@ const SETTINGS_OLD_TABS: &[&str] = &[
     "channel",
     "advanced",
     "experimental",
+    "labs",
     "development",
 ];
 
@@ -234,7 +235,7 @@ fn is_settings_place(arg: &str) -> bool {
         None => SETTINGS_PAGES.contains(&place) || SETTINGS_OLD_TABS.contains(&place),
         Some(("agents", child)) => SETTINGS_AGENT_PAGES.contains(&child),
         Some(("remote", child)) => SETTINGS_REMOTE_PAGES.contains(&child),
-        Some(("general", "preference-sync")) => true,
+        Some(("general", "preference-sync" | "todo-sync")) => true,
         Some(_) => false,
     }
 }
@@ -255,6 +256,7 @@ fn run_help_request(request: help::HelpRequest, lang: Lang) -> ! {
                 HelpTopic::Away => away_cmd::dispatch(&args, lang),
                 HelpTopic::Channel => channel_cmd::dispatch(&args, lang),
                 HelpTopic::Config => config_cmd::dispatch(&args, lang),
+                HelpTopic::Cursor => print_line(cursor_cmd::usage()),
                 HelpTopic::Daemon => crate::daemon::dispatch(&args),
                 HelpTopic::Dev => dev_cmd::dispatch(&args, lang),
                 HelpTopic::Doctor => doctor::dispatch(&args, lang),
@@ -1449,6 +1451,7 @@ mod tests {
             "agents/claude",
             "agents/antigravity",
             "general/preference-sync",
+            "general/todo-sync",
             "remote/ios",
             "remote/tasks",
             "remote/telegram#channel-telegram",

@@ -99,7 +99,9 @@ internal suspend fun PhoneEngine.agentMessage(id: String, peer: PeerSession, mes
         is AgentsSnapshot -> {
             if (message.epoch != mac.epoch || peer.agentsRev?.let { it > message.rev } == true) return
             peer.agentsRev = message.rev
-            current = current.copy(agents = current.agents + (id to message.agents.associateBy { it.key }))
+            val updated = message.agents.associateBy { it.key }
+            current = current.copy(agents = current.agents + (id to updated))
+            reopenRevivedWatches(id, mac, updated)
         }
         is AgentsDelta -> {
             val last = peer.agentsRev
@@ -109,8 +111,10 @@ internal suspend fun PhoneEngine.agentMessage(id: String, peer: PeerSession, mes
                 return
             }
             peer.agentsRev = message.rev
-            val agents = current.agents[id].orEmpty() - message.remove.toSet() + message.upsert.associateBy { it.key }
+            val upserted = message.upsert.associateBy { it.key }
+            val agents = current.agents[id].orEmpty() - message.remove.toSet() + upserted
             current = current.copy(agents = current.agents + (id to agents))
+            reopenRevivedWatches(id, mac, upserted)
         }
         is FollowState -> {
             if (peer.followRev?.let { it > message.rev } == true) return
@@ -160,5 +164,28 @@ internal suspend fun PhoneEngine.agentMessage(id: String, peer: PeerSession, mes
             emit(EngineEvent.SessionEdited(id, message))
         }
         else -> Unit
+    }
+}
+
+private suspend fun PhoneEngine.reopenRevivedWatches(
+    id: String,
+    mac: MacRuntimeState,
+    updated: Map<String, AgentView>,
+) {
+    if (!current.foreground || !mac.online || !mac.caps.watch || mac.syncDeferred) return
+    var watches = current.watches
+    for (view in updated.values) {
+        if (view.state == "ended") continue
+        val key = AgentKey(id, view.key)
+        val watch = watches[key] ?: continue
+        if (watch.active || watch.reason != "ended") continue
+        // Drop cached incremental text and prior frame seq so the gateway's fresh seq=1 stream is accepted.
+        sessions[id]?.watchText?.remove(view.key)
+        if (send(id, WatchOpen(view.key)) != null) {
+            watches = watches + (key to WatchState(active = true))
+        }
+    }
+    if (watches !== current.watches) {
+        current = current.copy(watches = watches)
     }
 }

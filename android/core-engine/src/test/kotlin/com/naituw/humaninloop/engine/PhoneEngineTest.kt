@@ -335,7 +335,7 @@ class PhoneEngineTest {
             startForeground(engine)
             val hello = all<Hello>().single()
             assertFalse(hello.deferSync)
-            assertTrue(hello.bgMqttPush && hello.sessionMarks && hello.inlineAssets && hello.messageRefs)
+            assertTrue(hello.bgMqttPush && hello.sessionMarks && hello.inlineAssets && hello.messageRefs && hello.agentRefs)
             assertNull(retained())
             receive(HelloAck("other", "epoch", "Studio", CAPS, SlotInfo(true, false)))
             assertNull(retained())
@@ -413,7 +413,7 @@ class PhoneEngineTest {
             val hello = all<Hello>().single()
             assertTrue(hello.binary && hello.compression && hello.inlineSnapshot && hello.trafficUsage && hello.bgMqttPush)
             assertFalse(hello.lifecycleResults || hello.leanAgents || hello.leanWatch || hello.inlineAssets ||
-                hello.sessionMarks || hello.messageRefs)
+                hello.sessionMarks || hello.messageRefs || hello.agentRefs)
             ack()
             val caps = engine.state.value.macs.getValue(id).caps
             assertFalse(caps.watch || caps.todos || caps.sessionMarks || caps.sessionHistory || caps.newTask)
@@ -1470,13 +1470,21 @@ class PhoneEngineTest {
             setup(id)
             val engine = engine()
             startForeground(engine)
-            ack(caps = CAPS.copy(inlineAssets = true, messageRefs = true))
+            ack(caps = CAPS.copy(inlineAssets = true, messageRefs = true, agentRefs = true))
             val deferred = async { engine.fetchHistoryExchange(id, "req-hist-1") }
             drain()
             val get = all<HistoryExchangeGet>().single()
             assertEquals("req-hist-1", get.id)
             assertTrue(get.inlineAssets)
             assertTrue(get.refs)
+            assertTrue(get.agentRefs)
+
+            engine.fetchSessionHistory(id, "codex:abcd1234")
+            val sessionGet = all<SessionHistoryGet>().single()
+            assertTrue(sessionGet.refs)
+            assertTrue(sessionGet.agentRefs)
+            engine.fetchSessionTitleHistory(id, "codex:abcd1234")
+            assertFalse(all<SessionHistoryGet>().last().agentRefs)
             val picture = AssetRef("hist:req-hist-1:0", "shot.png", 12u, "image/png", isImage = true)
             val exchange = SessionExchange("req-hist-1", NOW, "phone", "Earlier question", emptyList(), pictures = listOf(picture))
             receive(HistoryExchange(get.reqId, "req-hist-1", exchange))
@@ -1488,6 +1496,174 @@ class PhoneEngineTest {
             engine.post { engine.peerOffline(id) }
             drain()
             assertTrue(failing.await().isFailure)
+            engine.shutdown()
+        }
+    }
+
+    @Test
+    fun revivedEndedAgentReopensWatchAndAcceptsResetSequence() = runTest {
+        with(Lab(this)) {
+            setup(id)
+            val engine = engine()
+            startForeground(engine)
+            ack()
+            val endedAgent = AgentView(
+                key = "cursor:e1",
+                kind = "cursor",
+                kindLabel = "Cursor",
+                sessionId = "e1",
+                title = "Ended chat",
+                project = ProjectRef("/Users/me/SampleApp", "SampleApp"),
+                state = "ended",
+                startedAt = NOW - 60_000,
+                lastActivityAt = NOW - 10_000,
+                activeElapsedSecs = 12uL,
+                turnSteps = 2uL,
+                canInterject = CanInterject(ok = true),
+                followed = false,
+            )
+            receive(AgentsSnapshot("epoch", 1u, listOf(endedAgent)))
+            engine.openWatch(id, "cursor:e1")
+            drain()
+            assertEquals(1, all<WatchOpen>().size)
+            val oldWords = buildJsonObject {
+                put("kind", "assistant")
+                put("revision", "r1")
+                put("text", "Old ended output")
+            }
+            receive(WatchFrame("cursor:e1", 5u, JsonObject(mapOf("latestText" to oldWords))))
+            receive(WatchClosed("cursor:e1", "ended"))
+            val closed = engine.state.value.watches.getValue(AgentKey(id, "cursor:e1"))
+            assertFalse(closed.active)
+            assertEquals("ended", closed.reason)
+
+            // Reviving the ended session reopens Live Watch and resets frame sequence tracking.
+            receive(AgentsDelta(2u, upsert = listOf(endedAgent.copy(state = "working"))))
+            assertEquals(2, all<WatchOpen>().size)
+            val reopened = engine.state.value.watches.getValue(AgentKey(id, "cursor:e1"))
+            assertTrue(reopened.active)
+            assertNull(reopened.reason)
+            assertNull(reopened.frame)
+
+            val freshWords = buildJsonObject {
+                put("kind", "assistant")
+                put("revision", "r1")
+                put("text", "Fresh revived output")
+            }
+            receive(WatchFrame("cursor:e1", 1u, JsonObject(mapOf("latestText" to freshWords))))
+            val live = engine.state.value.watches.getValue(AgentKey(id, "cursor:e1")).frame
+            assertNotNull(live)
+            assertEquals(1uL, live!!.seq)
+            assertEquals(freshWords, live.frame.jsonObject["latestText"])
+
+            // Non-ended watch closures (e.g. concurrency limit) must not auto-reopen on state deltas.
+            receive(WatchClosed("cursor:e1", "limit"))
+            receive(AgentsDelta(3u, upsert = listOf(endedAgent.copy(state = "idle"))))
+            assertEquals(2, all<WatchOpen>().size)
+            assertEquals("limit", engine.state.value.watches.getValue(AgentKey(id, "cursor:e1")).reason)
+            engine.shutdown()
+        }
+    }
+
+    private val frontend = MarkEntry("claude:s1", "F", "blue", 1792900000000uL, "前端")
+    private val rocket = MarkEntry("codex:s2", "i:rocket", "teal", 1792900005000uL)
+
+    private fun Lab.assertMarks(engine: PhoneEngine, rev: ULong?, entries: List<MarkEntry>?) {
+        val peer = engine.state.value.macs.getValue(id)
+        assertEquals(entries.orEmpty().associateBy { it.key }, peer.marks)
+        assertEquals(rev, peer.marksRev)
+        assertEquals(entries, store.meta(id).marksSnapshot)
+        assertEquals(rev, store.meta(id).marksRev)
+    }
+
+    private suspend fun Lab.reconnect(epoch: String, caps: Caps = CAPS) {
+        val before = all<Hello>().size
+        mac.publish(topicPresence(USER, id), WireCodec.json.encodeToString(
+            Presence(1, NOW / 1000, "mac", e = epoch)
+        ).encodeToByteArray(), true)
+        assertEquals(before + 1, all<Hello>().size)
+        ack(epoch = epoch, caps = caps)
+    }
+
+    @Test
+    fun marksReplaceTheWholeTableOnlyOnNewerRevisions() = runTest {
+        with(Lab(this)) {
+            setup(id)
+            val engine = engine()
+            startForeground(engine)
+            ack()
+            val table = listOf(frontend, rocket)
+            receive(MarksState(7u, table))
+            assertMarks(engine, 7u, table)
+            for (rev in listOf(7uL, 6uL)) {
+                receive(MarksState(rev, emptyList()))
+                assertMarks(engine, 7u, table)
+            }
+            receive(MarksState(8u, listOf(rocket)))
+            assertMarks(engine, 8u, listOf(rocket))
+            receive(MarksState(9u, emptyList()))
+            assertMarks(engine, 9u, emptyList())
+            engine.shutdown()
+        }
+    }
+
+    @Test
+    fun restoredMarksAreVisibleBeforeHelloAndClearedByRevisionZero() = runTest {
+        with(Lab(this)) {
+            setup(id)
+            val first = engine()
+            startForeground(first)
+            ack()
+            receive(MarksState(7u, listOf(frontend)))
+            first.shutdown()
+            val second = engine()
+            startForeground(second)
+            assertMarks(second, 7u, listOf(frontend))
+            ack()
+            receive(MarksState(0u, emptyList()))
+            assertMarks(second, 0u, emptyList())
+            second.shutdown()
+        }
+    }
+
+    @Test
+    fun newEpochResetsOnlyTheMarksRevision() = runTest {
+        with(Lab(this)) {
+            setup(id)
+            val engine = engine()
+            startForeground(engine)
+            ack()
+            receive(MarksState(7u, listOf(frontend)))
+            assertMarks(engine, 7u, listOf(frontend))
+            reconnect("restarted")
+            assertMarks(engine, null, listOf(frontend))
+            receive(MarksState(0u, listOf(rocket)))
+            assertMarks(engine, 0u, listOf(rocket))
+            receive(MarksState(0u, emptyList()))
+            assertMarks(engine, 0u, listOf(rocket))
+            engine.shutdown()
+        }
+    }
+
+    @Test
+    fun losingMarksCapabilityDropsCacheAndRejectsBothEdits() = runTest {
+        with(Lab(this)) {
+            setup(id)
+            val engine = engine()
+            startForeground(engine)
+            ack()
+            receive(MarksState(7u, listOf(frontend)))
+            assertMarks(engine, 7u, listOf(frontend))
+            reconnect("downgraded", CAPS.copy(sessionMarks = false))
+            receive(InboxSnapshot("downgraded", 1u, emptyList()))
+            assertTrue(engine.state.value.macs.getValue(id).fullSynced)
+            assertMarks(engine, null, null)
+            receive(MarksState(1u, listOf(rocket)))
+            assertMarks(engine, null, null)
+            assertTrue(runCatching { engine.editSessionMark(id, frontend.key, null) }.isFailure)
+            assertTrue(runCatching { engine.editSessionTitle(id, frontend.key, "Release plan") }.isFailure)
+            assertTrue(store.outboxItems().isEmpty() && engine.state.value.outbox.isEmpty())
+            assertTrue(all<SessionEdit>().isEmpty())
             engine.shutdown()
         }
     }

@@ -204,7 +204,10 @@ impl Actor {
         let Some(m) = self.mac_receiver(key) else {
             return;
         };
-        let opens_refs = self.rt.get(key).is_some_and(|rt| rt.message_refs);
+        let (opens_refs, opens_agent_refs) = self
+            .rt
+            .get(key)
+            .map_or((false, false), |rt| (rt.message_refs, rt.agent_refs));
         let items: Vec<_> = self
             .requests
             .pending
@@ -212,7 +215,7 @@ impl Actor {
             .filter(|p| !p.approval_phone_only && !m.paused)
             .take(MAX_PENDING_PER_PEER)
             .map(|p| {
-                let view = p.mac_view_for(opens_refs);
+                let view = p.mac_view_for(opens_refs, opens_agent_refs);
                 requests::summarize(&view.request, view.bytes.len() as u64)
             })
             .collect();
@@ -285,8 +288,11 @@ impl Actor {
             return false;
         };
         let m = self.mac_receiver(key).unwrap();
-        let opens_refs = self.rt.get(key).is_some_and(|rt| rt.message_refs);
-        let v = pending.mac_view_for(opens_refs);
+        let (opens_refs, opens_agent_refs) = self
+            .rt
+            .get(key)
+            .map_or((false, false), |rt| (rt.message_refs, rt.agent_refs));
+        let v = pending.mac_view_for(opens_refs, opens_agent_refs);
         let ty = if rev.is_some() {
             t::REQUEST_NEW
         } else {
@@ -327,8 +333,11 @@ impl Actor {
                 self.send_error(key, &get.id, "not_found", None);
                 return;
             };
-            let opens_refs = self.rt.get(key).is_some_and(|rt| rt.message_refs);
-            let v = p.mac_view_for(opens_refs);
+            let (opens_refs, opens_agent_refs) = self
+                .rt
+                .get(key)
+                .map_or((false, false), |rt| (rt.message_refs, rt.agent_refs));
+            let v = p.mac_view_for(opens_refs, opens_agent_refs);
             let Ok(total_bytes) = u32::try_from(v.bytes.len()) else {
                 self.send_error(key, &get.id, "too_large", None);
                 return;
@@ -446,7 +455,8 @@ impl Actor {
                 }
             }
             let caps = self.host.caps();
-            let (caps_message_refs, caps_session_marks) = (caps.message_refs, caps.session_marks);
+            let (caps_message_refs, caps_agent_refs, caps_session_marks) =
+                (caps.message_refs, caps.agent_refs, caps.session_marks);
             if self
                 .mac_receiver(&key)
                 .is_none_or(|m| m.nonce != hello.nonce)
@@ -458,6 +468,7 @@ impl Actor {
                 rt.binary = hello.binary;
                 rt.compression = hello.compression;
                 rt.message_refs = hello.message_refs && caps_message_refs;
+                rt.agent_refs = hello.agent_refs && caps_agent_refs;
                 rt.session_marks = hello.session_marks && caps_session_marks;
                 rt.mac_receiver = Some(MacReceiver {
                     nonce: hello.nonce.clone(),
@@ -470,6 +481,7 @@ impl Actor {
             let rt = self.rt.get_mut(&key).unwrap();
             rt.online = true;
             rt.message_refs = hello.message_refs && caps_message_refs;
+            rt.agent_refs = hello.agent_refs && caps_agent_refs;
             rt.session_marks = hello.session_marks && caps_session_marks;
             let receiver = rt.mac_receiver.as_mut().unwrap();
             if revision < receiver.receive_rev {

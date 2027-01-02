@@ -55,20 +55,25 @@ pub fn supported(_kind: AgentKind) -> bool {
     true
 }
 
+fn default_enabled(kind: AgentKind) -> bool {
+    !matches!(kind, AgentKind::Grok)
+}
+
 pub fn enabled(kind: AgentKind) -> bool {
     if !supported(kind) {
         return false;
     }
     let preferences = load_preferences();
     match kind {
-        AgentKind::Claude => preferences.claude.unwrap_or(false),
-        AgentKind::Codex => preferences.codex.unwrap_or(false),
-        AgentKind::Cursor => preferences.cursor.unwrap_or(false),
-        AgentKind::Grok => preferences.grok.unwrap_or(false),
-        AgentKind::Antigravity => preferences.antigravity.unwrap_or(false),
-        AgentKind::Pi => preferences.pi.unwrap_or(true),
-        AgentKind::Dsh => preferences.dsh.unwrap_or(false),
+        AgentKind::Claude => preferences.claude,
+        AgentKind::Codex => preferences.codex,
+        AgentKind::Cursor => preferences.cursor,
+        AgentKind::Grok => preferences.grok,
+        AgentKind::Antigravity => preferences.antigravity,
+        AgentKind::Pi => preferences.pi,
+        AgentKind::Dsh => preferences.dsh,
     }
+    .unwrap_or_else(|| default_enabled(kind))
 }
 
 pub fn set_enabled(kind: AgentKind, value: bool) -> Result<()> {
@@ -76,6 +81,8 @@ pub fn set_enabled(kind: AgentKind, value: bool) -> Result<()> {
         return Err(anyhow!("Stop confirmation is unsupported for this agent"));
     }
     let _lock = super::mutation_lock::IntegrationMutationLock::acquire()?;
+    let target = target_for_kind(kind);
+    let primary_mode = super::agent_mode::current_strict(target)?;
     let original = load_preferences();
     let mut preferences = original.clone();
     match kind {
@@ -88,13 +95,11 @@ pub fn set_enabled(kind: AgentKind, value: bool) -> Result<()> {
         AgentKind::Dsh => preferences.dsh = Some(value),
     }
     save_preferences(&preferences)?;
-    if let Err(error) = reconcile_current_mode_unlocked(kind) {
+    if let Err(error) = reconcile_unlocked(kind, primary_mode) {
         let _ = save_preferences(&original);
         return Err(error);
     }
     // P4: Primary succeeded; keep preference and sync enabled extra profiles independently.
-    let target = target_for_kind(kind);
-    let primary_mode = super::agent_mode::current(target);
     super::agent_profiles::reconcile_enabled_unlocked(
         target,
         primary_mode,
@@ -301,7 +306,8 @@ pub(crate) fn reconcile_unlocked(kind: AgentKind, mode: super::agent_mode::Mode)
 /// Reconcile after either preference or lifecycle tracking changes. Caller holds the integration
 /// mutation lock, and the current mode is resolved from the other on-disk integration artifacts.
 pub(crate) fn reconcile_current_mode_unlocked(kind: AgentKind) -> Result<()> {
-    reconcile_unlocked(kind, super::agent_mode::current(target_for_kind(kind)))
+    let mode = super::agent_mode::current_strict(target_for_kind(kind))?;
+    reconcile_unlocked(kind, mode)
 }
 
 pub fn migrate_outdated() -> Vec<AgentKind> {
@@ -320,9 +326,6 @@ pub fn migrate_outdated() -> Vec<AgentKind> {
                 if reconcile_current_mode_unlocked(kind).is_ok() {
                     migrated.push(kind);
                 }
-                super::agent_profiles::reconcile_outdated_best_effort_unlocked(target_for_kind(
-                    kind,
-                ));
             }
         }
     }
@@ -715,6 +718,7 @@ mod tests {
             variant: None,
             lifecycle: false,
             stop,
+            has_legacy_mcp_file: false,
             reason: None,
             location: std::path::PathBuf::from("/plugins/askhuman"),
         }
@@ -753,13 +757,15 @@ mod tests {
     }
 
     #[test]
-    fn supported_matrix_and_default_off() {
-        assert!(supported(AgentKind::Antigravity));
-        assert!(supported(AgentKind::Claude));
-        assert!(supported(AgentKind::Codex));
-        assert!(supported(AgentKind::Cursor));
-        assert!(supported(AgentKind::Pi));
-        assert!(supported(AgentKind::Grok));
+    fn supported_matrix_and_default_preferences() {
+        for kind in AgentKind::ALL {
+            assert!(supported(kind), "{kind:?}");
+            assert_eq!(
+                default_enabled(kind),
+                !matches!(kind, AgentKind::Grok),
+                "{kind:?}"
+            );
+        }
     }
 
     #[test]

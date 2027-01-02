@@ -367,7 +367,7 @@ async fn silent_child_case_b_preserves_approved_end_and_notifies_supervisor_once
         .lock()
         .unwrap()
         .agent_collaboration
-        .enabled = true;
+        .enabled = Some(true);
     let root_log = transcript(world.home.path(), ROOT);
     let child_log = transcript(world.home.path(), CHILD);
     std::fs::create_dir_all(root_log.parent().unwrap()).unwrap();
@@ -552,7 +552,7 @@ async fn silent_child_case_b_transcript_before_pre_invocation_does_not_settle_ea
         .lock()
         .unwrap()
         .agent_collaboration
-        .enabled = true;
+        .enabled = Some(true);
     let root_log = transcript(world.home.path(), ROOT);
     let child_log = transcript(world.home.path(), CHILD);
     std::fs::create_dir_all(root_log.parent().unwrap()).unwrap();
@@ -793,7 +793,7 @@ async fn ordinary_child_send_message_transcript_before_pre_invocation_does_not_s
         .lock()
         .unwrap()
         .agent_collaboration
-        .enabled = true;
+        .enabled = Some(true);
     let root_log = transcript(world.home.path(), ROOT);
     let child_log = transcript(world.home.path(), CHILD);
     std::fs::create_dir_all(root_log.parent().unwrap()).unwrap();

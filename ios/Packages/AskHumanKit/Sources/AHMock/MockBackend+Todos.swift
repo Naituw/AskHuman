@@ -66,10 +66,15 @@ extension MockBackend {
             }
         }
         let mode = todoMode(macId)
-        return TodoProjects(
+        let reply = TodoProjects(
             rev: todoRev, mode: mode, sync: mode == "icloud" ? MockData.todoSync(now: now(), problem: todoSyncProblem) : nil,
             projects: rows
         )
+        if let todoProjectCacheStore {
+            let macName = state.macs.first(where: { $0.id == macId })?.name ?? ""
+            todoProjectCacheStore.saveTodoProjectSnapshot(reply, macId: macId, macName: macName, now: now())
+        }
+        return reply
     }
 
     public func todoList(macId: String, projectId: String) async throws -> ProjectTodos {

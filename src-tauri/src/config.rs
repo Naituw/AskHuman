@@ -2,6 +2,7 @@
 //! 读取时若新位置缺失则回退旧 `~/.humaninloop/config.json`（向后兼容）。
 
 use crate::agents::AgentKind;
+use crate::config_store::{self, ConfigPatchOp};
 use crate::paths;
 use crate::secrets;
 use serde::{Deserialize, Serialize};
@@ -9,13 +10,12 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Maps each channel secret to its keychain account and its `&mut String` field in `AppConfig`.
-/// Drives resolve/migrate/persist uniformly so the policy is written once for all three secrets.
-struct SecretSpec {
-    account: &'static str,
+pub(crate) struct SecretSpec {
+    pub(crate) account: &'static str,
     field: fn(&mut AppConfig) -> &mut String,
 }
 
-const SECRET_SPECS: [SecretSpec; 6] = [
+pub(crate) const SECRET_SPECS: [SecretSpec; 6] = [
     SecretSpec {
         account: secrets::ACCOUNT_DINGTALK_SECRET,
         field: |c| &mut c.channels.dingding.client_secret,
@@ -41,6 +41,13 @@ const SECRET_SPECS: [SecretSpec; 6] = [
         field: |c| &mut c.channels.ios.password,
     },
 ];
+
+// A legacy null credential has the same meaning as an omitted plaintext fallback.
+fn deserialize_secret<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -203,8 +210,10 @@ pub struct GeneralConfig {
     /// Per-family preferences. Missing entries inherit the default style and text.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub agent_collaboration_styles: BTreeMap<String, AgentCollaborationStyle>,
-    /// 回复历史保留条数上限。默认 200；`0` 表示停止新增记录（但保留并仍可查看旧记录）。
-    pub history_limit: u32,
+    /// Maximum number of reply history entries to retain. `None` follows the release default
+    /// (`DEFAULT_HISTORY_LIMIT = 2000`); `Some(0)` stops recording new entries while preserving existing ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_limit: Option<u32>,
     /// 待办执行历史保留条数（按项目各留 N 条，第 16 轮定案）。默认 100；`0` 同 history_limit
     /// 语义：停止新增记录，既有历史保留。
     pub todo_history_limit: u32,
@@ -249,7 +258,21 @@ pub fn sanitize_quick_replies(list: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// Default reply history retention limit when `general.historyLimit` is omitted.
+pub const DEFAULT_HISTORY_LIMIT: u32 = 2000;
+
 impl GeneralConfig {
+    /// Effective reply history retention limit (`DEFAULT_HISTORY_LIMIT` when omitted).
+    pub fn history_limit(&self) -> u32 {
+        self.history_limit.unwrap_or(DEFAULT_HISTORY_LIMIT)
+    }
+
+    /// Materialize sparse general defaults for UI and CLI display boundaries.
+    pub fn for_display(mut self) -> Self {
+        self.history_limit = Some(self.history_limit());
+        self
+    }
+
     /// The quick replies the menu offers: the user's list when there is one, else the factory five in
     /// the given language.
     pub fn effective_quick_replies(&self, lang: crate::i18n::Lang) -> Vec<String> {
@@ -306,12 +329,7 @@ impl Default for AwayConfig {
     }
 }
 
-/// 回复历史默认保留条数。
-fn default_history_limit() -> u32 {
-    200
-}
-
-/// 待办执行历史默认保留条数（每项目）。
+/// Default per-project todo execution history retention limit.
 fn default_todo_history_limit() -> u32 {
     100
 }
@@ -331,7 +349,7 @@ impl Default for GeneralConfig {
             collaboration_style: CollaborationStyle::Aligned,
             collaboration_style_custom_text: String::new(),
             agent_collaboration_styles: BTreeMap::new(),
-            history_limit: default_history_limit(),
+            history_limit: None,
             todo_history_limit: default_todo_history_limit(),
             popup_sound: String::new(),
             menu_bar_icon: MenuBarIconMode::Always,
@@ -390,6 +408,7 @@ impl Default for PopupChannelConfig {
 #[serde(rename_all = "camelCase", default)]
 pub struct TelegramChannelConfig {
     pub enabled: bool,
+    #[serde(deserialize_with = "deserialize_secret")]
     pub bot_token: String,
     pub chat_id: String,
     pub api_base_url: String,
@@ -414,6 +433,7 @@ pub struct DingTalkChannelConfig {
     /// 企业内部应用 AppKey（同时用作机器人 robotCode）。
     pub client_id: String,
     /// 企业内部应用 AppSecret。
+    #[serde(deserialize_with = "deserialize_secret")]
     pub client_secret: String,
     /// 接收/作答用户的 userId（单聊）。
     pub user_id: String,
@@ -458,6 +478,7 @@ pub struct FeishuChannelConfig {
     /// 企业自建应用 App ID（`cli_...`）。
     pub app_id: String,
     /// 企业自建应用 App Secret。
+    #[serde(deserialize_with = "deserialize_secret")]
     pub app_secret: String,
     /// 接收/作答用户的 Open ID（单聊，发消息用 receive_id_type=open_id）。
     pub open_id: String,
@@ -486,8 +507,10 @@ impl Default for FeishuChannelConfig {
 pub struct SlackChannelConfig {
     pub enabled: bool,
     /// Bot Token（`xoxb-…`）：所有 Web API 调用（chat.* / conversations.* / files.* / auth.test）。
+    #[serde(deserialize_with = "deserialize_secret")]
     pub bot_token: String,
     /// App-Level Token（`xapp-…`，scope=connections:write）：Socket Mode 建连。
+    #[serde(deserialize_with = "deserialize_secret")]
     pub app_token: String,
     /// 接收/作答用户的 Slack User ID（`U…`，单聊；发送前经 conversations.open 解析 DM 频道）。
     pub user_id: String,
@@ -537,6 +560,7 @@ pub struct IosChannelConfig {
     /// Broker 用户名（只用字母数字，同时是话题命名空间 `ah/{username}/`）。
     pub username: String,
     /// Broker 密码（进钥匙串，见 `SECRET_SPECS`）。
+    #[serde(deserialize_with = "deserialize_secret")]
     pub password: String,
     /// 推送中继地址（腾讯云函数 URL，HTTPS）。
     pub relay_url: String,
@@ -646,15 +670,28 @@ pub struct ChannelsConfig {
     pub feishu: FeishuChannelConfig,
     pub slack: SlackChannelConfig,
     pub ios: IosChannelConfig,
-    /// 「IM 渠道按需发送」开关（默认关 = 旧「每次提问全发所有启用 IM」行为；显式配置的用户设置保持原值）。
-    /// 开启后：仅当前活跃槽对应的 IM 收提问卡片；在 agent 工作期间于某 IM 发 `/here`（或「这里」）
-    /// 即把该渠道设为活跃槽。配置字段独立于 `experimental`，显式写入的用户选择跨版本保留。
-    pub auto_activation: bool,
+    /// On-demand IM delivery switch. `None` follows the release default (`true`); explicit on-disk
+    /// choices (`true`/`false`) are preserved across upgrades.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_activation: Option<bool>,
     /// 「自动结束 watch」——「按需发送」的子开关（**默认开**，仅 `auto_activation` 开时生效）。
     /// 开启后：当某真实 IM 渠道**不再是活跃槽**（活跃槽切到本地弹窗或别的 IM）时，自动结束该渠道上的
     /// 全部 watch（卡片就地定格「已切换到 XX · 自动结束关注」），省去回到电脑后手动 `/unwatch`。
     /// 见 `docs/specs/im-auto-end-watch.md`。
     pub auto_end_watch: bool,
+}
+
+impl ChannelsConfig {
+    /// Effective on-demand IM delivery flag (`true` when omitted).
+    pub fn auto_activation(&self) -> bool {
+        self.auto_activation.unwrap_or(true)
+    }
+
+    /// Materialize sparse channel defaults for UI and CLI display boundaries.
+    pub fn for_display(mut self) -> Self {
+        self.auto_activation = Some(self.auto_activation());
+        self
+    }
 }
 
 impl Default for ChannelsConfig {
@@ -666,8 +703,8 @@ impl Default for ChannelsConfig {
             feishu: FeishuChannelConfig::default(),
             slack: SlackChannelConfig::default(),
             ios: IosChannelConfig::default(),
-            auto_activation: false,
-            // 子开关默认开：老配置缺该字段时（容器级 `#[serde(default)]` 回退到此）按开处理。
+            auto_activation: None,
+            // Sub-switch defaults to true when missing in older config files.
             auto_end_watch: true,
         }
     }
@@ -727,10 +764,23 @@ impl AppConfig {
         Self::load_without_secrets().experimental.agent_notes
     }
 
-    /// Whether the Labs Agent-collaboration switch is on. Read straight from the config file for
-    /// CLI help/subcommands and the MCP server without touching the keychain.
+    /// Whether Agent collaboration is enabled. Read directly from config without touching keychain.
     pub fn agent_collaboration_enabled() -> bool {
-        Self::load_without_secrets().agent_collaboration.enabled
+        Self::load_without_secrets().agent_collaboration.enabled()
+    }
+
+    /// Materialize all sparse defaults for UI, CLI display, and event boundaries.
+    pub fn for_display(mut self) -> Self {
+        self.general = self.general.for_display();
+        self.channels = self.channels.for_display();
+        self.session_title = self.session_title.for_display();
+        self.agent_collaboration = self.agent_collaboration.sanitize().for_display();
+        self
+    }
+
+    /// Include every editable field, including defaults omitted from the disk format.
+    pub fn to_complete_value(&self) -> serde_json::Value {
+        config_store::complete_value(self)
     }
 }
 
@@ -961,7 +1011,7 @@ impl Default for SessionTitleConfig {
 
 impl SessionTitleConfig {
     pub fn enabled(&self) -> bool {
-        self.enabled.unwrap_or(false)
+        self.enabled.unwrap_or(true)
     }
 
     /// The UI and CLI show a concrete switch even when there is no stored preference.
@@ -1025,10 +1075,6 @@ fn default_collab_inherit_worktree_trust() -> bool {
     true
 }
 
-fn default_collab_enabled() -> bool {
-    false
-}
-
 fn default_collab_max_depth() -> u8 {
     4
 }
@@ -1055,8 +1101,9 @@ pub enum DefaultSpawnPermission {
 #[serde(rename_all = "camelCase", default)]
 pub struct AgentCollaborationConfig {
     /// Master switch for Agent Collaboration CLI/MCP endpoints and MCP `agents` tool listing.
-    #[serde(default = "default_collab_enabled")]
-    pub enabled: bool,
+    /// `None` follows the release default (`true`); explicit choices persist across upgrades.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
     /// Fallback policy when neither `pairs["from->to"]` nor `targets[to]` matches. Uniformly `ask`.
     #[serde(default)]
     pub default_policy: CollabPolicy,
@@ -1095,7 +1142,7 @@ pub struct AgentCollaborationConfig {
 impl Default for AgentCollaborationConfig {
     fn default() -> Self {
         Self {
-            enabled: default_collab_enabled(),
+            enabled: None,
             default_policy: CollabPolicy::Ask,
             targets: std::collections::BTreeMap::new(),
             pairs: std::collections::BTreeMap::new(),
@@ -1112,6 +1159,17 @@ impl Default for AgentCollaborationConfig {
 }
 
 impl AgentCollaborationConfig {
+    /// Effective master switch (`true` when omitted).
+    pub fn enabled(&self) -> bool {
+        self.enabled.unwrap_or(true)
+    }
+
+    /// Materialize the sparse master switch for UI, CLI display, and event boundaries.
+    pub fn for_display(mut self) -> Self {
+        self.enabled = Some(self.enabled());
+        self
+    }
+
     /// Apply only the changes made in Settings to the latest configuration on disk.
     pub fn apply_settings(&mut self, previous: &Self, mut next: Self) {
         macro_rules! preserve_unchanged {
@@ -1121,7 +1179,9 @@ impl AgentCollaborationConfig {
                 }
             };
         }
-        preserve_unchanged!(enabled);
+        if previous.enabled() == next.enabled() {
+            next.enabled = self.enabled;
+        }
         preserve_unchanged!(default_policy);
         preserve_unchanged!(adopt_policy);
         preserve_unchanged!(max_depth);
@@ -1222,17 +1282,82 @@ pub struct AppConfig {
     pub agent_collaboration: AgentCollaborationConfig,
 }
 
+/// Diff sanitized policies without materializing omitted defaults or replacing either rule map.
+pub fn diff_agent_collaboration_ops(
+    before: &AgentCollaborationConfig,
+    after: &AgentCollaborationConfig,
+) -> Vec<ConfigPatchOp> {
+    use serde_json::json;
+
+    let mut ops = Vec::new();
+    if before.enabled != after.enabled {
+        let path = "agentCollaboration.enabled".to_owned();
+        ops.push(match after.enabled {
+            Some(enabled) => ConfigPatchOp::Set {
+                path,
+                value: json!(enabled),
+            },
+            None => ConfigPatchOp::Remove { path },
+        });
+    }
+    macro_rules! changed {
+        ($field:ident, $key:literal) => {
+            if before.$field != after.$field {
+                ops.push(ConfigPatchOp::Set {
+                    path: concat!("agentCollaboration.", $key).into(),
+                    value: json!(after.$field),
+                });
+            }
+        };
+    }
+    changed!(default_policy, "defaultPolicy");
+    changed!(adopt_policy, "adoptPolicy");
+    changed!(max_depth, "maxDepth");
+    changed!(max_children_per_parent, "maxChildrenPerParent");
+    changed!(auto_close_grace_secs, "autoCloseGraceSecs");
+    changed!(inherit_worktree_trust, "inheritWorktreeTrust");
+    changed!(allow_yolo_spawn, "allowYoloSpawn");
+    changed!(default_spawn_permission, "defaultSpawnPermission");
+    changed!(rex_placement, "rexPlacement");
+    for (map, old, new) in [
+        ("targets", &before.targets, &after.targets),
+        ("pairs", &before.pairs, &after.pairs),
+    ] {
+        for (key, policy) in new {
+            if old.get(key) != Some(policy) {
+                ops.push(ConfigPatchOp::Set {
+                    path: format!("agentCollaboration.{map}.{key}"),
+                    value: json!(policy),
+                });
+            }
+        }
+        for key in old.keys().filter(|k| !new.contains_key(*k)) {
+            ops.push(ConfigPatchOp::Remove {
+                path: format!("agentCollaboration.{map}.{key}"),
+            });
+        }
+    }
+    ops
+}
+
 impl AppConfig {
     /// Serialize collaboration edits with other config writers across the daemon and GUI.
     pub fn update_agent_collaboration(
         edit: impl FnOnce(&mut AgentCollaborationConfig),
     ) -> std::io::Result<AgentCollaborationConfig> {
-        let path = paths::config_file();
-        let _lock = crate::file_lock::FileLock::exclusive(&path.with_extension("lock"))?;
-        let mut config = Self::try_load_without_secrets()?;
-        edit(&mut config.agent_collaboration);
-        config.save_to(&path)?;
-        Ok(config.agent_collaboration)
+        config_store::edit_raw_with(
+            |cfg| {
+                let before = &cfg.agent_collaboration;
+                let mut after = before.clone();
+                edit(&mut after);
+                diff_agent_collaboration_ops(before, &after.sanitize())
+            },
+            &[],
+            false,
+            |_, _| Ok(()),
+        )
+        .map(|outcome| outcome.after.agent_collaboration)
+        .map_err(std::io::Error::other)
     }
 
     /// Read from `path`, returning I/O errors (such as sandbox `PermissionDenied`) to the caller
@@ -1252,56 +1377,103 @@ impl AppConfig {
     /// 原子写入指定路径（临时文件 + rename）。
     /// The config holds channel secrets (DingTalk/Feishu AppSecret, Telegram bot token), so the
     /// file is restricted to owner-only (0600) and its directory to 0700 on Unix.
+    #[cfg(test)]
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
-        crate::development::routing::require_config_writes().map_err(std::io::Error::other)?;
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-            harden_dir(dir);
-        }
-        let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        let tmp = path.with_extension(format!("json.tmp-{}", uuid::Uuid::new_v4()));
-        std::fs::write(&tmp, json.as_bytes())?;
-        // Restrict the temp file before rename so the published file is never briefly world-readable.
-        harden_file(&tmp);
-        std::fs::rename(&tmp, path)?;
-        harden_file(path);
-        Ok(())
+        config_store::write_raw_to(path, &serde_json::to_value(self)?)
     }
 
-    /// 读取默认位置 `~/.askhuman/config.json`；新位置缺失时回退旧
-    /// `~/.humaninloop/config.json`（向后兼容老用户）。
-    ///
-    /// Secrets are resolved from the OS keychain (see `secrets`): empty config fields are filled
-    /// from the keychain; leftover plaintext fields are migrated into the keychain and blanked on
-    /// disk. After this, the in-memory secret fields always hold the effective value, so all
-    /// downstream readers (channel connect, hot-reload diff) keep working unchanged.
+    /// Resolve credentials from the Keychain. Only a primary file can migrate plaintext.
     pub fn load() -> Self {
-        let primary = paths::config_file();
-        if primary.exists() {
-            // Self-heal: tighten perms of a pre-existing file that may have been written with a
-            // looser umask (e.g. 0644) before this hardening was added.
-            harden_file(&primary);
+        let legacy = (!crate::dev_instance::is_dev_instance()).then(paths::legacy_config_file);
+        Self::load_resolved(
+            &paths::config_file(),
+            legacy.as_deref(),
+            (!secrets::writes_disabled()).then_some(secrets::set),
+            secrets::get,
+        )
+    }
+
+    fn load_resolved(
+        primary: &Path,
+        legacy: Option<&Path>,
+        store: Option<impl Fn(&str, &str) -> Result<(), secrets::Unavailable>>,
+        lookup: impl Fn(&str) -> Result<Option<String>, secrets::Unavailable>,
+    ) -> Self {
+        let mut cfg = if primary.exists() {
+            harden_file(primary);
             if let Some(dir) = primary.parent() {
                 harden_dir(dir);
             }
-            let mut cfg = Self::load_from(&primary);
-            cfg.resolve_secrets_and_migrate(true);
-            return cfg;
-        }
-        // Dev Instance: never fall back to the user's main/legacy config (would pull production bots).
-        if !crate::dev_instance::is_dev_instance() {
-            let legacy = paths::legacy_config_file();
-            if legacy.exists() {
-                harden_file(&legacy);
-                let mut cfg = Self::load_from(&legacy);
-                // Don't persist (would migrate the legacy file to the primary location); just resolve.
-                cfg.resolve_secrets_and_migrate(false);
-                return cfg;
+            let mut cfg = Self::load_from(primary);
+            if let Some(store) = store {
+                if SECRET_SPECS
+                    .iter()
+                    .any(|spec| !(spec.field)(&mut cfg).is_empty())
+                {
+                    match Self::migrate_plaintext(primary, store) {
+                        Ok(Some(latest)) => cfg = latest,
+                        Ok(None) => {}
+                        Err(e) => eprintln!("could not migrate channel credentials: {e}"),
+                    }
+                }
+            }
+            cfg
+        } else {
+            legacy.map(Self::load_from).unwrap_or_default()
+        };
+        cfg.resolve_secrets_readonly(lookup);
+        cfg
+    }
+
+    fn migrate_plaintext(
+        primary: &Path,
+        store: impl Fn(&str, &str) -> Result<(), secrets::Unavailable>,
+    ) -> std::io::Result<Option<Self>> {
+        // Leave plaintext migration to the next load if a writer currently holds config.lock.
+        let Some(_lock) =
+            crate::file_lock::FileLock::try_exclusive(&primary.with_extension("lock"))?
+        else {
+            return Ok(None);
+        };
+        let mut raw = config_store::read_raw_strict_at(primary)?;
+        let mut migrated = false;
+        for spec in &SECRET_SPECS {
+            let Some(value) = config_store::get_path(&raw, spec.account).and_then(|v| v.as_str())
+            else {
+                continue;
+            };
+            if !value.is_empty() && store(spec.account, value).is_ok() {
+                config_store::apply_patch_op(
+                    &mut raw,
+                    &ConfigPatchOp::Remove {
+                        path: spec.account.into(),
+                    },
+                );
+                migrated = true;
             }
         }
-        let mut cfg = Self::default();
-        cfg.resolve_secrets_and_migrate(false);
-        cfg
+        if migrated {
+            if let Err(e) = config_store::write_raw_to(primary, &raw) {
+                eprintln!("could not remove migrated credentials from config: {e}");
+            }
+        }
+        config_store::decode_strict(&raw)
+            .map(Some)
+            .map_err(std::io::Error::other)
+    }
+
+    fn resolve_secrets_readonly(
+        &mut self,
+        lookup: impl Fn(&str) -> Result<Option<String>, secrets::Unavailable>,
+    ) {
+        for spec in &SECRET_SPECS {
+            let field = (spec.field)(self);
+            if field.is_empty() {
+                if let Ok(Some(value)) = lookup(spec.account) {
+                    *field = value;
+                }
+            }
+        }
     }
 
     /// Resolve formal channel identity without repairing permissions or migrating credentials.
@@ -1312,14 +1484,7 @@ impl AppConfig {
         } else {
             Self::load_from(&paths::legacy_config_file())
         };
-        for spec in &SECRET_SPECS {
-            let field = (spec.field)(&mut config);
-            if field.is_empty() {
-                if let Ok(Some(value)) = secrets::get(spec.account) {
-                    *field = value;
-                }
-            }
-        }
+        config.resolve_secrets_readonly(secrets::get);
         config
     }
 
@@ -1371,76 +1536,23 @@ impl AppConfig {
     pub fn load_without_secrets() -> Self {
         Self::try_load_without_secrets().unwrap_or_default()
     }
-
-    /// 写入默认位置。Secrets are stripped into the keychain and blanked on disk (plaintext
-    /// fallback only when the keychain is unavailable).
-    pub fn save(&self) -> std::io::Result<()> {
-        crate::development::routing::require_config_writes().map_err(std::io::Error::other)?;
-        let disk = self.persist_secrets_to_keychain();
-        disk.save_to(&paths::config_file())
-    }
-
-    /// Single pass over the secrets: an empty field is resolved from the keychain; a non-empty
-    /// field (leftover plaintext) is migrated into the keychain. The in-memory field always ends
-    /// up holding the effective value. When `persist` and at least one plaintext field was
-    /// migrated, re-save so the plaintext is blanked on disk.
-    fn resolve_secrets_and_migrate(&mut self, persist: bool) {
-        let read_only = crate::development::routing::legacy_system();
-        let mut migrated = false;
-        for spec in &SECRET_SPECS {
-            let field = (spec.field)(self);
-            if field.is_empty() {
-                if let Ok(Some(v)) = secrets::get(spec.account) {
-                    *field = v;
-                }
-            } else if !read_only {
-                let value = field.clone();
-                if secrets::set(spec.account, &value).is_ok() {
-                    migrated = true;
-                }
-            }
-        }
-        if persist && migrated {
-            let _ = self.save();
-        }
-    }
-
-    /// Return a disk copy in which each secret successfully stored in the keychain is blanked;
-    /// secrets that can't be stored (keychain unavailable) stay as plaintext (fallback). The
-    /// in-memory `self` is left untouched (still holds the resolved values).
-    fn persist_secrets_to_keychain(&self) -> AppConfig {
-        let mut disk = self.clone();
-        for spec in &SECRET_SPECS {
-            let field = (spec.field)(&mut disk);
-            if field.is_empty() {
-                // Empty means "unchanged / keychain-mode / cleared" — leave the keychain as-is
-                // (an explicit clear is handled by the settings command via secrets::delete).
-                continue;
-            }
-            let value = field.clone();
-            if secrets::set(spec.account, &value).is_ok() {
-                field.clear();
-            }
-        }
-        disk
-    }
 }
 
 /// Restrict a file to owner read/write (0600) on Unix; no-op elsewhere. Best-effort (ignores errors).
 #[cfg(unix)]
-fn harden_file(path: &Path) {
+pub(crate) fn harden_file(path: &Path) {
     harden_to(path, 0o600);
 }
 #[cfg(not(unix))]
-fn harden_file(_path: &Path) {}
+pub(crate) fn harden_file(_path: &Path) {}
 
 /// Restrict a directory to owner-only (0700) on Unix; no-op elsewhere. Best-effort (ignores errors).
 #[cfg(unix)]
-fn harden_dir(path: &Path) {
+pub(crate) fn harden_dir(path: &Path) {
     harden_to(path, 0o700);
 }
 #[cfg(not(unix))]
-fn harden_dir(_path: &Path) {}
+pub(crate) fn harden_dir(_path: &Path) {}
 
 /// chmod `path` to `mode` only when it differs. Re-chmodding to the same mode still bumps the
 /// inode's ctime and emits a filesystem-change event; since `load()` hardens on every read, an
@@ -1462,6 +1574,171 @@ fn harden_to(path: &Path, mode: u32) {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn load_migrates_only_successful_plaintext_credentials_and_hydrates_empty_fields() {
+        use serde_json::json;
+        use std::cell::RefCell;
+        let dir = tempdir().unwrap();
+        let primary = dir.path().join("config.json");
+        let raw = json!({
+            "future":true, "general":{"quickReplies":[]},
+            "channels":{"ios":{"password":"fallback"},"slack":{"botToken":"one","future":9},
+                "telegram":{"botToken":"two"}}
+        });
+        config_store::write_raw_to(&primary, &raw).unwrap();
+        let stored = RefCell::new(BTreeMap::from([(
+            secrets::ACCOUNT_FEISHU_SECRET.to_owned(),
+            "existing".to_owned(),
+        )]));
+        let cfg = AppConfig::load_resolved(
+            &primary,
+            None,
+            Some(|account: &str, value: &str| {
+                assert!(
+                    crate::file_lock::FileLock::try_exclusive(&primary.with_extension("lock"))
+                        .unwrap()
+                        .is_none()
+                );
+                if account == secrets::ACCOUNT_IOS_BROKER_PASSWORD {
+                    return Err(secrets::Unavailable);
+                }
+                stored
+                    .borrow_mut()
+                    .insert(account.to_owned(), value.to_owned());
+                Ok(())
+            }),
+            |account| Ok(stored.borrow().get(account).cloned()),
+        );
+        assert_eq!(cfg.channels.slack.bot_token, "one");
+        assert_eq!(cfg.channels.telegram.bot_token, "two");
+        assert_eq!(cfg.channels.feishu.app_secret, "existing");
+        assert_eq!(cfg.channels.ios.password, "fallback");
+        assert_eq!(stored.borrow().len(), 3);
+        assert_eq!(
+            config_store::read_raw_strict_at(&primary).unwrap(),
+            json!({
+                "future":true, "general":{"quickReplies":[]},
+                "channels":{"ios":{"password":"fallback"},"slack":{"future":9}}
+            })
+        );
+    }
+
+    #[test]
+    fn load_leaves_legacy_and_secret_free_files_unlocked_and_read_only() {
+        use std::fs;
+        let home = tempdir().unwrap();
+        let legacy = home.path().join(".humaninloop/config.json");
+        let primary = home.path().join(".askhuman/config.json");
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        let text = r#"{"channels":{"ios":{"password":"original"}}}"#;
+        fs::write(&legacy, text).unwrap();
+        let load = || {
+            AppConfig::load_resolved(
+                &primary,
+                Some(&legacy),
+                Some(|_: &str, _: &str| panic!("unexpected Keychain write")),
+                |key| Ok((key == secrets::ACCOUNT_TELEGRAM_TOKEN).then(|| "saved".to_owned())),
+            )
+        };
+        let cfg = load();
+        assert_eq!(cfg.channels.ios.password, "original");
+        assert_eq!(cfg.channels.telegram.bot_token, "saved");
+        assert_eq!(fs::read_to_string(&legacy).unwrap(), text);
+        assert!(!primary.parent().unwrap().exists());
+        assert!(!legacy.with_extension("lock").exists());
+
+        fs::create_dir_all(primary.parent().unwrap()).unwrap();
+        fs::write(&primary, "{}").unwrap();
+        let cfg = load();
+        assert_eq!(cfg.channels.ios.password, "");
+        assert_eq!(cfg.channels.telegram.bot_token, "saved");
+        assert!(!primary.with_extension("lock").exists());
+        assert_eq!(fs::read_to_string(&primary).unwrap(), "{}");
+
+        let _lock = crate::file_lock::FileLock::exclusive(&primary.with_extension("lock")).unwrap();
+        fs::write(&primary, text).unwrap();
+        assert_eq!(load().channels.ios.password, "original");
+        assert_eq!(fs::read_to_string(&primary).unwrap(), text);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn collaboration_updates_write_only_changed_overrides() {
+        use crate::onboarding::testutil;
+        use serde_json::json;
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "collaboration_updates_write_only_changed_overrides",
+            );
+        }
+        let path = paths::config_file();
+        config_store::write_raw_to(&path, &json!({})).unwrap();
+        let saved = AppConfig::update_agent_collaboration(|cfg| {
+            cfg.enabled = Some(true);
+            cfg.targets.insert("PI".into(), CollabPolicy::Ask);
+            cfg.pairs.insert("pi->Codex".into(), CollabPolicy::Deny);
+            cfg.max_depth = 100;
+        })
+        .unwrap();
+        assert_eq!(saved.max_depth, 16);
+        assert_eq!(saved.pairs["pi->codex"], CollabPolicy::Deny);
+        let mut raw = config_store::read_raw_strict_at(&path).unwrap();
+        assert_eq!(
+            raw,
+            json!({"agentCollaboration":{
+                "enabled":true, "targets":{"pi":"ask"}, "pairs":{"pi->codex":"deny"}, "maxDepth":16
+            }})
+        );
+        raw["agentCollaboration"]["future"] = json!({});
+        raw["agentCollaboration"]["targets"]["future"] = json!("allow");
+        config_store::write_raw_to(&path, &raw).unwrap();
+        AppConfig::update_agent_collaboration(|cfg| {
+            cfg.enabled = None;
+            cfg.targets.remove("pi");
+            cfg.pairs.remove("pi->codex");
+            cfg.default_policy = CollabPolicy::Deny;
+        })
+        .unwrap();
+        assert_eq!(
+            config_store::read_raw_strict_at(&path).unwrap(),
+            json!({"agentCollaboration":{
+                "maxDepth":16, "targets":{"future":"allow"}, "future":{}, "defaultPolicy":"deny"
+            }})
+        );
+    }
+
+    #[test]
+    fn collaboration_diff_covers_every_scalar_and_only_changed_rules() {
+        use serde_json::json;
+        let before = AgentCollaborationConfig {
+            targets: [("pi".into(), CollabPolicy::Ask)].into(),
+            pairs: [("codex->pi".into(), CollabPolicy::Allow)].into(),
+            ..Default::default()
+        };
+        let after = AgentCollaborationConfig {
+            enabled: Some(false),
+            default_policy: CollabPolicy::Allow,
+            adopt_policy: CollabPolicy::Deny,
+            max_depth: 8,
+            max_children_per_parent: 16,
+            auto_close_grace_secs: 0,
+            inherit_worktree_trust: false,
+            allow_yolo_spawn: true,
+            default_spawn_permission: DefaultSpawnPermission::AgentDefault,
+            rex_placement: RexPlacementMode::Tab,
+            ..before.clone()
+        };
+        let changes = diff_agent_collaboration_ops(&before, &after);
+        assert_eq!(changes.len(), 10);
+        let mut raw = json!({"agentCollaboration":before});
+        for op in changes {
+            config_store::apply_patch_op(&mut raw, &op);
+        }
+        assert_eq!(raw["agentCollaboration"], json!(after));
+        assert!(diff_agent_collaboration_ops(&after, &after).is_empty());
+    }
 
     #[test]
     fn launch_commands_ignore_unknown_agents_without_resetting_config() {
@@ -1505,13 +1782,13 @@ mod tests {
     }
 
     #[test]
-    fn session_title_defaults_off_without_changing_the_subordinate_switches() {
+    fn session_title_defaults_on_without_changing_the_subordinate_switches() {
         let cfg = AppConfig::default().session_title;
-        assert!(cfg.enabled.is_none() && !cfg.enabled());
+        assert!(cfg.enabled.is_none() && cfg.enabled());
         assert!(cfg.sync_terminal && cfg.sync_native && cfg.record_history);
         for kind in crate::agents::AgentKind::ALL {
             assert!(cfg.per_agent.get(kind), "{kind:?}");
-            assert!(!cfg.rule_for(kind), "{kind:?}");
+            assert!(cfg.rule_for(kind), "{kind:?}");
         }
     }
 
@@ -1520,7 +1797,7 @@ mod tests {
         let old: AppConfig =
             serde_json::from_str(r#"{"sessionTitle":{"recordHistory":false}}"#).unwrap();
         assert!(!old.session_title.record_history);
-        assert!(!old.session_title.enabled());
+        assert!(old.session_title.enabled.is_none() && old.session_title.enabled());
         assert!(serde_json::to_value(&old).unwrap()["sessionTitle"]
             .get("enabled")
             .is_none());
@@ -1577,7 +1854,8 @@ mod tests {
         assert_eq!(c.general.window_effect, WindowEffect::Blur);
         assert_eq!(c.general.speech_language, "auto");
         assert_eq!(c.general.speech_shortcut, "cmd+d");
-        assert_eq!(c.general.history_limit, 200);
+        assert_eq!(c.general.history_limit, None);
+        assert_eq!(c.general.history_limit(), DEFAULT_HISTORY_LIMIT);
         assert_eq!(c.general.menu_bar_icon, MenuBarIconMode::Always);
         assert!(c.general.popup_prewarm);
         assert!(c.channels.popup.enabled);
@@ -1612,8 +1890,9 @@ mod tests {
         assert_eq!((c.channels.ios.port, c.channels.ios.ws_port), (8883, 8084));
         assert!(c.channels.ios.host.is_empty() && c.channels.ios.password.is_empty());
         assert!(!c.channels.ios.insecure_local);
-        // 「按需发送」默认关；子开关「自动结束 watch」默认开。
-        assert!(!c.channels.auto_activation);
+        // On-demand IM delivery defaults to true when omitted; auto_end_watch defaults to true.
+        assert_eq!(c.channels.auto_activation, None);
+        assert!(c.channels.auto_activation());
         assert!(c.channels.auto_end_watch);
         assert!(!c.agent_tasks.enabled);
         assert_eq!(c.agent_tasks.permission_prompt, AgentTaskPermission::Ask);
@@ -1893,7 +2172,8 @@ mod tests {
         // 老配置文件缺 `autoEndWatch` 字段 → 容器级 `#[serde(default)]` 回退到 ChannelsConfig::default() 的 true。
         let json = r#"{"channels":{"autoActivation":true}}"#;
         let c: AppConfig = serde_json::from_str(json).unwrap();
-        assert!(c.channels.auto_activation);
+        assert_eq!(c.channels.auto_activation, Some(true));
+        assert!(c.channels.auto_activation());
         assert!(c.channels.auto_end_watch);
     }
 
@@ -1994,14 +2274,49 @@ mod tests {
     }
 
     #[test]
-    fn missing_auto_activation_defaults_to_false_but_explicit_true_is_preserved() {
-        let missing = r#"{"channels":{}}"#;
-        let c: AppConfig = serde_json::from_str(missing).unwrap();
-        assert!(!c.channels.auto_activation);
+    fn sparse_defaults_follow_release_defaults_when_omitted_and_preserve_explicit_values() {
+        let omitted: AppConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(omitted.general.history_limit, None);
+        assert_eq!(omitted.general.history_limit(), 2000);
+        assert_eq!(omitted.channels.auto_activation, None);
+        assert!(omitted.channels.auto_activation());
+        assert_eq!(omitted.session_title.enabled, None);
+        assert!(omitted.session_title.enabled());
+        assert_eq!(omitted.agent_collaboration.enabled, None);
+        assert!(omitted.agent_collaboration.enabled());
 
-        let explicit_true = r#"{"channels":{"autoActivation":true}}"#;
-        let c: AppConfig = serde_json::from_str(explicit_true).unwrap();
-        assert!(c.channels.auto_activation);
+        // Sparse disk JSON omits unset fields while display JSON materializes concrete values.
+        let disk_json = serde_json::to_value(&omitted).unwrap();
+        assert!(disk_json["general"].get("historyLimit").is_none());
+        assert!(disk_json["channels"].get("autoActivation").is_none());
+        assert!(disk_json["sessionTitle"].get("enabled").is_none());
+        assert!(disk_json["agentCollaboration"].get("enabled").is_none());
+
+        let display_json = serde_json::to_value(omitted.for_display()).unwrap();
+        assert_eq!(display_json["general"]["historyLimit"], 2000);
+        assert_eq!(display_json["channels"]["autoActivation"], true);
+        assert_eq!(display_json["sessionTitle"]["enabled"], true);
+        assert_eq!(display_json["agentCollaboration"]["enabled"], true);
+
+        // Explicit old or new values stay persisted verbatim across round-trips.
+        let explicit: AppConfig = serde_json::from_str(
+            r#"{"general":{"historyLimit":200},"channels":{"autoActivation":false},"sessionTitle":{"enabled":false},"agentCollaboration":{"enabled":false}}"#,
+        )
+        .unwrap();
+        assert_eq!(explicit.general.history_limit, Some(200));
+        assert_eq!(explicit.general.history_limit(), 200);
+        assert_eq!(explicit.channels.auto_activation, Some(false));
+        assert!(!explicit.channels.auto_activation());
+        assert_eq!(explicit.session_title.enabled, Some(false));
+        assert!(!explicit.session_title.enabled());
+        assert_eq!(explicit.agent_collaboration.enabled, Some(false));
+        assert!(!explicit.agent_collaboration.enabled());
+
+        let saved = serde_json::to_value(&explicit).unwrap();
+        assert_eq!(saved["general"]["historyLimit"], 200);
+        assert_eq!(saved["channels"]["autoActivation"], false);
+        assert_eq!(saved["sessionTitle"]["enabled"], false);
+        assert_eq!(saved["agentCollaboration"]["enabled"], false);
     }
 
     #[test]
@@ -2113,20 +2428,22 @@ mod tests {
         let primary = dir.path().join("missing.json");
         let legacy = dir.path().join("legacy-missing.json");
         let cfg = AppConfig::try_load_without_secrets_from(&primary, Some(&legacy)).unwrap();
-        assert!(!cfg.session_title.enabled());
-        assert!(!cfg.agent_collaboration.enabled);
+        assert!(cfg.session_title.enabled());
+        assert!(cfg.agent_collaboration.enabled());
     }
 
     #[test]
-    fn agent_collaboration_defaults_off_independently_of_labs_visibility() {
-        assert!(!AppConfig::default().agent_collaboration.enabled);
+    fn agent_collaboration_defaults_on_independently_of_labs_visibility() {
+        assert_eq!(AppConfig::default().agent_collaboration.enabled, None);
+        assert!(AppConfig::default().agent_collaboration.enabled());
         let labs_only: AppConfig =
             serde_json::from_str(r#"{"experimental":{"enabled":true}}"#).unwrap();
         assert!(labs_only.experimental.enabled);
-        assert!(!labs_only.agent_collaboration.enabled);
-        let explicit_on: AppConfig =
-            serde_json::from_str(r#"{"agentCollaboration":{"enabled":true}}"#).unwrap();
-        assert!(explicit_on.agent_collaboration.enabled);
+        assert!(labs_only.agent_collaboration.enabled());
+        let explicit_off: AppConfig =
+            serde_json::from_str(r#"{"agentCollaboration":{"enabled":false}}"#).unwrap();
+        assert_eq!(explicit_off.agent_collaboration.enabled, Some(false));
+        assert!(!explicit_off.agent_collaboration.enabled());
     }
 
     #[test]
@@ -2206,7 +2523,7 @@ mod tests {
 
     #[test]
     fn stale_collaboration_settings_only_replace_edited_fields() {
-        let previous = AgentCollaborationConfig::default();
+        let previous = AgentCollaborationConfig::default().for_display();
         let mut disk = AgentCollaborationConfig {
             default_policy: CollabPolicy::Deny,
             adopt_policy: CollabPolicy::Allow,
@@ -2219,16 +2536,19 @@ mod tests {
             ..Default::default()
         };
         let mut expected = disk.clone();
-        let mut next = previous.clone();
-        next.enabled = true;
-        disk.apply_settings(&previous, next);
-        expected.enabled = true;
-        assert_eq!(disk, expected);
-
+        // Saving an unrelated field must not pin disk's sparse `enabled: None`.
         let mut next = previous.clone();
         next.auto_close_grace_secs = 0;
         disk.apply_settings(&previous, next);
         expected.auto_close_grace_secs = 0;
+        assert_eq!(disk, expected);
+        assert_eq!(disk.enabled, None);
+
+        // Explicitly toggling the master switch writes Some(false).
+        let mut next = previous.clone();
+        next.enabled = Some(false);
+        disk.apply_settings(&previous, next);
+        expected.enabled = Some(false);
         assert_eq!(disk, expected);
     }
 

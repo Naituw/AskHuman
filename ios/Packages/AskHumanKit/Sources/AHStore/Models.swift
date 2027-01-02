@@ -399,3 +399,81 @@ public struct TrafficStats: Codable, Equatable, Sendable {
     /// Each endpoint records its own broker-facing leg. The device ledger adds those legs.
     public var brokerEstimateBytes: UInt64 { BrokerTraffic.add(sentBytes, receivedBytes) }
 }
+
+/// Per-Mac cached `todo.projects` snapshot retaining full `TodoProjectRow` metadata and the Mac's exact
+/// canonical ranking so AppIntents pickers match the in-app Todos projection immediately offline.
+/// Never stores raw filesystem paths — only display names, hints, opaque IDs, and normalized repo names.
+public struct CachedMacTodoProjects: Codable, Equatable, Sendable {
+    public var macId: String
+    public var macName: String
+    public var projects: TodoProjects
+    public var updatedAt: Date
+
+    public init(macId: String, macName: String, projects: TodoProjects, updatedAt: Date = Date()) {
+        self.macId = macId
+        self.macName = macName
+        self.projects = projects
+        self.updatedAt = updatedAt
+    }
+}
+
+/// Per-device computer mode change applied by the active Focus Filter, persisted so Focus exit
+/// only reverts modes that Focus Filter itself turned on.
+public struct FocusAppliedDevice: Codable, Equatable, Sendable {
+    public var macId: String
+    public var appliedMode: String
+    public var previousMode: String
+    public var appliedNote: String?
+    public var previousNote: String?
+    public var appliedAt: Date
+
+    public init(
+        macId: String, appliedMode: String, previousMode: String,
+        appliedNote: String? = nil, previousNote: String? = nil, appliedAt: Date = Date()
+    ) {
+        self.macId = macId
+        self.appliedMode = appliedMode
+        self.previousMode = previousMode
+        self.appliedNote = appliedNote
+        self.previousNote = previousNote
+        self.appliedAt = appliedAt
+    }
+}
+
+/// Local Urgent Notifications override applied by the active Focus Filter.
+public struct FocusUrgentOverride: Codable, Equatable, Sendable {
+    public var previousValue: Bool
+    public var appliedValue: Bool
+
+    public init(previousValue: Bool, appliedValue: Bool) {
+        self.previousValue = previousValue
+        self.appliedValue = appliedValue
+    }
+}
+
+/// Persistent tracking for the currently active iOS Focus Filter (`AfterFirstUnlock`-accessible).
+public struct FocusFilterState: Codable, Equatable, Sendable {
+    public var appliedDevices: [String: FocusAppliedDevice]
+    public var urgentNotificationsOverride: FocusUrgentOverride?
+    public var alwaysRestoreNormal: Bool
+    public var targetMacIds: [String]?
+    public var updatedAt: Date
+
+    public init(
+        appliedDevices: [String: FocusAppliedDevice] = [:],
+        urgentNotificationsOverride: FocusUrgentOverride? = nil,
+        alwaysRestoreNormal: Bool = false,
+        targetMacIds: [String]? = nil,
+        updatedAt: Date = Date()
+    ) {
+        self.appliedDevices = appliedDevices
+        self.urgentNotificationsOverride = urgentNotificationsOverride
+        self.alwaysRestoreNormal = alwaysRestoreNormal
+        self.targetMacIds = targetMacIds
+        self.updatedAt = updatedAt
+    }
+
+    public var isEmpty: Bool {
+        appliedDevices.isEmpty && urgentNotificationsOverride == nil && !alwaysRestoreNormal
+    }
+}

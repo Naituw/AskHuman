@@ -185,10 +185,7 @@ fn seed_config_if_missing(home: &Path) -> Result<(), String> {
     if cfg_path.exists() {
         return Ok(());
     }
-    std::fs::create_dir_all(home).map_err(|e| e.to_string())?;
-    // Default AppConfig: popup on, all IM off — safe for isolated dev.
-    let cfg = AppConfig::default();
-    cfg.save_to(&cfg_path).map_err(|e| e.to_string())?;
+    crate::config_store::edit_raw_at(&cfg_path, true, &[], &[], false, |_, _| Ok(()))?;
     Ok(())
 }
 
@@ -819,7 +816,10 @@ fn preset_save(args: &[String]) {
 }
 
 fn preset_list() {
-    let list = dev_presets::list_presets();
+    let list = dev_presets::list_presets().unwrap_or_else(|error| {
+        eprintln!("error: {error}");
+        exit(1);
+    });
     if list.is_empty() {
         println!("(no presets)");
         exit(0);
@@ -857,5 +857,23 @@ fn preset_show(name: &str) {
             eprintln!("error: {e}");
             exit(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seed_creates_empty_overrides_and_leaves_an_existing_file_alone() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("instance");
+        let path = home.join("config.json");
+        seed_config_if_missing(&home).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
+        let existing = r#"{"future":true}"#;
+        std::fs::write(&path, existing).unwrap();
+        seed_config_if_missing(&home).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), existing);
     }
 }

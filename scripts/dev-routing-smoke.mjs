@@ -51,7 +51,11 @@ function worktree(name) {
   const instanceHome = path.join(root, '.askhuman-dev/home');
   homes.push(instanceHome);
   const config = JSON.parse(fs.readFileSync(path.join(instanceHome, 'config.json')));
-  config.general.popupPrewarm = false; config.general.menuBarIcon = 'off';
+  config.general ??= {};
+  config.general.popupPrewarm = false;
+  config.general.menuBarIcon = 'off';
+  config.channels ??= {};
+  config.channels.popup ??= {};
   config.channels.popup.enabled = false;
   fs.writeFileSync(path.join(instanceHome, 'config.json'), JSON.stringify(config));
   const binary = path.join(root, '.askhuman-dev/bin/AskHuman');
@@ -124,9 +128,9 @@ try {
   await call('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'isolation-smoke', version: '1' } });
   server.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
   const catalog = await call('tools/list', {});
-  // The fixture uses the default settings. Only explicit opt-in adds set_session_title.
+  // The fixture uses the default settings (agentCollaboration and sessionTitle both default to on).
   // The old whats_next and todo_* tools are callable but not listed.
-  assert.deepEqual(catalog.tools.map(tool => tool.name).sort(), ['ask', 'show_last', 'todo']);
+  assert.deepEqual(catalog.tools.map(tool => tool.name).sort(), ['agents', 'ask', 'set_session_title', 'show_last', 'todo']);
   const todos = () => call('tools/call', { name: 'todo', arguments: { action: 'list' } });
   assert.match(JSON.stringify(await todos()), /formal-sentinel/);
   // A session that still knows the old name keeps working.

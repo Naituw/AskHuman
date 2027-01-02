@@ -20,6 +20,53 @@ class LinkPolicyAndNativeMarkdownTest {
     }
 
     @Test
+    fun onlyValidAgentTargetsProduceInternalActions() {
+        assertEquals(
+            LinkAction.AgentRef("codex:0195a1b2-3c4d-7e8f", "codex", "0195a1b2-3c4d-7e8f"),
+            LinkPolicy.classify("askhuman://agent/codex:0195a1b2-3c4d-7e8f"),
+        )
+        assertEquals(
+            LinkAction.AgentRef("antigravity:AbCd_1234", "antigravity", "AbCd_1234"),
+            LinkPolicy.classify("  ASKHUMAN://AGENT/AntiGravity:AbCd_1234  "),
+        )
+        for (href in listOf(
+            "askhuman://agent/",
+            "askhuman://agent/unknown:abcd1234",
+            "askhuman://agent/codex:abc",
+            "askhuman://agent/codex:a..b",
+            "askhuman://agent/codex:abcd/efgh",
+            "askhuman://agent/codex:abcd?x=1",
+            "askhuman://agent/codex:abcd#frag",
+            "askhuman://agent/codex:abcd:efgh",
+        )) {
+            assertTrue(LinkPolicy.classify(href) is LinkAction.Rejected, href)
+            assertTrue(registered(href) is LinkAction.Rejected, href)
+        }
+    }
+
+    @Test
+    fun nativeMarkdownRendersAgentRefsCleanlyAndRoutesTapToAgentRefAction() {
+        val inline = NativeMarkdown.parseInline("Check [Fix login](askhuman://agent/codex:0195a1b2-3c4d-7e8f) now")
+        assertEquals("Check Fix login now", inline.plainText)
+        val link = inline[1] as MarkdownInline.Link
+        assertEquals("Fix login", link.label.plainText)
+        assertEquals(
+            LinkAction.AgentRef("codex:0195a1b2-3c4d-7e8f", "codex", "0195a1b2-3c4d-7e8f"),
+            LinkPolicy.classify(link.href),
+        )
+
+        val emptyLabel = NativeMarkdown.parseInline("[](askhuman://agent/claude:abcd1234)").single() as MarkdownInline.Link
+        assertEquals("Claude Code", emptyLabel.label.plainText)
+        assertFalse("askhuman://" in emptyLabel.plainText)
+        assertEquals(LinkAction.AgentRef("claude:abcd1234", "claude", "abcd1234"), LinkPolicy.classify(emptyLabel.href))
+
+        val autolink = NativeMarkdown.parseInline("<askhuman://agent/dsh:12345678>").single() as MarkdownInline.Link
+        assertEquals("DeepSeek Harness", autolink.label.plainText)
+        assertFalse("askhuman://" in autolink.plainText)
+        assertEquals(LinkAction.AgentRef("dsh:12345678", "dsh", "12345678"), LinkPolicy.classify(autolink.href))
+    }
+
+    @Test
     fun rejectsUnsupportedSchemesEvenWithMatchingKeys() {
         for (href in listOf(
             "JaVaScRiPt:alert(1)", "javascript:42", "vbscript:run", "data:text/html,hi", "content://provider/doc",

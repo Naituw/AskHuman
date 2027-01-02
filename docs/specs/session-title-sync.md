@@ -1,6 +1,7 @@
 # 会话标题：同步与历史（Session Title Sync & History）
 
 - 状态：**已定稿**（2026-12-11，三轮 AskHuman 对话对齐 D1–D10）；实现进度：P1a、P1b、P1c、P2 已合入 main，P3 已实现（见 §9 各阶段的「实现状态」和[Cursor 真机验证](../investigations/session-title-native-write.md#1-cursor-desktopagent-host)）
+- **现行默认与位置说明（2026-12-31，合入 `82fd7126`）**：总开关 `sessionTitle.enabled` 已调整为**默认开启**（磁盘缺省时跟随版本默认值 `true`，`AskHuman config unset sessionTitle.enabled` 恢复跟随默认），设置入口位于 **设置 → Agents → 行为 → 会话标题**（[`AgentBehaviorPage.vue`](../../src/views/settings/pages/AgentBehaviorPage.vue)）。下文 D5 / §4 / §9 保留 2026-12-11 原始定稿记录。
 - 分支：`feat/session-title-sync`（独立 Dev Worktree `../HumanInLoop-title-sync`）· 关联项目待办 #4
 - 范围：把 dotfiles 的 `agent-title` 产品化为 AskHuman 的配套功能；新增「会话标题历史」
 - 阅读顺序：§0 决策表 → §3 架构 → §6 标题历史 → §7 UI → §9 阶段与验收；其余按需

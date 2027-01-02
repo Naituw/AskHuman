@@ -29,10 +29,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.naituw.humaninloop.android.AppController
 import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.android.platform.sniffImageMime
 import com.naituw.humaninloop.android.ui.common.TonalAttachmentTile
@@ -41,6 +44,7 @@ import com.naituw.humaninloop.android.ui.theme.AskHumanColors
 import com.naituw.humaninloop.android.ui.theme.LocalMessageSurfaceColor
 import com.naituw.humaninloop.android.ui.theme.toCssRgb
 import com.naituw.humaninloop.android.webview.*
+import com.naituw.humaninloop.engine.AgentKey
 import com.naituw.humaninloop.engine.LocalPreviewTarget
 import com.naituw.humaninloop.engine.MacRuntimeState
 import com.naituw.humaninloop.engine.messageAreaText
@@ -50,6 +54,8 @@ import com.naituw.humaninloop.store.DraftAttachment
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import java.nio.ByteBuffer
@@ -96,6 +102,7 @@ internal class AttachmentBrowser(
     val request: RequestView,
     val scope: CoroutineScope,
     val onOpenTodo: (String) -> Unit,
+    val onOpenAgent: (AgentKey) -> Unit,
     private val editable: () -> Boolean,
     val historyRequestId: String? = null,
     val historyMarks: () -> Map<String, List<ImageMark>> = { emptyMap() },
@@ -158,12 +165,22 @@ internal class AttachmentBrowser(
     fun link(
         action: LinkAction, refs: List<InlineAssetRef>, parent: Document?, readOnly: Boolean,
         docLinks: DocumentLinks, cachedDocImages: MutableMap<String, AssetRef>, isDocumentImage: Boolean = false,
+        agentRefs: Map<String, AgentRefRenderEntry> = emptyMap(),
     ) {
         when (action) {
             is LinkAction.TodoRef -> {
                 parents.clear()
                 gallery = emptyList()
                 onOpenTodo(action.id)
+            }
+            is LinkAction.AgentRef -> when (val decision = AgentRefResolver.decideTap(agentRefs[action.key])) {
+                is AgentRefTapDecision.OpenAgent -> {
+                    parents.clear()
+                    gallery = emptyList()
+                    onOpenAgent(AgentKey(macId, decision.resolvedId))
+                }
+                AgentRefTapDecision.Ambiguous -> notice(R.string.agent_ref_ambiguous)
+                AgentRefTapDecision.Gone -> notice(R.string.agent_ref_gone)
             }
             is LinkAction.ExternalWeb -> external = action.url
             is LinkAction.Localhost -> {
@@ -439,6 +456,96 @@ private class InlineImages(private val refs: List<InlineAssetRef>) : InlineAsset
     }
 }
 
+private val EMPTY_DOCUMENT_LINKS = DocumentLinks(emptyList(), emptySet(), emptySet())
+
+@Composable
+internal fun rememberLiveAgentRefs(
+    controller: AppController,
+    mac: MacRuntimeState,
+    refs: List<RefView>,
+    source: String,
+): Map<String, AgentRefRenderEntry> {
+    val agentSidecars = remember(refs) { refs.filter { it.kind == "agent" } }
+    val sourceTargets = remember(source) { AgentRefs.find(source).map { it.target } }
+    if (agentSidecars.isEmpty() && sourceTargets.isEmpty()) return emptyMap()
+    val initial = remember(controller, mac.macId, agentSidecars, sourceTargets) {
+        val snapshot = controller.state.value
+        val online = snapshot.macs[mac.macId]?.online ?: mac.online
+        AgentRefResolver.merge(agentSidecars, snapshot.agents[mac.macId].orEmpty(), online, sourceTargets)
+    }
+    val flow = remember(controller, mac.macId, agentSidecars, sourceTargets) {
+        controller.state
+            .map { engineState ->
+                val online = engineState.macs[mac.macId]?.online ?: false
+                AgentRefResolver.merge(agentSidecars, engineState.agents[mac.macId].orEmpty(), online, sourceTargets)
+            }
+            .distinctUntilChanged()
+    }
+    val live by flow.collectAsState(initial = initial)
+    return live
+}
+
+/**
+ * Lightweight native Markdown text for question headings and compact summaries: renders inline
+ * formatting, live-updated `agent-ref` and `todo-ref` links routed through [AttachmentBrowser] and
+ * [LinkPolicy], participates in [PageSearch], and works cleanly inside [SelectionContainer].
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+internal fun InlineMarkdownText(
+    source: String,
+    browser: AttachmentBrowser,
+    mac: MacRuntimeState,
+    inlineAssets: List<InlineAssetRef> = emptyList(),
+    refs: List<RefView> = emptyList(),
+    readOnly: Boolean = false,
+    modifier: Modifier = Modifier,
+    style: TextStyle = MaterialTheme.typography.bodyMedium,
+    color: Color = Color.Unspecified,
+) {
+    val editor = browser.editor
+    val blocks = remember(source) { NativeMarkdown.parse(source) }
+    val agentRefs = rememberLiveAgentRefs(editor.controller, mac, refs, source)
+    val todoRefs = remember(refs) { refs.filter { it.kind == "todo" }.associate { it.id to it.state } }
+    val allowedRefKeys = remember(inlineAssets) { inlineAssets.flatMap { it.refKeys }.toSet() }
+    val resolvedDocImages = remember(source) { mutableMapOf<String, AssetRef>() }
+    val accent = MaterialTheme.colorScheme.primary
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val currentBrowser by rememberUpdatedState(browser)
+    val currentInlineAssets by rememberUpdatedState(inlineAssets)
+    val currentAgentRefs by rememberUpdatedState(agentRefs)
+    val currentAllowedRefKeys by rememberUpdatedState(allowedRefKeys)
+    val currentReadOnly by rememberUpdatedState(readOnly)
+    val annotated = remember(blocks, accent, muted, agentRefs, todoRefs) {
+        buildNativeMarkdownText(blocks, accent, muted, agentRefs, todoRefs) { href ->
+            val action = LinkPolicy.classify(href, currentAllowedRefKeys)
+            currentBrowser.link(
+                action = action,
+                refs = currentInlineAssets,
+                parent = null,
+                readOnly = currentReadOnly,
+                docLinks = EMPTY_DOCUMENT_LINKS,
+                cachedDocImages = resolvedDocImages,
+                agentRefs = currentAgentRefs,
+            )
+        }
+    }
+    val (part, hits, active) = nativeMatches(annotated.text)
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    LaunchedEffect(active, hits, layout) {
+        val offset = hits.getOrNull(active)?.first ?: return@LaunchedEffect
+        val result = layout?.takeIf { it.layoutInput.text.text == annotated.text } ?: return@LaunchedEffect
+        part.bring.bringIntoView(result.getBoundingBox(offset))
+    }
+    Text(
+        text = highlightMatches(annotated, hits, active),
+        modifier = modifier.bringIntoViewRequester(part.bring),
+        style = style,
+        color = color,
+        onTextLayout = { layout = it },
+    )
+}
+
 @Composable
 internal fun RequestMarkdown(
     source: String, browser: AttachmentBrowser, mac: MacRuntimeState,
@@ -453,16 +560,18 @@ internal fun RequestMarkdown(
     val links = attachment && mac.caps.attachmentLinks && parent?.asset != null
     val projectFileLinks = !attachment || parent?.asset?.projectFileLinks == true
     val docLinks = remember(source, links, projectFileLinks) {
-        if (links) documentRefs(source, projectFileLinks) else DocumentLinks(emptyList(), emptySet(), emptySet())
+        if (links) documentRefs(source, projectFileLinks) else EMPTY_DOCUMENT_LINKS
     }
     val resolvedDocImages = remember(parent?.asset?.assetId, source) { mutableMapOf<String, AssetRef>() }
     val assets = if (links && projectFileLinks) docLinks.refs else inlineAssets
     val images = remember(assets) { InlineImages(assets) }
     val tableSurface = LocalMessageSurfaceColor.current?.toCssRgb().orEmpty()
-    val options = remember(assets, refs, links, parent, tableSurface) {
+    val agentRefs = rememberLiveAgentRefs(editor.controller, mac, refs, source)
+    val options = remember(assets, refs, agentRefs, links, parent, tableSurface) {
         WebMarkdownOptions(inlineRefs = assets, assetProvider = images, inlineAutoUpgrade = true,
             attachmentLinks = links, projectFileLinks = projectFileLinks,
             todoRefs = refs.filter { it.kind == "todo" }.associate { it.id to it.state },
+            agentRefs = agentRefs,
             tableSurface = tableSurface)
     }
     val textGroup = target?.let { editor.group(it) } as? AttachmentAnnotationGroup.Text
@@ -493,10 +602,10 @@ internal fun RequestMarkdown(
         annotations = MarkdownAnnotations(enabled, notes, pending, attachment, editor.draft.annotationCount,
             canEdit && message && mac.caps.htmlAnnotations, htmlCounts, inlineCounts),
         callbacks = WebMarkdownCallbacks(
-            onLink = { browser.link(it, assets, parent, readOnly, docLinks, resolvedDocImages) },
+            onLink = { browser.link(it, assets, parent, readOnly, docLinks, resolvedDocImages, agentRefs = agentRefs) },
             onInlineAssetTap = { action, isDocImage ->
                 browser.link(action, assets, parent, readOnly, isDocumentImage = isDocImage,
-                    docLinks = docLinks, cachedDocImages = resolvedDocImages)
+                    docLinks = docLinks, cachedDocImages = resolvedDocImages, agentRefs = agentRefs)
             },
             onSettled = onSettled, onFind = find.onResult, onAddAnnotation = { pending = it },
             onNoteTap = { id ->

@@ -627,9 +627,9 @@ fn readiness_for(
         && (custom.is_some()
             || kind != AgentKind::Pi
             || pi_version.is_some_and(pi_version_supported));
-    let lifecycle = agent_lifecycle::status(kind);
     let target = target(kind);
     let mode = agent_mode::current(target);
+    let lifecycle = agent_lifecycle::status_for_mode(kind, mode);
     let integration_ready = !integration_unavailable(target, mode);
     let lifecycle_ready =
         lifecycle.supported && lifecycle.enabled && lifecycle.installed && !lifecycle.outdated;
@@ -1021,6 +1021,18 @@ pub fn fork_readiness(kind: AgentKind) -> ForkReadiness {
     fork_readiness_for(kind, cfg.agent_tasks.launch_command(kind))
 }
 
+/// One list shares the launch settings and probes only the families it actually needs.
+pub(crate) fn fork_probe() -> impl FnMut(AgentKind) -> bool {
+    let tasks = std::cell::LazyCell::new(|| AppConfig::load_without_secrets().agent_tasks);
+    let mut ready = HashMap::new();
+    move |kind| {
+        *ready.entry(kind).or_insert_with(|| {
+            fork_unsupported_reason(kind).is_none()
+                && fork_readiness_for(kind, tasks.launch_command(kind)).ready
+        })
+    }
+}
+
 fn fork_unsupported_reason(kind: AgentKind) -> Option<&'static str> {
     match kind {
         AgentKind::Claude | AgentKind::Codex | AgentKind::Grok | AgentKind::Pi => None,
@@ -1030,7 +1042,14 @@ fn fork_unsupported_reason(kind: AgentKind) -> Option<&'static str> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static FORK_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn fork_readiness_for(kind: AgentKind, raw: Option<&str>) -> ForkReadiness {
+    #[cfg(test)]
+    FORK_CHECKS.set(FORK_CHECKS.get() + 1);
     if let Some(reason) = fork_unsupported_reason(kind) {
         return ForkReadiness {
             kind,
@@ -3842,6 +3861,36 @@ mod listing_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn registry_probes_fork_support_once_per_family_and_list() {
+        use crate::onboarding::testutil;
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "registry_probes_fork_support_once_per_family_and_list",
+            );
+        }
+        let home = testutil::throwaway_home();
+        let agents = crate::agents::registry::AgentRegistry::new();
+        for n in 0..17 {
+            for kind in [AgentKind::Codex, AgentKind::Claude, AgentKind::Antigravity] {
+                let id = format!("{}-{n}", kind.as_str());
+                agents.upsert_working(kind, &id, None, Some(home.to_string_lossy().into_owned()));
+            }
+        }
+        with_no_agent_installed(|| {
+            let phone = agents.snapshot_without_forks();
+            assert_eq!(phone.as_array().unwrap().len(), 51);
+            assert!(phone[0].get("forkReady").is_none());
+            assert_eq!(FORK_CHECKS.get(), 0);
+            assert_eq!(agents.snapshot()[0]["forkReady"], false);
+            assert_eq!(FORK_CHECKS.get(), 2);
+            assert_eq!(agents.tray_agent_entries().len(), 51);
+            assert_eq!(FORK_CHECKS.get(), 4);
+        });
+    }
 
     #[test]
     fn codex_new_tasks_keep_option_like_and_multiline_text_as_one_argument() {

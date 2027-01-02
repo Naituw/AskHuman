@@ -220,7 +220,10 @@ private fun RequestPage(
         openedTodo = true
         onOpenTodo(todoId)
     }
-    val browser = remember(request) { AttachmentBrowser(editor, request, scope, { openTodo(it) }, { canAnnotate }) }
+    val openAgent by rememberUpdatedState(onOpenAgent)
+    val browser = remember(request) {
+        AttachmentBrowser(editor, request, scope, { openTodo(it) }, { openAgent(it) }, { canAnnotate })
+    }
     val progress = remember(ask?.questions) { QuestionProgress(maxOf(1, ask?.questions?.size ?: 0)) }
     var settled by remember { mutableStateOf(ask == null || !ask.hasMarkdownBody) }
     val index = pending.indexOfFirst { it.key == editor.key }

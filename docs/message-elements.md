@@ -11,7 +11,7 @@ fixture named there cannot silently go away.
 |---|---|---|
 | Formatting | Inert markup, footnotes and read-only task lists. | `markdown-html`, `markdown-notes` |
 | Embed | A block inside the text, written as a fenced code block with a directive. | `html-preview`, `mermaid` |
-| Reference | A Markdown link or image that names something outside the message. | `file-link`, `todo-ref` |
+| Reference | A Markdown link or image that names something outside the message. | `file-link`, `todo-ref`, `agent-ref` |
 | Attachment | A file that travels beside the text, not inside it. | `attachment` |
 
 ## What the register records
@@ -35,7 +35,7 @@ Each element answers the same questions, one field each. A surface says whether 
 
 - A client that does not know an element shows its label or source as ordinary text. It never fails.
 - Text bound for an IM channel carries no link an IM client cannot open: the element is written out as
-  plain text first (`todo_refs::flatten` for a todo reference).
+  plain text first (`todo_refs::flatten` for a todo reference, `agent_refs::flatten_with` for an agent session reference).
 - Data a remote surface needs beside the text is resolved only for what the message actually names,
   negotiated by a capability bit, and capped.
 - Decoration (a state dot, an icon) is drawn beside the text and is not part of it: search, copy and
@@ -51,4 +51,4 @@ Each element answers the same questions, one field each. A surface says whether 
    Flip the status when a surface ships.
 4. Name every element on this page's tables if it introduces a new family.
 
-The elements today are `markdown-html`, `markdown-notes`, `html-preview`, `mermaid`, `file-link`, `todo-ref` and `attachment`.
+The elements today are `markdown-html`, `markdown-notes`, `html-preview`, `mermaid`, `file-link`, `todo-ref`, `agent-ref` and `attachment`.

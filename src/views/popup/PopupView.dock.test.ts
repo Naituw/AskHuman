@@ -18,12 +18,12 @@ vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDr
 vi.mock("@crabnebula/tauri-plugin-drag", () => ({ startDrag: vi.fn() }));
 import PopupView from "../PopupView.vue";
 
-function init(id: string): PopupInit {
+function init(id: string, count = 1): PopupInit {
   return {
     theme: "light", alwaysOnTop: false, sourceName: "Codex", project: "/project", projectName: "project",
     language: "en", warm: true,
     interaction: { type: "ask", request: { id, isMarkdown: true, selectOnly: false, single: false, outputFormat: "text",
-      message: { text: "", files: [] }, questions: [{ message: `Question of ${id}`, predefinedOptions: [] }] } },
+      message: { text: "", files: [] }, questions: Array.from({ length: count }, (_, i) => ({ message: `Question ${i + 1} of ${id}`, predefinedOptions: [] })) } },
   } as PopupInit;
 }
 
@@ -42,12 +42,38 @@ describe("a form's pinned answer editor in a window that holds several forms", (
   const wrappers: VueWrapper[] = [];
   const hosts: HTMLElement[] = [];
 
+  let questionCount: number;
+  class ControlledResizeObserver {
+    static instances: ControlledResizeObserver[] = [];
+    observe = vi.fn();
+    unobserve = vi.fn();
+    disconnect = vi.fn();
+    constructor(private notify: ResizeObserverCallback) {
+      ControlledResizeObserver.instances.push(this);
+    }
+    resize(target: Element, height: number) {
+      this.notify([{
+        target, borderBoxSize: [{ blockSize: height, inlineSize: 400 }],
+        contentRect: target.getBoundingClientRect(), contentBoxSize: [], devicePixelContentBoxSize: [],
+      }], this);
+    }
+  }
+
+  function observerFor(target: Element) {
+    const observer = ControlledResizeObserver.instances.find(o => o.observe.mock.calls.some(([el]) => el === target));
+    if (!observer) throw new Error("Missing composer observer");
+    return observer;
+  }
+
   beforeEach(() => {
+    questionCount = 1;
+    ControlledResizeObserver.instances = [];
+    vi.stubGlobal("ResizeObserver", ControlledResizeObserver);
     vi.clearAllMocks();
     vi.stubGlobal("requestAnimationFrame", (f: FrameRequestCallback) => { queueMicrotask(() => f(0)); return 1; });
     vi.stubGlobal("cancelAnimationFrame", vi.fn());
     mocks.invoke.mockImplementation(async (command: string, args: { requestId?: string }) => {
-      if (command === "popup_init") return init(args.requestId!);
+      if (command === "popup_init") return init(args.requestId!, questionCount);
       if (command === "popup_agent_resolved") return {};
       if (command === "todos_list") return [];
       if (command === "popup_update_state") return { available: false, pending: false };
@@ -123,6 +149,52 @@ describe("a form's pinned answer editor in a window that holds several forms", (
 
   const dockOf = (form: Form) => form.host.querySelector(".composer-dock") as HTMLElement;
   const dockTargetOf = (form: Form) => form.host.querySelector(".composer-dock-target") as HTMLElement;
+
+  it("reuses measured anchors, unobserves replacements and disconnects on unmount", async () => {
+    const form = await mountForm("a");
+    const anchor = form.host.querySelector<HTMLElement>(".composer-anchor")!;
+    const observer = observerFor(anchor);
+    const measure = vi.mocked(anchor.getBoundingClientRect).mockClear();
+    observer.observe.mockClear();
+    form.ctx.setComposerAnchorRef(anchor, 0);
+    expect(measure).not.toHaveBeenCalled();
+    expect(observer.observe).not.toHaveBeenCalled();
+    const replacement = document.createElement("div");
+    form.ctx.setComposerAnchorRef(replacement, 0);
+    expect(observer.unobserve).toHaveBeenCalledWith(anchor);
+    expect(observer.observe).toHaveBeenCalledWith(replacement);
+    expect(observer.disconnect).not.toHaveBeenCalled();
+    form.wrapper.unmount();
+    expect(observer.disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the last inline height when the docked anchor resizes", async () => {
+    const form = await mountForm("a");
+    const anchor = form.host.querySelector<HTMLElement>(".composer-anchor")!;
+    const observer = observerFor(anchor);
+    observer.resize(anchor, 123);
+    await settle();
+    await lookBackUp(form);
+    expect(form.ctx.composerAnchorStyle(0)).toEqual({ height: "123px" });
+    observer.resize(anchor, 32);
+    await settle();
+    expect(form.ctx.composerAnchorStyle(0)).toEqual({ height: "123px" });
+  });
+
+  it("only hands the active question to scroll-spy on an actual scroll", async () => {
+    questionCount = 2;
+    vi.stubGlobal("IntersectionObserver", class { observe() {} disconnect() {} });
+    const form = await mountForm("a");
+    expect(form.ctx.verticalMode.value).toBe(true);
+    const anchor = form.host.querySelector<HTMLElement>(".composer-anchor")!;
+    form.ctx.current.value = 0;
+    observerFor(anchor).resize(anchor, 95);
+    await settle();
+    expect(form.ctx.current.value).toBe(0);
+    form.scrollBy(10);
+    await settle();
+    expect(form.ctx.current.value).toBe(1);
+  });
 
   it("pins into its own dock when it is the only form", async () => {
     const form = await mountForm("a");

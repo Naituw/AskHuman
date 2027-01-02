@@ -5,6 +5,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -114,10 +115,35 @@ internal fun ConfirmationView(
                 }
             }
         }
-        if (confirm.detail.bodyMd.isNotBlank()) {
-            RequestMarkdown(confirm.detail.bodyMd, browser, mac, inlineAssets = browser.request.inlineAssets,
-                refs = browser.request.refs, readOnly = true)
-        } else if (confirm.detail.summary.isNotBlank()) FindText(confirm.detail.summary)
+        val summary = confirm.detail.distinctSummary
+        val body = confirm.detail.trimmedBody
+        if (summary != null || body.isNotEmpty()) {
+            if (confirm.context.isNotEmpty()) SoftDivider()
+            if (summary != null) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        stringResource(R.string.confirm_reason_label),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    SelectionContainer {
+                        InlineMarkdownText(
+                            source = summary,
+                            browser = browser,
+                            mac = mac,
+                            inlineAssets = browser.request.inlineAssets,
+                            refs = browser.request.refs,
+                            readOnly = true,
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                    }
+                }
+            }
+            if (body.isNotEmpty()) {
+                RequestMarkdown(body, browser, mac, inlineAssets = browser.request.inlineAssets,
+                    refs = browser.request.refs, readOnly = true)
+            }
+        }
         if (confirm.expiresAt > 0) ExpiryLabel(confirm.expiresAt)
     }
     GroupedListCard(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp)) {

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import "../styles/markdown-link-icons.css";
+import "../styles/agentRefs.css";
 import {
   computed,
   nextTick,
@@ -26,13 +27,22 @@ import { enhanceInlineMermaid } from "../lib/inlineMermaid";
 import {
   htmlSandboxRegister,
   htmlSandboxRelease,
+  openConsoleTarget,
   openPath,
 } from "../lib/ipc";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { effectiveColorScheme } from "../lib/theme";
+import { ensureAgentRefLogoVars } from "../lib/agentRefLogos";
+import { agentHref, agentKindLabel, bareSessionIdOf, parseAgentRefKey } from "../lib/agentRefs";
+import {
+  agentRefStates,
+  getAgentRefState,
+  resolveEffectiveAgentRef,
+  watchAgentRefs,
+} from "../lib/agentRefStates";
 import { todoRefStates, watchTodoRefs } from "../lib/todoRefStates";
 import { todoHref } from "../lib/todoRefs";
-import type { TodoRefState } from "../lib/types";
+import type { AgentKind, TodoRefState } from "../lib/types";
 import type { HtmlFindKey } from "../lib/htmlFind";
 import { attachInlineHtmlFind, type InlineHtmlFind } from "../lib/inlineHtmlFind";
 import {
@@ -62,13 +72,17 @@ const props = withDefaults(
     enableMermaid?: boolean;
     lazyMermaid?: boolean;
     remote?: boolean;
+    hostId?: string | null;
   }>(),
   {
     enableMermaid: true,
     lazyMermaid: false,
     remote: false,
+    hostId: null,
   },
 );
+
+ensureAgentRefLogoVars();
 
 const { t, locale } = useI18n();
 // With a preview panel (Popup, History) a local file named by the text opens there; without one it opens with the system.
@@ -87,6 +101,7 @@ const labels = computed(() => ({
   copiedLabel: t("common.copied"),
 }));
 const isRemote = computed(() => props.remote || !!panel?.remote?.value || !!panel?.remoteReadOnly?.value);
+const agentRefHostId = computed(() => props.hostId?.trim() || panel?.remoteHostId?.value?.trim() || "");
 const canOpenTodo = computed(() => !!panel?.activateTodo);
 const html = computed(() => renderMarkdown(props.source, {
   ...labels.value,
@@ -95,6 +110,7 @@ const html = computed(() => renderMarkdown(props.source, {
   remoteInlineAssets: isRemote.value ? panel?.remoteInlineAssets?.value ?? new Map() : undefined,
   // Views with a panel resolve todo refs against this Mac's todo store (including synced remote todos); views without one draw non-clickable chips.
   todoRefs: canOpenTodo.value ? true : "readonly",
+  agentRefs: true,
 }));
 
 function rootHeight(): number {
@@ -343,6 +359,161 @@ function applyTodoRefs(anchors = todoRefAnchors()): void {
       anchor.removeAttribute("data-todo-state");
       anchor.title = t("common.todoRef.unsynced");
     }
+  }
+}
+
+// ----- References to Agent sessions (docs/message-elements.json, `agent-ref`) -----
+function localizedAgentName(kind: AgentKind): string {
+  const key = `agents.kind.${kind}`;
+  const translated = t(key);
+  return translated === key ? agentKindLabel(kind) : translated;
+}
+
+function agentRefAnchors(): HTMLAnchorElement[] {
+  if (!root.value || !html.value.includes("data-agent-ref=")) return [];
+  return Array.from(root.value.querySelectorAll<HTMLAnchorElement>("a[data-agent-ref]"));
+}
+
+function setAgentRefClickable(
+  anchor: HTMLAnchorElement,
+  hrefValue: string | null,
+  resolvedId: string | null,
+  clickable: boolean,
+): void {
+  if (clickable && hrefValue && resolvedId) {
+    if (anchor.getAttribute("href") !== hrefValue) anchor.setAttribute("href", hrefValue);
+    anchor.setAttribute("data-agent-resolved", resolvedId);
+    anchor.removeAttribute("data-agent-unavailable");
+    anchor.classList.remove("is-unavailable");
+  } else {
+    anchor.removeAttribute("href");
+    anchor.removeAttribute("data-agent-resolved");
+    anchor.setAttribute("data-agent-unavailable", "");
+    anchor.classList.add("is-unavailable");
+  }
+}
+
+/** A click on an inline agent reference jumps to that session in the Agents Console. Never delegates to OS open_path. */
+function activateAgentRef(event: MouseEvent): boolean {
+  const anchor = eventElement(event)?.closest<HTMLAnchorElement>("a[data-agent-ref]");
+  if (!anchor) return false;
+  event.preventDefault();
+  event.stopPropagation();
+  if (anchor.hasAttribute("data-agent-unavailable") || !anchor.hasAttribute("href")) return true;
+  const bare = bareSessionIdOf(anchor.getAttribute("data-agent-resolved"));
+  if (!bare) return true;
+  if (event.detail <= 1) {
+    const targetHost = isRemote.value ? (agentRefHostId.value || null) : null;
+    if (!isRemote.value || targetHost) {
+      void openConsoleTarget(targetHost, bare).catch(() => {});
+    }
+  }
+  return true;
+}
+
+let releaseAgentRefs: (() => void) | null = null;
+
+function agentRefQueryKey(key: string): string {
+  if (!isRemote.value) return key;
+  const pinned = panel?.remoteAgentRefs?.value?.get(key);
+  return pinned?.resolvedId ? (parseAgentRefKey(pinned.resolvedId)?.key ?? key) : key;
+}
+
+/** Subscribe to live states and titles of all agent session references currently in the DOM. */
+function watchAgentRefsInDom(notify = true): void {
+  releaseAgentRefs?.();
+  releaseAgentRefs = null;
+  const anchors = agentRefAnchors();
+  if (!anchors.length) return;
+  const remoteHost = isRemote.value;
+  const host = remoteHost ? agentRefHostId.value : "";
+  if (!remoteHost || host) {
+    const ids = anchors
+      .map((anchor) => anchor.getAttribute("data-agent-ref") ?? "")
+      .filter(Boolean)
+      .map(agentRefQueryKey);
+    if (ids.length) releaseAgentRefs = watchAgentRefs(ids, remoteHost ? host : null);
+  }
+  applyAgentRefs(anchors, notify);
+}
+
+/** Apply live state dot, latest session title (with author/short-ID fallback), tooltip, and clickability. */
+function applyAgentRefs(anchors = agentRefAnchors(), notify = true): void {
+  void agentRefStates.value;
+  void locale.value;
+  const beforeHeight = notify ? rootHeight() : 0;
+  let textChanged = false;
+  const remoteRefs = panel?.remoteAgentRefs?.value;
+  const remoteHost = isRemote.value;
+  const host = remoteHost ? agentRefHostId.value : "";
+  for (const anchor of anchors) {
+    const key = anchor.getAttribute("data-agent-ref") ?? "";
+    const parsed = parseAgentRefKey(key);
+    if (!anchor.hasAttribute("data-agent-author-label")) {
+      anchor.setAttribute("data-agent-author-label", anchor.textContent ?? "");
+    }
+    const authorLabel = anchor.getAttribute("data-agent-author-label") ?? "";
+    const pinned = remoteHost ? remoteRefs?.get(key) : undefined;
+    const queryKey = pinned?.resolvedId ? (parseAgentRefKey(pinned.resolvedId)?.key ?? key) : key;
+    const live =
+      !remoteHost || host
+        ? (getAgentRefState(remoteHost ? host : null, queryKey) ??
+          getAgentRefState(remoteHost ? host : null, key))
+        : undefined;
+    const effective = resolveEffectiveAgentRef(live, pinned);
+    const kind = effective?.agentKind ?? parsed?.kind ?? null;
+    const agentName = kind ? localizedAgentName(kind) : "";
+
+    const liveTitle = effective && !effective.ambiguous ? (effective.title?.trim() ?? "") : "";
+    const displayText = liveTitle || (authorLabel.trim() ? authorLabel : (parsed?.id ?? key));
+    if (anchor.textContent !== displayText) {
+      anchor.textContent = displayText;
+      textChanged = true;
+    }
+
+    if (!effective) {
+      anchor.removeAttribute("data-agent-ambiguous");
+      anchor.classList.remove("is-ambiguous");
+      if (remoteHost && !host) {
+        setAgentRefClickable(anchor, null, null, false);
+        anchor.setAttribute("data-agent-state", "gone");
+        anchor.title = agentName
+          ? t("common.agentRef.gone", { agent: agentName })
+          : t("common.agentRef.state.gone");
+      } else {
+        anchor.removeAttribute("href");
+        anchor.removeAttribute("data-agent-resolved");
+        anchor.removeAttribute("data-agent-unavailable");
+        anchor.classList.remove("is-unavailable");
+        anchor.removeAttribute("data-agent-state");
+        if (agentName) anchor.title = agentName;
+        else anchor.removeAttribute("title");
+      }
+      continue;
+    }
+
+    if (effective.ambiguous) {
+      setAgentRefClickable(anchor, null, null, false);
+      anchor.setAttribute("data-agent-state", "gone");
+      anchor.setAttribute("data-agent-ambiguous", "");
+      anchor.classList.add("is-ambiguous");
+      anchor.title = t("common.agentRef.ambiguous");
+      continue;
+    }
+
+    anchor.removeAttribute("data-agent-ambiguous");
+    anchor.classList.remove("is-ambiguous");
+    anchor.setAttribute("data-agent-state", effective.state);
+    const bare = bareSessionIdOf(effective.resolvedId);
+    const canJump = effective.state !== "gone" && bare !== null && (!remoteHost || host.length > 0);
+    const hrefValue = parsed ? agentHref(parsed.kind, parsed.id) : null;
+    setAgentRefClickable(anchor, hrefValue, effective.resolvedId, canJump);
+    anchor.title = agentName
+      ? t(`common.agentRef.${effective.state}`, { agent: agentName })
+      : t(`common.agentRef.state.${effective.state}`);
+  }
+  if (notify && textChanged) {
+    announceUpdate(rootHeight() - beforeHeight);
   }
 }
 
@@ -889,6 +1060,7 @@ async function hydrateMermaid(forceReset = false): Promise<void> {
   else hydrateRemoteInlineElements(element);
   applyActiveLinks();
   watchTodoRefsInDom();
+  watchAgentRefsInDom(false);
   if (props.enableMermaid) {
     embedCleanups.push(enhanceInlineMermaid(element, {
       t, announceUpdate, activateBlock: panel?.activateBlock, lazy: props.lazyMermaid,
@@ -904,6 +1076,7 @@ function onRootClick(event: MouseEvent): void {
     return;
   }
   if (activateTodoRef(event)) return;
+  if (activateAgentRef(event)) return;
   if (activateLocal(event, event, localImageAt(event) ?? localLinkAt(event))) return;
   if (openLocalImage(event)) return;
   if (handleCodeCopyClick(event)) return;
@@ -912,6 +1085,7 @@ function onRootClick(event: MouseEvent): void {
 
 onMounted(() => {
   mounted.value = true;
+  ensureAgentRefLogoVars();
   void hydrateMermaid();
 });
 
@@ -946,6 +1120,16 @@ watch(
   { flush: "post" },
 );
 watch(
+  [agentRefStates, locale],
+  () => { if (mounted.value) applyAgentRefs(); },
+  { flush: "post" },
+);
+watch(
+  [agentRefHostId, isRemote, () => panel?.remoteAgentRefs?.value],
+  () => { if (mounted.value) watchAgentRefsInDom(); },
+  { flush: "post" },
+);
+watch(
   [() => panel?.activeBlockId?.value, () => panel?.attachmentAnnotations?.activeHtmlTool.value],
   applyActiveBlock,
   { flush: "post" },
@@ -955,6 +1139,8 @@ onBeforeUnmount(() => {
   mounted.value = false;
   releaseTodoRefs?.();
   releaseTodoRefs = null;
+  releaseAgentRefs?.();
+  releaseAgentRefs = null;
   wideBlockCleanup?.();
   imageCleanup?.();
   imageCleanup = null;

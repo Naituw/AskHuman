@@ -37,12 +37,10 @@ export default {
         agents: "Agents",
         behavior: "行为",
         remote: "远程控制",
-        labs: "实验室",
         about: "关于与更新",
         ios: "多设备互联",
         tasks: "Agent 任务",
         channelAttention: "有渠道配置不完整或出现故障",
-        updateAvailable: "有新版本",
         updateShort: "可更新",
       },
       search: {
@@ -55,9 +53,6 @@ export default {
       breadcrumb: "当前位置",
       saved: "已自动保存",
       advanced: "高级选项",
-      common: {
-        experimental: "实验",
-      },
       overview: {
         pending: "待处理",
         allGood: "一切正常",
@@ -112,7 +107,7 @@ export default {
         pushTimingLinkTip: "未离开时，使用「多设备互联」中设置的等待时间。离开期间，取两处设置中较短的一个。",
       },
       agents: {
-        behaviorDesc: "默认协作风格、Agent 留言与会话标题",
+        behaviorDesc: "默认协作风格、Agent 留言、会话标题与 Agent 协作",
       },
       agent: {
         integration: "集成",
@@ -150,9 +145,6 @@ export default {
       brief: {
         daemonLocked: "Agent 任务开启期间固定为常驻",
       },
-      labs: {
-        features: "可试用的功能",
-      },
       about: {
         tagline: "版本 {version}",
         update: "版本与更新",
@@ -160,7 +152,6 @@ export default {
       },
     },
     experimental: {
-      enableLabel: "实验性功能",
       todoSync: {
         title: "待办存储",
         desc: "默认仅保存在这台 Mac。选择「iCloud 同步」后，同一 Apple ID 下的 Mac 共享所有项目的待办与执行历史；本机文件仍是工作副本，离线时不受影响。每台 Mac 需要单独开启。",
@@ -220,8 +211,6 @@ export default {
       daemonLifecycleKeepalive: "常驻",
       daemonLifecycleHint:
         "选择「按需启动」时，后台服务在 Agent 开始活动或提问时启动，空闲一段时间后自动退出。选择「常驻」时，后台服务保持运行，随时接收 IM 消息，并在系统支持时自动启动。这会持续占用少量系统资源。多台设备同时使用时，建议为各设备配置不同的 IM 机器人。",
-      daemonLifecycleLockedByTasks:
-        "已被「允许从手机 / IM 创建 Agent 任务」固定为常驻；取消允许后，可改回「按需启动」。",
     },
     permissionRules: {
       title: "Codex 对话授权",
@@ -387,9 +376,9 @@ export default {
       manualLifecycleHint:
         "手动集成不含生命周期追踪（Agent 状态、插话、任务启动）。",
       antigravityScope:
-        "AskHuman 以 Antigravity 插件的形式安装（规则、MCP 与生命周期 Hook），由 App 与 agy 共用，可在 Antigravity 中整体停用。App 默认沙箱内的 CLI 方式无法访问 AskHuman，且 agy 的 run_command 会在 10 秒后将阻塞调用转入后台，推荐使用 MCP。",
+        "AskHuman 以 Antigravity 插件的形式安装规则与生命周期 Hook（由 App 与 agy 共用），MCP 模式同时在全局 ~/.gemini/config/mcp_config.json 注册 askhuman_mcp server；在 Antigravity 中停用插件仅停止规则与 Hook，不会移除全局 MCP 条目。App 默认沙箱内的 CLI 方式无法访问 AskHuman，且 agy 的 run_command 会在 10 秒后将阻塞调用转入后台，推荐使用 MCP。",
       antigravityPluginDisabled:
-        "该插件在 Antigravity 中已停用，其 Hook 与 MCP 不会运行。请在 Antigravity 中重新启用。",
+        "该插件在 Antigravity 中已停用，其规则与 Hook 不会运行（全局 MCP 配置 askhuman_mcp 独立生效）。请在 Antigravity 中重新启用。",
       antigravityGrantHint:
         "首次 MCP 调用会请求授权：在 Antigravity App 中选择「始终允许」（或在 Settings → Permissions → MCP tools 中添加 askhuman_mcp/*）；在 agy CLI 中运行 /permissions，或在 ~/.gemini/antigravity-cli/settings.json 的 permissions.allow 中添加 \"mcp(askhuman_mcp/*)\"（显式 deny/ask 规则或 toolPermission: \"strict\" 优先级更高）。",
       antigravityProfileGrantHint:
@@ -411,7 +400,7 @@ export default {
       profiles: {
         title: "额外配置目录",
         hint: "将当前集成模式与能力开关同步到其他自定义配置目录（例如自定义 CODEX_HOME、CLAUDE_CONFIG_DIR、GROK_HOME、PI_CODING_AGENT_DIR 或 CURSOR_CONFIG_DIR）。",
-        antigravityHint: "将相同的 AskHuman 插件同步到额外的隔离 Antigravity 目录（如外部宿主为各 provider 创建的隔离登录目录）。自动发现的目录不会被自动写入，需手动勾选启用后才会同步。",
+        antigravityHint: "将相同的 AskHuman 插件与（MCP 模式下的）mcp_config.json 条目同步到额外的隔离 Antigravity 目录（如外部宿主为各 provider 创建的隔离登录目录）。自动发现的目录不会被自动写入，需手动勾选启用后才会同步。",
         addButton: "+ 添加目录",
         discoveredBadge: "新发现",
         enableAction: "启用",
@@ -1023,8 +1012,8 @@ export default {
       title: "回复历史",
       limit: "保留条数",
       limitHint:
-        "跨所有项目保留的回复条数上限。设为 0 则停止新增记录，并清理已有记录。",
-      overLimit: "已有日志超过该条数，将在下次调用 AskHuman 时清理。",
+        "跨所有项目保留的回复条数上限（超出后分批自动裁剪）。设为 0 则停止新增记录，并清理已有记录。",
+      overLimit: "已有日志超过该条数，后续记录会分批自动清理，也可以立即清理。",
       cleanNow: "立即清理",
       todoLimit: "待办历史保留条数",
       todoLimitHint:
@@ -1039,8 +1028,6 @@ export default {
       full: "菜单最多显示 {max} 条",
       restore: "恢复默认",
       drag: "拖动排序",
-      moveUp: "上移",
-      moveDown: "下移",
       remove: "删除",
     },
     away: {
@@ -1063,7 +1050,7 @@ export default {
       title: "Agent 协作",
       desc: "允许一个 Agent 通过 AskHuman 查看、联络、创建或监督其他 Agent。",
       enabled: "启用 Agent 协作",
-      enabledDesc: "默认关闭。关闭时，Agent 间协作的 CLI/MCP 命令及控制台托管入口均不可见且不可调用。",
+      enabledDesc: "默认开启。关闭时，Agent 间协作的 CLI/MCP 命令及控制台托管入口均不可见且不可调用。",
       defaultPolicy: "默认策略",
       defaultPolicyDesc: "七种 Agent 统一沿用此策略，可在各 Agent 页面单独覆写。",
       adoptPolicy: "接管监督权",
@@ -1097,7 +1084,7 @@ export default {
       rexOptimizeTitle: "优化 Rex 标签页布局",
       rexOptimizeTip: "开启时，Rex 内的子会话留在同一标签页（1 个右侧分屏，2 个及以上自动收纳为右侧子会话列表 + 单个详情槽，零浮层遮挡）；关闭时，一律在新的 Rex 标签页中打开。",
       agentCallTitle: "被其他 Agent 调用",
-      agentCallTip: "其他 Agent 启动或唤醒此 Agent 时的策略。选「默认」将沿用实验室的全局设置（当前：{policy}）。",
+      agentCallTip: "其他 Agent 启动或唤醒此 Agent 时的策略。选「默认」将沿用「Agents › 行为」中的全局设置（当前：{policy}）。",
     },
     sessionTitle: {
       title: "会话标题",
@@ -1294,6 +1281,9 @@ export default {
       dimNote: "灰色项尚未配置或接入，完成配置后即可使用。",
       later: "暂不允许",
       enable: "允许",
+      rexTitle: "使用 Rex 运行终端任务",
+      rexDetected: "已检测到 Rex",
+      rexDesc: "检测到本机已安装 Rex。开启后，终端类 Agent 任务将优先在 Rex 中运行，替代系统默认终端；之后可在设置中随时切换。",
       reasons: {
         binary: "未找到 {command} 命令，请先安装 {label} 的命令行工具",
         lifecycle: "AskHuman 的生命周期追踪尚未安装或需要更新（请在「设置 → Agents」中处理）",
@@ -1337,7 +1327,6 @@ export default {
     done: {
       title: "设置完成",
       lead: "请核对已完成的配置。后台与启动方式的选择将在点击「完成」时保存。",
-      summaryTitle: "已配置",
       agents: "接入的 Agent",
       channels: "远程回答渠道",
       noneYet: "暂无",
@@ -1361,6 +1350,7 @@ export default {
       tasksOn: "已允许",
       tasksOnNoChannel: "已允许 · 配置手机 App 或 IM 渠道后即可使用",
       tasksOff: "未允许",
+      tasksTerminalRex: "终端：Rex",
       tasksEnable: "允许",
       tasksChange: "更改",
       nextTitle: "使用方式",
@@ -1753,8 +1743,6 @@ export default {
     goAnswer: "去回答",
     observation: {
       thinking: "思考",
-      expand: "展开",
-      collapse: "收起",
       fragment: "末尾片段",
       newContent: "有新内容",
     },
@@ -2026,7 +2014,6 @@ export default {
     modelLabel: "模型",
     modelDefault: "默认",
     agentOwnSetting: "Agent 自己的设置",
-    defaultMeans: "默认使用：{model}",
     modelsUnavailable: "未能读取模型清单，将沿用 Agent 默认模型。",
     searchModels: "搜索模型名称或 ID…",
     effortLabel: "思考强度",
@@ -2051,9 +2038,6 @@ export default {
       skillUnavailable: "有已选 Skill 已不可用，请刷新列表并移除不可用项。",
       markInvalid: "目标设备不接受这个任务的标记，请检查标记的符号和标签。",
     },
-    cursorModelLabel: "Cursor 模型",
-    cursorModelDefault: "沿用 Cursor 默认",
-    cursorModelsUnavailable: "未能读取 Cursor 的模型清单，只能使用 Cursor 的默认模型。",
     cursorMaxRequiredMark: "需要 Max",
     cursorMaxNotRequiredMark: "不需要 Max",
     cursorMaxUnknownMark: "未知",

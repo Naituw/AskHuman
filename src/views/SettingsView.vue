@@ -10,7 +10,7 @@ import { applyLanguage, widenLocaleToFull } from "../i18n";
 import { getSettingsFast, getSettingsSecretPresence } from "../lib/ipc";
 import { isMac } from "../lib/platform";
 import { applyTheme } from "../lib/theme";
-import type { AgentId, ThemeMode, UiLanguage } from "../lib/types";
+import type { AgentId, DaemonLifecycleMode, ThemeMode, UiLanguage } from "../lib/types";
 import { createSettingsContext } from "./settings/context";
 import { resolveSettingsTarget, routeAddress, type SettingsRoute } from "./settings/nav";
 import { mountLoads } from "./settings/pageData";
@@ -63,9 +63,9 @@ const pages = {
   AwayPage: lazyPage(() => import("./settings/pages/AwayPage.vue")),
   GeneralPage: lazyPage(() => import("./settings/pages/GeneralPage.vue")),
   PreferenceSyncPage: lazyPage(() => import("./settings/pages/PreferenceSyncPage.vue")),
+  TodoSyncPage: lazyPage(() => import("./settings/pages/TodoSyncPage.vue")),
   ImChannelPage: lazyPage(() => import("./settings/pages/ImChannelPage.vue")),
   IosPage: lazyPage(() => import("./settings/pages/IosPage.vue")),
-  LabsPage: lazyPage(() => import("./settings/pages/LabsPage.vue")),
   OverviewPage: lazyPage(() => import("./settings/pages/OverviewPage.vue")),
   PopupPage: lazyPage(() => import("./settings/pages/PopupPage.vue")),
   RemoteHubPage: lazyPage(() => import("./settings/pages/RemoteHubPage.vue")),
@@ -77,7 +77,9 @@ function pageFor({ page, child }: SettingsRoute) {
     case "overview":
       return pages.OverviewPage;
     case "general":
-      return child ? pages.PreferenceSyncPage : pages.GeneralPage;
+      if (child === "preference-sync") return pages.PreferenceSyncPage;
+      if (child === "todo-sync") return pages.TodoSyncPage;
+      return pages.GeneralPage;
     case "popup":
       return pages.PopupPage;
     case "away":
@@ -91,8 +93,6 @@ function pageFor({ page, child }: SettingsRoute) {
       if (child === "ios") return pages.IosPage;
       if (child === "tasks") return pages.TasksPage;
       return pages.ImChannelPage;
-    case "labs":
-      return pages.LabsPage;
     case "about":
       return pages.AboutPage;
   }
@@ -243,16 +243,20 @@ onMounted(async () => {
     ctx.acceptPreferences(e.payload);
   });
   if (disposed) { unlistenPreferences(); return; }
-  unlistenSettings = await listen<{ theme?: ThemeMode; language?: UiLanguage; newWindowDesign?: boolean }>("settings-updated", (e) => {
-    const { newWindowDesign } = e.payload;
+  unlistenSettings = await listen<{
+    theme?: ThemeMode;
+    language?: UiLanguage;
+    newWindowDesign?: boolean;
+    daemonLifecycle?: DaemonLifecycleMode;
+  }>("settings-updated", (e) => {
+    const { newWindowDesign, language, theme, daemonLifecycle } = e.payload;
     if (typeof newWindowDesign === "boolean") ctx.acceptWindowDesign(newWindowDesign);
-    if (e.payload.language) {
-      if (!initial) applyLanguage(e.payload.language);
-      ctx.acceptPreferences({ "general.language": e.payload.language });
-    }
-    if (typeof e.payload.theme === "string") {
-      if (!initial) applyTheme(e.payload.theme);
-      ctx.acceptPreferences({ "general.theme": e.payload.theme });
+    if (language) ctx.acceptPreferences({ "general.language": language });
+    if (theme) ctx.acceptPreferences({ "general.theme": theme });
+    if (daemonLifecycle) ctx.acceptPreferences({ "general.daemonLifecycle": daemonLifecycle });
+    if (!initial && config.value) {
+      if (language) applyLanguage(config.value.general.language);
+      if (theme) applyTheme(config.value.general.theme);
     }
   });
   if (disposed) { unlistenSettings(); return; }
@@ -297,6 +301,10 @@ onMounted(async () => {
           <div v-if="presenceFailed" role="alert" data-testid="secret-presence-error">
             {{ $t("popup.settingsPanel.loadError") }}
             <button class="btn" type="button" @click="loadSecretPresence">{{ $t("popup.settingsPanel.retry") }}</button>
+          </div>
+          <div v-if="!embedded && ctx.saveError.value" role="alert" data-testid="settings-save-error">
+            {{ ctx.saveError.value }}
+            <button class="btn" type="button" @click="ctx.persist()">{{ $t("popup.settingsPanel.retry") }}</button>
           </div>
           <SettingsSearchResults v-if="showResults" />
           <component :is="page" v-else :key="routeAddress(route)" @vue:mounted="onPageMounted" />

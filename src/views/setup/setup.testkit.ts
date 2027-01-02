@@ -1,6 +1,7 @@
 // Data builders for the setup wizard's tests: an Agent row, the settings payload the wizard loads,
 // the setup status and the per-channel status rows. Plain data only; each test file owns its mocks.
 import type {
+  AgentTaskTerminal,
   AppConfig,
   SecretsPresent,
   SettingsPayload,
@@ -75,6 +76,7 @@ interface ConfigOptions {
   menuBarIcon?: string;
   daemonLifecycle?: string;
   agentTasks?: boolean;
+  agentTasksTerminal?: AgentTaskTerminal;
   /** The iOS app channel is on (it is set up in Settings, not in the wizard). */
   ios?: boolean;
   /** The broker the iOS channel was set up with (the password is `secretsPresent.iosBrokerPassword`). */
@@ -105,7 +107,10 @@ export function config(opts: ConfigOptions = {}): AppConfig {
         password: "",
       },
     },
-    agentTasks: { enabled: opts.agentTasks ?? false },
+    agentTasks: {
+      enabled: opts.agentTasks ?? false,
+      terminal: opts.agentTasksTerminal ?? "system",
+    },
     experimental: { enabled: false },
   } as unknown as AppConfig;
 }

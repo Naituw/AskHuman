@@ -312,6 +312,7 @@ struct SessionRequestPage: View {
                 annotations: host, onSettled: { settled(item) }
             )
             .todoLinks(macId: item.macId, refs: item.view?.refs ?? [])
+            .agentLinks(macId: item.macId, refs: item.view?.refs ?? [])
             .transition(cardTransition)
         } else {
             NoteVisitCard(
@@ -323,6 +324,7 @@ struct SessionRequestPage: View {
                 receive: { send(item, action: .received) }, settled: { settled(item) }
             )
             .todoLinks(macId: item.macId, refs: item.view?.refs ?? [])
+            .agentLinks(macId: item.macId, refs: item.view?.refs ?? [])
             .transition(cardTransition)
             .onChange(of: item.noteReplyRejection) { _, rejection in
                 if rejection == .needsWake, visit.isLast, !store.notePageBusy, wake == nil {

@@ -110,6 +110,123 @@ fn read_now(job: &NewJob) -> String {
     read_job_output(&job.dir, OutputReadMode::Incremental).text
 }
 
+/// Deterministic kernel FIFO gate so handback tests never race a wall-clock `sleep` against
+/// process startup under heavy parallel test load, with bounded failsafes against hangs.
+struct FifoGate {
+    path: PathBuf,
+    released: bool,
+    cancel_tx: Option<std::sync::mpsc::Sender<()>>,
+    watchdog: Option<std::thread::JoinHandle<()>>,
+}
+
+impl FifoGate {
+    fn new(dir: &std::path::Path, name: &str) -> Self {
+        let path = dir.join(name);
+        let c_path = std::ffi::CString::new(path.to_str().expect("UTF-8 fifo path")).unwrap();
+        let rc = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+        assert_eq!(rc, 0, "mkfifo failed: {}", std::io::Error::last_os_error());
+        let (cancel_tx, cancel_rx) = std::sync::mpsc::channel();
+        let watch_path = path.clone();
+        let watchdog = std::thread::spawn(move || {
+            if !matches!(
+                cancel_rx.recv_timeout(Duration::from_secs(15)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ) {
+                return;
+            }
+            let deadline = Instant::now() + Duration::from_secs(15);
+            // Retry only ENXIO/EINTR until `cat '<fifo>'` arrives, bounded so a deleted FIFO exits.
+            while Instant::now() < deadline {
+                if !matches!(Self::try_open_nonblock(&watch_path), Ok(false)) {
+                    return;
+                }
+                if !matches!(
+                    cancel_rx.recv_timeout(Duration::from_millis(50)),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    return;
+                }
+            }
+        });
+        Self {
+            path,
+            released: false,
+            cancel_tx: Some(cancel_tx),
+            watchdog: Some(watchdog),
+        }
+    }
+
+    fn try_open_nonblock(path: &std::path::Path) -> Result<bool, std::io::Error> {
+        use std::os::unix::fs::OpenOptionsExt;
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+        {
+            Ok(_) => Ok(true),
+            Err(err)
+                if err.raw_os_error() == Some(libc::ENXIO)
+                    || err.kind() == std::io::ErrorKind::Interrupted =>
+            {
+                Ok(false)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    fn path_str(&self) -> &str {
+        self.path.to_str().expect("UTF-8 fifo path")
+    }
+
+    fn stop_watchdog(&mut self) {
+        if let Some(tx) = self.cancel_tx.take() {
+            let _ = tx.send(());
+        }
+        if let Some(handle) = self.watchdog.take() {
+            let _ = handle.join();
+        }
+    }
+
+    fn release(&mut self) {
+        if self.released {
+            return;
+        }
+        self.released = true;
+        self.stop_watchdog();
+        // Bounded non-blocking rendezvous so a killed reader or deleted FIFO cannot hang the test.
+        let mut open_err = None;
+        let unblocked = wait_until(Duration::from_secs(5), || {
+            match Self::try_open_nonblock(&self.path) {
+                Ok(opened) => opened,
+                Err(err) => {
+                    open_err = Some(err);
+                    true
+                }
+            }
+        });
+        if let Some(err) = open_err {
+            panic!(
+                "failed to open handback FIFO {}: {err}",
+                self.path.display()
+            );
+        }
+        assert!(
+            unblocked,
+            "no reader opened handback FIFO {}",
+            self.path.display()
+        );
+    }
+}
+
+impl Drop for FifoGate {
+    fn drop(&mut self) {
+        self.stop_watchdog();
+        if !self.released {
+            let _ = Self::try_open_nonblock(&self.path);
+        }
+    }
+}
+
 // ===== Native against rewritten =====
 
 const CORPUS: &[&str] = &[
@@ -627,7 +744,12 @@ fn a_job_that_outlives_its_deadline_is_handed_back_and_keeps_running() {
 #[test]
 fn what_was_forwarded_before_the_handback_is_exactly_where_the_read_cursors_start() {
     let lab = Lab::new();
-    let (run, job) = lab.rewritten("seq 1 50000; echo e >&2; sleep 2; echo tail", 1_000);
+    let mut gate = FifoGate::new(lab.shell.home(), "cursors.fifo");
+    let command = format!(
+        "seq 1 50000; echo e >&2; cat '{}'; echo tail",
+        gate.path_str()
+    );
+    let (run, job) = lab.rewritten(&command, 1_000);
     let out = run.stdout();
     let (forwarded, notice) = split_notice(&out);
     assert!(notice.is_some());
@@ -641,6 +763,7 @@ fn what_was_forwarded_before_the_handback_is_exactly_where_the_read_cursors_star
         std::fs::read_to_string(job.dir.join(STDERR_CURSOR_FILE)).unwrap(),
         run.stderr().len().to_string()
     );
+    gate.release();
     assert!(wait_until(Duration::from_secs(10), || job_state(&job)
         != JobLifecycleState::Running));
     assert_eq!(read_now(&job), "tail\n");
@@ -649,7 +772,11 @@ fn what_was_forwarded_before_the_handback_is_exactly_where_the_read_cursors_star
 #[test]
 fn the_two_streams_of_a_handed_back_job_are_read_under_headings() {
     let lab = Lab::new();
-    let (_run, job) = lab.rewritten("sleep 1.5; echo to-out; echo to-err >&2", 500);
+    let mut gate = FifoGate::new(lab.shell.home(), "two-streams.fifo");
+    let command = format!("cat '{}'; echo to-out; echo to-err >&2", gate.path_str());
+    let (run, job) = lab.rewritten(&command, 500);
+    assert!(split_notice(&run.stdout()).1.is_some());
+    gate.release();
     assert!(wait_until(Duration::from_secs(10), || job_state(&job)
         != JobLifecycleState::Running));
     let all = read_job_output(&job.dir, OutputReadMode::All).text;
@@ -665,7 +792,11 @@ fn the_two_streams_of_a_handed_back_job_are_read_under_headings() {
 #[test]
 fn a_job_with_only_one_stream_reads_without_headings() {
     let lab = Lab::new();
-    let (_run, job) = lab.rewritten("sleep 1; echo only-out", 400);
+    let mut gate = FifoGate::new(lab.shell.home(), "one-stream.fifo");
+    let command = format!("cat '{}'; echo only-out", gate.path_str());
+    let (run, job) = lab.rewritten(&command, 400);
+    assert!(split_notice(&run.stdout()).1.is_some());
+    gate.release();
     assert!(wait_until(Duration::from_secs(10), || job_state(&job)
         != JobLifecycleState::Running));
     assert_eq!(read_now(&job), "only-out\n");
@@ -741,8 +872,12 @@ fn a_job_that_ends_around_its_deadline_is_never_lost_or_shown_twice() {
 #[test]
 fn a_status_never_reaches_cursor_as_a_failure_when_the_job_fails_after_the_handback() {
     let lab = Lab::new();
-    let (run, job) = lab.rewritten("sleep 1; sh -c 'exit 3'", 400);
+    let mut gate = FifoGate::new(lab.shell.home(), "fail-after.fifo");
+    let command = format!("cat '{}'; sh -c 'exit 3'", gate.path_str());
+    let (run, job) = lab.rewritten(&command, 400);
     assert_eq!(run.exit_code(), 0);
+    assert!(split_notice(&run.stdout()).1.is_some());
+    gate.release();
     assert!(wait_until(Duration::from_secs(10), || job_state(&job)
         != JobLifecycleState::Running));
     let (state, exit, _) = inspect_job_state(&job.dir, &job_meta(&job));

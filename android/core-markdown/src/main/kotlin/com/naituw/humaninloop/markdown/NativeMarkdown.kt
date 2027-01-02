@@ -418,8 +418,21 @@ private class InlineParser(private val source: String) {
         }
         val image = openings.last().marker == "!["
         val label = close()
-        nodes.add(if (image) MarkdownInline.Image(href, label.plainText) else MarkdownInline.Link(href, label))
+        nodes.add(if (image) MarkdownInline.Image(href, label.plainText) else linkNode(href, label))
         at = end + 1
+    }
+
+    private fun linkNode(href: String, label: Inlines, autolink: Boolean = false): MarkdownInline.Link {
+        val agentTarget = AgentRefs.parseHref(href)
+        if (agentTarget != null) {
+            val resolvedLabel = if (autolink || label.plainText.isBlank()) {
+                listOf(MarkdownInline.Text(AgentRefs.kindLabel(agentTarget.kind)))
+            } else {
+                label
+            }
+            return MarkdownInline.Link(href, resolvedLabel)
+        }
+        return MarkdownInline.Link(href, label)
     }
 
     private fun destinationEnd(): Int? {
@@ -443,7 +456,7 @@ private class InlineParser(private val source: String) {
         if (url != null) {
             flush()
             val href = url.groupValues[1]
-            nodes.add(MarkdownInline.Link(href, listOf(MarkdownInline.Text(href))))
+            nodes.add(linkNode(href, listOf(MarkdownInline.Text(href)), autolink = true))
             at += url.value.length
             return
         }

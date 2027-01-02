@@ -97,6 +97,26 @@ struct RootView: View {
                 guard let links else { return }
                 TodoRefPresenter.show(macId: macId, todoId: todoId, store: store, links: links, launch: launch)
             }
+            // An inline Agent reference navigates directly to `AgentDetailScreen` on the Agents tab (docs/specs/agent-refs.md).
+            links.onAgent = { [store] macId, agentKey in
+                let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                let window = scenes.flatMap(\.windows).first(where: \.isKeyWindow) ?? scenes.first?.windows.first
+                if let root = window?.rootViewController, root.presentedViewController != nil {
+                    root.dismiss(animated: true) {
+                        store.openAgent(macId: macId, agentKey: agentKey)
+                    }
+                } else {
+                    store.openAgent(macId: macId, agentKey: agentKey)
+                }
+            }
+            links.onAgentUnavailable = { [store] ambiguous in
+                store.show(Banner(
+                    kind: .info,
+                    title: ambiguous
+                        ? String(localized: "Ambiguous session reference")
+                        : String(localized: "Session not found")
+                ))
+            }
         }
         .alert("Pairings from a previous install", isPresented: $askAboutLeftovers) {
             Button("Keep them") {}

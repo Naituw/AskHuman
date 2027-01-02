@@ -36,6 +36,11 @@ impl<T: Transport<RoleServer>> Transport<RoleServer> for LegacyDiscoveryTranspor
         loop {
             let message = self.inner.receive().await?;
             if self.awaiting_initialize {
+                // A client can announce workspace roots while probing. rmcp expects a
+                // request here, and pre-init notifications have no session to act on.
+                if matches!(message, ClientJsonRpcMessage::Notification(_)) {
+                    continue;
+                }
                 if let ClientJsonRpcMessage::Request(request) = &message {
                     if matches!(request.request, ClientRequest::DiscoverRequest(_)) {
                         // MCP 2026-07-28 stdio probing permits an error to trigger the
@@ -68,12 +73,34 @@ impl<T: Transport<RoleServer>> Transport<RoleServer> for LegacyDiscoveryTranspor
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rmcp::{transport::IntoTransport, ServiceExt};
+    use rmcp::{model::ClientNotification, transport::IntoTransport, ServiceExt};
     use serde_json::{json, Value};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+    fn discover(id: Value) -> Value {
+        json!({"jsonrpc":"2.0","id":id,"method":"server/discover","params":{"_meta":{
+            "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+            "io.modelcontextprotocol/clientInfo":{"name":"discovery-test","version":"0"},
+            "io.modelcontextprotocol/clientCapabilities":{
+                "elicitation":{"form":{},"url":{}},"roots":{"listChanged":true}
+            }
+        }}})
+    }
+
+    fn roots_changed() -> Value {
+        json!({"jsonrpc":"2.0","method":"notifications/roots/list_changed","params":{}})
+    }
+
+    fn initialize(version: &str) -> Value {
+        json!({"jsonrpc":"2.0","id":2,"method":"initialize","params":{
+            "protocolVersion":version,"capabilities":{
+                "elicitation":{"form":{},"url":{}},"roots":{"listChanged":true}
+            },
+            "clientInfo":{"name":"discovery-test","version":"0"}}})
+    }
+
     async fn handshake_and_list(
-        probe: bool,
+        prelude: &[Value],
         requested_version: &str,
         negotiated_version: &str,
         collaboration: bool,
@@ -92,26 +119,26 @@ mod tests {
         });
         let (read, mut write) = tokio::io::split(client_io);
         let mut reader = BufReader::new(read);
-        if probe {
-            // Retry probes and both JSON-RPC ID forms must preserve the same connection.
-            for id in [json!(1), json!("retry")] {
-                let request = json!({"jsonrpc":"2.0","id":id,"method":"server/discover",
-                    "params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}});
-                write
-                    .write_all(format!("{request}\n").as_bytes())
-                    .await
-                    .unwrap();
-                let mut line = String::new();
-                reader.read_line(&mut line).await.unwrap();
-                let reply: Value = serde_json::from_str(&line).unwrap();
-                assert_eq!(reply["id"], id);
+        // Pipeline the entire prelude before reading the discovery reply, as agy does.
+        for message in prelude {
+            write
+                .write_all(format!("{message}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+        for request in prelude.iter().filter(|msg| msg.get("id").is_some()) {
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            let reply: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(reply["id"], request["id"]);
+            if request["method"] == "ping" {
+                assert_eq!(reply["result"], json!({}));
+            } else {
                 assert_eq!(reply["error"]["code"], -32601);
                 assert!(reply.get("result").is_none());
             }
         }
-        let request = json!({"jsonrpc":"2.0","id":2,"method":"initialize","params":{
-            "protocolVersion":requested_version,"capabilities":{},
-            "clientInfo":{"name":"discovery-test","version":"0"}}});
+        let request = initialize(requested_version);
         write
             .write_all(format!("{request}\n").as_bytes())
             .await
@@ -144,7 +171,12 @@ mod tests {
     async fn discovery_probe_falls_back_to_real_sdk_handshake() {
         tokio::time::timeout(
             std::time::Duration::from_secs(3),
-            handshake_and_list(true, "2025-11-25", "2025-11-25", true),
+            handshake_and_list(
+                &[discover(json!(1)), discover(json!("retry"))],
+                "2025-11-25",
+                "2025-11-25",
+                true,
+            ),
         )
         .await
         .unwrap();
@@ -154,7 +186,7 @@ mod tests {
     async fn discovery_omits_agents_when_collaboration_is_disabled() {
         tokio::time::timeout(
             std::time::Duration::from_secs(3),
-            handshake_and_list(true, "2025-11-25", "2025-11-25", false),
+            handshake_and_list(&[discover(json!(1))], "2025-11-25", "2025-11-25", false),
         )
         .await
         .unwrap();
@@ -165,7 +197,7 @@ mod tests {
         for version in ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"] {
             tokio::time::timeout(
                 std::time::Duration::from_secs(3),
-                handshake_and_list(false, version, version, true),
+                handshake_and_list(&[], version, version, true),
             )
             .await
             .unwrap();
@@ -176,9 +208,94 @@ mod tests {
     async fn newer_initialize_version_negotiates_the_existing_lifecycle() {
         tokio::time::timeout(
             std::time::Duration::from_secs(3),
-            handshake_and_list(false, "2026-07-28", "2025-11-25", true),
+            handshake_and_list(&[], "2026-07-28", "2025-11-25", true),
         )
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn roots_change_pipelined_with_discovery_preserves_handshake() {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            handshake_and_list(
+                &[discover(json!(1)), roots_changed()],
+                "2025-11-25",
+                "2025-11-25",
+                true,
+            ),
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn early_notification_without_discovery_preserves_handshake() {
+        handshake_and_list(&[roots_changed()], "2025-11-25", "2025-11-25", true).await;
+    }
+
+    #[tokio::test]
+    async fn early_notifications_and_ping_leave_discovery_active() {
+        let prelude = [
+            json!({"jsonrpc":"2.0","id":0,"method":"ping"}),
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":42}}),
+            json!({"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":1,"progress":1}}),
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            discover(json!(1)),
+        ];
+        tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            handshake_and_list(&prelude, "2025-11-25", "2025-11-25", true),
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn only_notifications_after_initialize_are_forwarded() {
+        let (server, mut client) = tokio::io::duplex(4096);
+        let mut transport = LegacyDiscoveryTransport::new(server.into_transport());
+        let init = initialize("2025-11-25");
+        let roots = roots_changed();
+        client
+            .write_all(format!("{roots}\n{init}\n{roots}\n").as_bytes())
+            .await
+            .unwrap();
+        client.shutdown().await.unwrap();
+        assert!(matches!(
+            transport.receive().await,
+            Some(ClientJsonRpcMessage::Request(request))
+                if matches!(request.request, ClientRequest::InitializeRequest(_))
+        ));
+        assert!(matches!(
+            transport.receive().await,
+            Some(ClientJsonRpcMessage::Notification(notification))
+                if matches!(notification.notification, ClientNotification::RootsListChangedNotification(_))
+        ));
+        assert!(transport.receive().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn pre_initialize_responses_and_errors_still_fail_the_handshake() {
+        for message in [
+            json!({"jsonrpc":"2.0","id":1,"result":{}}),
+            json!({"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"missing"}}),
+        ] {
+            let (server, mut client) = tokio::io::duplex(4096);
+            client
+                .write_all(format!("{message}\n").as_bytes())
+                .await
+                .unwrap();
+            client.shutdown().await.unwrap();
+            let result = super::super::ask::AskServer::new()
+                .serve(LegacyDiscoveryTransport::new(server.into_transport()))
+                .await;
+            let Err(rmcp::service::ServerInitializeError::ExpectedInitializeRequest(Some(actual))) =
+                result
+            else {
+                panic!("expected rmcp to reject a pre-initialize response or error");
+            };
+            assert_eq!(serde_json::to_value(actual).unwrap(), message);
+        }
     }
 }

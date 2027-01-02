@@ -1000,7 +1000,7 @@ async fn a_remote_request_the_user_was_shown_is_kept_when_another_device_answers
     testutil::throwaway_home();
     let dir = tempfile::tempdir().unwrap();
     let state = super::super::test_state(dir.path());
-    state.config.lock().unwrap().general.history_limit = 50;
+    state.config.lock().unwrap().general.history_limit = Some(50);
     let h = host(&state);
     shown_mirror(&state, "a", "r1");
     let outcome = ended("r1", "answeredElsewhere", false, Some("iPhone 15"));
@@ -1045,7 +1045,7 @@ async fn a_remote_request_this_mac_won_is_kept_with_the_answer_it_sent() {
     testutil::throwaway_home();
     let dir = tempfile::tempdir().unwrap();
     let state = super::super::test_state(dir.path());
-    state.config.lock().unwrap().general.history_limit = 50;
+    state.config.lock().unwrap().general.history_limit = Some(50);
     let h = host(&state);
     // The origin's reply to the answer arrives before it reports the request ended.
     let accepted = shown_mirror(&state, "origin", "r2");
@@ -1100,11 +1100,11 @@ async fn a_remote_request_nobody_saw_or_whose_pairing_ended_is_not_kept() {
     let state = super::super::test_state(dir.path());
     let h = host(&state);
     // The history is off.
-    state.config.lock().unwrap().general.history_limit = 0;
+    state.config.lock().unwrap().general.history_limit = Some(0);
     shown_mirror(&state, "a", "off");
     h.on_remote_resolved("a", &ended("off", "answeredElsewhere", false, None));
     // The request never reached the popup UI of this Mac.
-    state.config.lock().unwrap().general.history_limit = 50;
+    state.config.lock().unwrap().general.history_limit = Some(50);
     open_mirror(&state, "a", "unseen");
     h.on_remote_resolved("a", &ended("unseen", "answeredElsewhere", false, None));
     // The Mac that asked it was unpaired.
@@ -1161,7 +1161,7 @@ async fn a_shown_remote_note_settled_elsewhere_is_kept_while_unhandled_notes_are
     testutil::throwaway_home();
     let dir = tempfile::tempdir().unwrap();
     let state = super::super::test_state(dir.path());
-    state.config.lock().unwrap().general.history_limit = 50;
+    state.config.lock().unwrap().general.history_limit = Some(50);
     let h = host(&state);
 
     // Note acknowledged on iPhone (e.g. note.ackBatch) -> peer receives answeredElsewhere.
@@ -1320,7 +1320,7 @@ async fn checkpoint_restore_preserves_shown_asks_and_notes_across_live_update() 
     testutil::throwaway_home();
     let dir = tempfile::tempdir().unwrap();
     let state = super::super::test_state(dir.path());
-    state.config.lock().unwrap().general.history_limit = 50;
+    state.config.lock().unwrap().general.history_limit = Some(50);
 
     // 1. Held + shown regular ask.
     let ask_held_shown = shown_mirror(&state, "origin", "ask-held-shown");
@@ -1542,7 +1542,7 @@ async fn checkpoint_restore_preserves_accepted_answer_and_post_restore_reply() {
     testutil::throwaway_home();
     let dir = tempfile::tempdir().unwrap();
     let state = super::super::test_state(dir.path());
-    state.config.lock().unwrap().general.history_limit = 50;
+    state.config.lock().unwrap().general.history_limit = Some(50);
     let h_before = host(&state);
 
     // 1. Answer accepted before live update, REQUEST_RESOLVED arrives after restore.
@@ -1830,7 +1830,7 @@ async fn live_update_handoff_reconciles_shown_note_and_ask_settled_during_suspen
     state.draining.store(false, Ordering::SeqCst);
     {
         let mut cfg = state.config.lock().unwrap();
-        cfg.general.history_limit = 50;
+        cfg.general.history_limit = Some(50);
         cfg.general.new_window_design = true;
         cfg.channels.popup.enabled = true;
         cfg.channels.ios = testkit::test_config();
@@ -1955,7 +1955,7 @@ async fn live_update_handoff_reconciles_shown_note_and_ask_settled_during_suspen
     successor.draining.store(false, Ordering::SeqCst);
     {
         let mut cfg = successor.config.lock().unwrap();
-        cfg.general.history_limit = 50;
+        cfg.general.history_limit = Some(50);
         cfg.general.new_window_design = true;
         cfg.channels.popup.enabled = true;
         cfg.channels.ios = testkit::test_config();
@@ -2245,7 +2245,7 @@ async fn early_handoff_restore_hydrates_shown_note_before_gateway_starts() {
     state.draining.store(false, Ordering::SeqCst);
     {
         let mut cfg = state.config.lock().unwrap();
-        cfg.general.history_limit = 50;
+        cfg.general.history_limit = Some(50);
         cfg.general.new_window_design = true;
         cfg.channels.popup.enabled = true;
         cfg.channels.ios = testkit::test_config();
@@ -2324,7 +2324,7 @@ async fn early_handoff_restore_hydrates_shown_note_before_gateway_starts() {
     successor.draining.store(false, Ordering::SeqCst);
     {
         let mut cfg = successor.config.lock().unwrap();
-        cfg.general.history_limit = 50;
+        cfg.general.history_limit = Some(50);
         cfg.general.new_window_design = true;
         cfg.channels.popup.enabled = true;
         cfg.channels.ios = testkit::test_config();
@@ -2427,7 +2427,7 @@ async fn gateway_first_reconnect_keeps_loading_held_form_and_buffers_cancel_for_
     state.draining.store(false, Ordering::SeqCst);
     {
         let mut cfg = state.config.lock().unwrap();
-        cfg.general.history_limit = 50;
+        cfg.general.history_limit = Some(50);
         cfg.general.new_window_design = true;
         cfg.channels.popup.enabled = true;
         cfg.channels.ios = testkit::test_config();
@@ -2476,7 +2476,7 @@ async fn gateway_first_reconnect_keeps_loading_held_form_and_buffers_cancel_for_
     successor.draining.store(false, Ordering::SeqCst);
     {
         let mut cfg = successor.config.lock().unwrap();
-        cfg.general.history_limit = 50;
+        cfg.general.history_limit = Some(50);
         cfg.general.new_window_design = true;
         cfg.channels.popup.enabled = true;
         cfg.channels.ios = testkit::test_config();
@@ -2601,7 +2601,7 @@ async fn popup_seen_marks_restored_mirror_shown_even_without_gateway() {
 
     let dir = tempfile::tempdir().unwrap();
     let state = super::super::test_state(dir.path());
-    state.config.lock().unwrap().general.history_limit = 50;
+    state.config.lock().unwrap().general.history_limit = Some(50);
     let unseen_note = note_mirror(&state, "origin", "note-seen-no-gw");
     unseen_note.held.store(true, Ordering::SeqCst);
     assert!(!unseen_note.shown.load(Ordering::SeqCst));
@@ -2668,7 +2668,7 @@ async fn adopted_v7_reconnect_interval_preserves_loading_admission_and_avoids_st
     state.draining.store(false, Ordering::SeqCst);
     {
         let mut cfg = state.config.lock().unwrap();
-        cfg.general.history_limit = 50;
+        cfg.general.history_limit = Some(50);
         cfg.channels.popup.enabled = true;
     }
 
@@ -2705,7 +2705,7 @@ async fn adopted_v7_reconnect_interval_preserves_loading_admission_and_avoids_st
     successor.draining.store(false, Ordering::SeqCst);
     {
         let mut cfg = successor.config.lock().unwrap();
-        cfg.general.history_limit = 50;
+        cfg.general.history_limit = Some(50);
         cfg.channels.popup.enabled = true;
     }
     let runtime = super::super::live_update::Runtime::open_at(&path, &successor.registry).unwrap();
@@ -2874,7 +2874,7 @@ async fn dismissed_shown_ask_and_note_reconcile_after_second_disconnect_in_same_
     state.draining.store(false, Ordering::SeqCst);
     {
         let mut cfg = state.config.lock().unwrap();
-        cfg.general.history_limit = 50;
+        cfg.general.history_limit = Some(50);
         cfg.general.new_window_design = true;
         cfg.channels.popup.enabled = true;
         cfg.channels.ios = testkit::test_config();
@@ -3164,7 +3164,7 @@ async fn restored_dismissed_shown_ask_and_note_reconcile_after_second_disconnect
     state.draining.store(false, Ordering::SeqCst);
     {
         let mut cfg = state.config.lock().unwrap();
-        cfg.general.history_limit = 50;
+        cfg.general.history_limit = Some(50);
         cfg.general.new_window_design = true;
         cfg.channels.popup.enabled = true;
         cfg.channels.ios = testkit::test_config();
@@ -3262,7 +3262,7 @@ async fn restored_dismissed_shown_ask_and_note_reconcile_after_second_disconnect
     successor.draining.store(false, Ordering::SeqCst);
     {
         let mut cfg = successor.config.lock().unwrap();
-        cfg.general.history_limit = 50;
+        cfg.general.history_limit = Some(50);
         cfg.general.new_window_design = true;
         cfg.channels.popup.enabled = true;
         cfg.channels.ios = testkit::test_config();
@@ -3451,7 +3451,7 @@ async fn mac_revoke_without_active_gateway_session_cleans_up_dismissed_mirrors()
     switched_cfg.host = "other-broker.example.invalid".into();
     {
         let mut cfg = state.config.lock().unwrap();
-        cfg.general.history_limit = 50;
+        cfg.general.history_limit = Some(50);
         cfg.channels.ios = switched_cfg.clone();
     }
     let store = crate::ios::store::Store::open_with(desktop_dir.clone(), false);

@@ -154,4 +154,121 @@ class MessageFixtureTest {
             WireCodec.decode(WireType.PING, Json.parseToJsonElement("""{"t":"x"}"""))
         }
     }
+
+    @Test
+    fun confirmDetailKeepsDistinctSummaryAndDeduplicatesExactBodyMatch() {
+        val command = ConfirmDetailView("  Run unit tests  ", "```sh\ncargo test\n```\n")
+        assertEquals("Run unit tests", command.distinctSummary)
+        assertEquals("```sh\ncargo test\n```", command.trimmedBody)
+
+        val summaryOnly = ConfirmDetailView("Trust this workspace", " \n ")
+        assertEquals("Trust this workspace", summaryOnly.distinctSummary)
+        assertEquals("", summaryOnly.trimmedBody)
+
+        val duplicate = ConfirmDetailView("All tests passed. ", "\nAll tests passed.")
+        assertEquals(null, duplicate.distinctSummary)
+        assertEquals("All tests passed.", duplicate.trimmedBody)
+
+        val blankSummary = ConfirmDetailView("   \n", "```sh\nls\n```")
+        assertEquals(null, blankSummary.distinctSummary)
+        assertEquals("```sh\nls\n```", blankSummary.trimmedBody)
+    }
+
+    @Test
+    fun agentRefsCapabilitiesAndRefViewRoundTripAdditively() {
+        val legacyHello = Json.parseToJsonElement(
+            """{"nonce":"n","proto":1,"appVer":"1","deviceName":"phone"}""",
+        )
+        val decodedLegacyHello = WireCodec.decode(WireType.HELLO, legacyHello) as Hello
+        assertFalse(decodedLegacyHello.agentRefs)
+        assertFalse("agentRefs" in WireCodec.encode(decodedLegacyHello).jsonObject)
+
+        val agentHello = decodedLegacyHello.copy(agentRefs = true)
+        val encodedHello = WireCodec.encode(agentHello)
+        assertEquals(true, encodedHello.jsonObject["agentRefs"]?.jsonPrimitive?.content?.toBooleanStrict())
+        assertEquals(agentHello, WireCodec.decode(WireType.HELLO, encodedHello))
+
+        val legacyCaps = Json.parseToJsonElement("""{"newTask":true,"interject":true,"watch":true}""")
+        val decodedLegacyCaps = WireCodec.json.decodeFromJsonElement<Caps>(legacyCaps)
+        assertFalse(decodedLegacyCaps.agentRefs)
+        assertFalse("agentRefs" in WireCodec.json.encodeToJsonElement(decodedLegacyCaps).jsonObject)
+
+        val agentCaps = decodedLegacyCaps.copy(agentRefs = true)
+        val encodedCaps = WireCodec.json.encodeToJsonElement(agentCaps)
+        assertEquals(true, encodedCaps.jsonObject["agentRefs"]?.jsonPrimitive?.content?.toBooleanStrict())
+        assertEquals(agentCaps, WireCodec.json.decodeFromJsonElement<Caps>(encodedCaps))
+
+        val sessionGet = SessionHistoryGet("r1", "codex:abcd1234", 100L, 8, refs = true, agentRefs = true)
+        val encodedSessionGet = WireCodec.encode(sessionGet)
+        assertEquals(true, encodedSessionGet.jsonObject["agentRefs"]?.jsonPrimitive?.content?.toBooleanStrict())
+        assertEquals(sessionGet, WireCodec.decode(WireType.HISTORY_SESSION_GET, encodedSessionGet))
+        assertFalse("agentRefs" in WireCodec.encode(sessionGet.copy(agentRefs = false)).jsonObject)
+
+        val exchangeGet = HistoryExchangeGet("r2", "ex-1", refs = true, agentRefs = true)
+        val encodedExchangeGet = WireCodec.encode(exchangeGet)
+        assertEquals(true, encodedExchangeGet.jsonObject["agentRefs"]?.jsonPrimitive?.content?.toBooleanStrict())
+        assertEquals(exchangeGet, WireCodec.decode(WireType.HISTORY_EXCHANGE_GET, encodedExchangeGet))
+        assertFalse("agentRefs" in WireCodec.encode(exchangeGet.copy(agentRefs = false)).jsonObject)
+
+        // Todo RefView omits every agent-only field on the wire.
+        val todoJson = Json.parseToJsonElement("""{"kind":"todo","id":"t1","state":"pending","project":"p1"}""")
+        val todoRef = WireCodec.json.decodeFromJsonElement<RefView>(todoJson)
+        assertEquals(RefView("todo", "t1", "pending", project = "p1"), todoRef)
+        assertEquals(todoJson, WireCodec.json.encodeToJsonElement(todoRef))
+
+        // Agent RefView normal round-trip (omitting project and false ambiguous).
+        val agentJson = Json.parseToJsonElement(
+            """{"kind":"agent","id":"codex:0195a1b2-3c4d-7e8f","state":"working","resolvedId":"codex:0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b","agentKind":"codex","title":"Fix login test"}""",
+        )
+        val agentRef = WireCodec.json.decodeFromJsonElement<RefView>(agentJson)
+        assertFalse(agentRef.ambiguous)
+        assertEquals(
+            RefView(
+                kind = "agent",
+                id = "codex:0195a1b2-3c4d-7e8f",
+                state = "working",
+                resolvedId = "codex:0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b",
+                agentKind = "codex",
+                title = "Fix login test",
+                ambiguous = false,
+            ),
+            agentRef,
+        )
+        assertEquals(agentJson, WireCodec.json.encodeToJsonElement(agentRef))
+        // Explicit "ambiguous": false decodes to false and omits the default on wire re-encode.
+        val explicitFalseJson = Json.parseToJsonElement(
+            """{"kind":"agent","id":"codex:0195a1b2-3c4d-7e8f","state":"working","resolvedId":"codex:0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b","agentKind":"codex","title":"Fix login test","ambiguous":false}""",
+        )
+        assertEquals(agentRef, WireCodec.json.decodeFromJsonElement<RefView>(explicitFalseJson))
+        assertEquals(agentJson, WireCodec.json.encodeToJsonElement(WireCodec.json.decodeFromJsonElement<RefView>(explicitFalseJson)))
+
+        // Local-store JSON (encodeDefaults = true) persists boolean false, never null.
+        val storeJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        val persisted = storeJson.encodeToJsonElement(agentRef).jsonObject
+        assertEquals("false", persisted["ambiguous"]?.jsonPrimitive?.content)
+        assertEquals(agentRef, storeJson.decodeFromJsonElement<RefView>(persisted))
+
+        // Agent RefView ambiguous round-trip (omitting resolvedId and title).
+        val ambiguousJson = Json.parseToJsonElement(
+            """{"kind":"agent","id":"claude:abcd","state":"gone","agentKind":"claude","ambiguous":true}""",
+        )
+        val ambiguousRef = WireCodec.json.decodeFromJsonElement<RefView>(ambiguousJson)
+        assertEquals(
+            RefView(
+                kind = "agent",
+                id = "claude:abcd",
+                state = "gone",
+                agentKind = "claude",
+                ambiguous = true,
+            ),
+            ambiguousRef,
+        )
+        assertEquals(ambiguousJson, WireCodec.json.encodeToJsonElement(ambiguousRef))
+
+        // Minimal RefView with omitted optional fields decodes cleanly.
+        val minimalJson = Json.parseToJsonElement("""{"kind":"agent","id":"pi:1234","state":"gone"}""")
+        val minimalRef = WireCodec.json.decodeFromJsonElement<RefView>(minimalJson)
+        assertEquals(RefView("agent", "pi:1234", "gone"), minimalRef)
+        assertEquals(minimalJson, WireCodec.json.encodeToJsonElement(minimalRef))
+    }
 }

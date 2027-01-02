@@ -639,4 +639,86 @@ mod tests {
         let err = prepare_upload_batch(paths, Vec::new()).await.unwrap_err();
         assert_eq!(err, "tooMany");
     }
+
+    #[test]
+    fn replacing_a_disposed_form_preserves_its_parent_until_window_close() {
+        let mut registry = Registry::default();
+        let (agents, mut parent) = open(&mut registry, "agents");
+        let (v1, mut old) = open(&mut registry, "agents");
+        let (_, mut other) = open(&mut registry, "settings");
+        registry.remove("agents", v1);
+        let (v2, mut retry) = open(&mut registry, "agents");
+        assert_ne!(v1, v2);
+        assert!(ended(&mut old));
+        assert!(!send(&registry, "agents", v1));
+        assert!(send(&registry, "agents", agents));
+        parent.try_recv().unwrap();
+        assert!(idle(&mut retry));
+        assert!(send(&registry, "agents", v2));
+        retry.try_recv().unwrap();
+        assert!(idle(&mut parent));
+        registry.close_window("agents");
+        assert!(ended(&mut parent));
+        assert!(ended(&mut retry));
+        assert!(idle(&mut other));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn upload_ignores_foreign_acks_and_cancels_on_lost_ack_stream() {
+        for disconnect in [false, true] {
+            let mut registry = Registry::default();
+            let (tx, mut rx) = unbounded_channel();
+            let (uploads, _) = broadcast::channel(8);
+            let stream = registry.insert("agents", tx, uploads.clone());
+            let entry = registry.get("agents", stream).unwrap().clone();
+            let file = PreparedUpload {
+                name: "sample.txt".into(),
+                mime: "text/plain".into(),
+                bytes: vec![42],
+            };
+            let peer = async {
+                let Some(DesktopOp::TargetUploadBegin { upload, .. }) = rx.recv().await else {
+                    panic!("expected upload");
+                };
+                let id = upload.upload_id;
+                let ack = |host: &str, key: &str, status: &str| {
+                    uploads
+                        .send((
+                            host.into(),
+                            wire::UploadAck {
+                                upload_id: key.into(),
+                                next_index: 0,
+                                status: status.into(),
+                                reason: None,
+                            },
+                        ))
+                        .unwrap();
+                };
+                ack("mac", "obsolete", "error");
+                ack("mac", &id, "ok");
+                assert!(
+                    matches!(rx.recv().await, Some(DesktopOp::TargetUploadChunk { upload_id, .. }) if upload_id == id)
+                );
+                ack("other", &id, "error");
+                if disconnect {
+                    registry.remove("agents", stream);
+                } else {
+                    ack("mac", &id, "complete");
+                }
+                id
+            };
+            let (result, id) =
+                tokio::join!(upload_batch(&entry, "mac", None, None, vec![file]), peer);
+            if disconnect {
+                // The in-flight entry holds its own sender, so silence expires on the paused clock.
+                assert_eq!(result.unwrap_err(), "upload acknowledgement timed out");
+                assert!(
+                    matches!(rx.try_recv(), Ok(DesktopOp::TargetUploadCancel { target_host, upload_id }) if target_host == "mac" && upload_id == id)
+                );
+            } else {
+                assert_eq!(result.unwrap(), vec![id]);
+            }
+            assert!(idle(&mut rx));
+        }
+    }
 }

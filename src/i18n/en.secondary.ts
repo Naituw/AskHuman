@@ -37,12 +37,10 @@ export default {
         agents: "Agents",
         behavior: "Behavior",
         remote: "Remote control",
-        labs: "Labs",
         about: "About & updates",
         ios: "Multi-Device",
         tasks: "Agent tasks",
         channelAttention: "A channel is incomplete or has a problem",
-        updateAvailable: "A new version is available",
         updateShort: "Update",
       },
       search: {
@@ -55,9 +53,6 @@ export default {
       breadcrumb: "Current location",
       saved: "Saved",
       advanced: "Advanced options",
-      common: {
-        experimental: "Experimental",
-      },
       overview: {
         pending: "Needs attention",
         allGood: "No issues",
@@ -112,7 +107,7 @@ export default {
         pushTimingLinkTip: "When away mode is off, the wait set under Multi-Device applies. While away, the shorter of the two waits applies.",
       },
       agents: {
-        behaviorDesc: "Collaboration style, agent notes, and session titles",
+        behaviorDesc: "Collaboration style, agent notes, session titles, and agent collaboration",
       },
       agent: {
         integration: "Integration",
@@ -150,9 +145,6 @@ export default {
       brief: {
         daemonLocked: "Fixed to Always running while Agent tasks are on",
       },
-      labs: {
-        features: "Features to try",
-      },
       about: {
         tagline: "Version {version}",
         update: "Version & updates",
@@ -160,7 +152,6 @@ export default {
       },
     },
     experimental: {
-      enableLabel: "Experimental features",
       todoSync: {
         title: "Todo storage",
         desc: "Todos stay on this Mac by default. With iCloud sync, the Macs of one Apple ID share the todos and run history of every project; the local file stays the working copy and everything keeps working offline. Turn it on for each Mac.",
@@ -220,8 +211,6 @@ export default {
       daemonLifecycleKeepalive: "Always running",
       daemonLifecycleHint:
         "In \"On demand\" mode, the service starts when an Agent becomes active or asks a question and exits after a period of inactivity. In \"Always running\" mode, it stays open to receive IM messages and starts automatically where supported. This uses a small amount of system resources. Use a different IM bot on each device.",
-      daemonLifecycleLockedByTasks:
-        "Fixed to \"Always running\" by \"Allow creating Agent tasks from phone or IM\". After that is turned off, it can be switched back to \"On demand\".",
     },
     permissionRules: {
       title: "Codex conversation grants",
@@ -388,9 +377,9 @@ export default {
       manualLifecycleHint:
         "Manual integration has no lifecycle tracking (Agent status, interject, task launch).",
       antigravityScope:
-        "AskHuman installs as one Antigravity plugin (rules, MCP and lifecycle hooks) that the app and agy share, and that can be switched off as a whole inside Antigravity. The app's default sandbox keeps the CLI variant from reaching AskHuman, and agy's run_command backgrounds blocking calls after 10s, so MCP is recommended.",
+        "AskHuman installs an Antigravity plugin (rules and lifecycle hooks) shared by the app and agy, plus the askhuman_mcp server in global ~/.gemini/config/mcp_config.json in MCP mode. Switching off the plugin in Antigravity stops rules and hooks without removing the global MCP entry. The app's default sandbox keeps the CLI variant from reaching AskHuman, and agy's run_command backgrounds blocking calls after 10s, so MCP is recommended.",
       antigravityPluginDisabled:
-        "The plugin is switched off in Antigravity, so its hooks and MCP server do not run. Switch it on in Antigravity.",
+        "The plugin is switched off in Antigravity, so its rules and hooks do not run (the global mcp_config.json askhuman_mcp entry is separate). Switch the plugin on in Antigravity.",
       antigravityGrantHint:
         "The first MCP call asks for permission: in the Antigravity app choose \"Always allow\" (or add askhuman_mcp/* under Settings → Permissions → MCP tools); in agy CLI run /permissions or add \"mcp(askhuman_mcp/*)\" to permissions.allow in ~/.gemini/antigravity-cli/settings.json (explicit deny/ask rules or toolPermission: \"strict\" still take precedence).",
       antigravityProfileGrantHint:
@@ -412,7 +401,7 @@ export default {
       profiles: {
         title: "Extra config directories",
         hint: "Sync the same integration mode and capability toggles to additional custom config directories (for example custom CODEX_HOME, CLAUDE_CONFIG_DIR, GROK_HOME, PI_CODING_AGENT_DIR, or CURSOR_CONFIG_DIR).",
-        antigravityHint: "Sync the same AskHuman plugin to additional isolated Antigravity homes (such as the per-provider directories an external host creates). Discovered directories are never modified until you explicitly enable them.",
+        antigravityHint: "Sync the same AskHuman plugin and (in MCP mode) mcp_config.json entry to additional isolated Antigravity homes (such as the per-provider directories an external host creates). Discovered directories are never modified until you explicitly enable them.",
         addButton: "+ Add directory",
         discoveredBadge: "Discovered",
         enableAction: "Enable",
@@ -1029,9 +1018,9 @@ export default {
       title: "Reply history",
       limit: "Entries to keep",
       limitHint:
-        "Maximum number of replies kept across all projects. 0 stops recording new replies and clears existing ones.",
+        "Maximum number of replies kept across all projects (older entries are trimmed in batches). 0 stops recording new replies and clears existing ones.",
       overLimit:
-        "There are more entries than this; they will be trimmed on the next AskHuman call.",
+        "There are more entries than this; they are trimmed in batches on future replies, or you can clean up now.",
       cleanNow: "Clean up now",
       todoLimit: "Todo history entries to keep",
       todoLimitHint:
@@ -1047,8 +1036,6 @@ export default {
       full: "The menu shows at most {max} replies",
       restore: "Restore the defaults",
       drag: "Drag to reorder",
-      moveUp: "Move up",
-      moveDown: "Move down",
       remove: "Delete",
     },
     // The "Away mode" card (docs/specs/special-replies.md D26).
@@ -1072,7 +1059,7 @@ export default {
       title: "Agent Collaboration",
       desc: "Let one Agent inspect, message, start, or supervise other Agents through AskHuman.",
       enabled: "Enable Agent Collaboration",
-      enabledDesc: "Off by default. While off, Agent-to-Agent CLI/MCP commands and supervision takeover controls are hidden and disabled.",
+      enabledDesc: "On by default. While off, Agent-to-Agent CLI/MCP commands and supervision takeover controls are hidden and disabled.",
       defaultPolicy: "Default policy",
       defaultPolicyDesc: "Applied to all seven Agents unless overridden on an individual Agent's page.",
       adoptPolicy: "Taking over supervision",
@@ -1106,7 +1093,7 @@ export default {
       rexOptimizeTitle: "Optimize Rex tab layout",
       rexOptimizeTip: "When on, child sessions stay in the parent Rex tab (one splits on the right; two or more open an interactive child list with a single detail slot and no overlapping floats). When off, each child session opens in a new Rex tab.",
       agentCallTitle: "Called by other Agents",
-      agentCallTip: "Policy when another Agent starts or wakes this Agent. Default currently inherits \"{policy}\" from Labs.",
+      agentCallTip: "Policy when another Agent starts or wakes this Agent. Default currently inherits \"{policy}\" from Agents › Behavior.",
     },
     sessionTitle: {
       title: "Session titles",
@@ -1305,6 +1292,9 @@ export default {
       dimNote: "Greyed-out items are not set up yet; they become available once they are set up.",
       later: "Not now",
       enable: "Allow",
+      rexTitle: "Use Rex for terminal tasks",
+      rexDetected: "Rex detected",
+      rexDesc: "Rex is installed on this Mac. Run CLI Agent tasks in Rex instead of the default system terminal. You can change this anytime in Settings.",
       reasons: {
         binary: "The {command} command was not found; install {label}'s command-line tool first",
         lifecycle: "AskHuman's lifecycle tracking is not installed or needs updating (see Settings → Agents)",
@@ -1348,7 +1338,6 @@ export default {
     done: {
       title: "All set",
       lead: "Check what is configured. Your background and startup choices are saved when you click Done.",
-      summaryTitle: "Configured",
       agents: "Connected Agents",
       channels: "Remote channels",
       noneYet: "None yet",
@@ -1372,6 +1361,7 @@ export default {
       tasksOn: "Allowed",
       tasksOnNoChannel: "Allowed · works once you set up the phone app or an IM channel",
       tasksOff: "Not allowed",
+      tasksTerminalRex: "Terminal: Rex",
       tasksEnable: "Allow",
       tasksChange: "Change",
       nextTitle: "Using AskHuman",
@@ -1770,8 +1760,6 @@ export default {
     goAnswer: "Answer",
     observation: {
       thinking: "Thinking",
-      expand: "Expand",
-      collapse: "Collapse",
       fragment: "Latest excerpt",
       newContent: "New content",
     },
@@ -2051,7 +2039,6 @@ export default {
     modelLabel: "Model",
     modelDefault: "Default",
     agentOwnSetting: "Agent's own setting",
-    defaultMeans: "Default uses: {model}",
     modelsUnavailable: "The model list could not be read. The Agent's default model will be used.",
     searchModels: "Search model names or IDs…",
     effortLabel: "Reasoning effort",
@@ -2076,10 +2063,6 @@ export default {
       skillUnavailable: "A selected skill is no longer available. Refresh the skill list and remove any unavailable skills.",
       markInvalid: "The target device does not accept this task's mark. Check its symbol and label.",
     },
-    cursorModelLabel: "Cursor model",
-    cursorModelDefault: "Follow Cursor's default",
-    cursorModelsUnavailable:
-      "Cursor's model list could not be read, so only Cursor's default model can be used.",
     cursorMaxRequiredMark: "Needs Max",
     cursorMaxNotRequiredMark: "No Max needed",
     cursorMaxUnknownMark: "unknown",

@@ -32,10 +32,9 @@ import {
   popupSetupHint,
   popupSetupHintDismiss,
   openSetup,
-  todosList,
+  agentMentionList,
   popupRemoteDismiss,
   popupRemoteRetryBody,
-  popupRemoteTodosGet,
   popupRemoteTodosOpen,
   popupRemoteTodosProject,
   popupReloadDraftTake,
@@ -56,11 +55,9 @@ import { applyTheme, fileToDataUrl } from "../../lib/theme";
 import { mark as perfMarkFe, enable as perfEnableFe } from "../../lib/perf";
 import type {
   AskRequest,
-  ConfirmChoice,
   ConfirmRequest,
   DraftSave,
   DropLogTarget,
-  FileAttachment,
   ImageAttachment,
   RemoteOrigin,
   NoteReplyMode,
@@ -73,7 +70,6 @@ import type {
   QuestionAnswer,
   SetupHint,
   ThemeMode,
-  TodoEntry,
 } from "../../lib/types";
 import type { PreviewDelegate } from "./useAttachmentPreview";
 import {
@@ -92,6 +88,9 @@ import {
 } from "./dropFeedback";
 import { useSpeech } from "./useSpeech";
 import { useAttachments } from "./useAttachments";
+import { usePopupHeader } from "./usePopupHeader";
+import { readingInsets, readingViewport, usePopupComposerGeometry } from "./usePopupComposerGeometry";
+import { usePopupConfirmChoices } from "./usePopupConfirmChoices";
 import { usePopupSessionHistory } from "./usePopupSessionHistory";
 import { useUpdateState } from "./useUpdateState";
 import { createFindParticipant, usePopupFind } from "./usePopupFind";
@@ -99,10 +98,12 @@ import type { AttachmentFindAdapter } from "./attachmentFind";
 import type { NoteFindMember } from "./noteVisitFind";
 import { dispatchNestedFileDrop } from "../../lib/useFileDropZone";
 import { dropPoints } from "./inboxDrop";
+import { usePopupTodos } from "./usePopupTodos";
 import { useTodoActions } from "./useTodoActions";
 import { useQuickReply, type ArmedDirective } from "./useQuickReply";
 import { useAnnotations, type AnnotationTarget } from "./useAnnotations";
 import { useAttachmentAnnotations } from "./useAttachmentAnnotations";
+import { usePopupSnapshots } from "./usePopupSnapshots";
 import { useDraftLoad } from "./useDraftLoad";
 import { noteAcknowledgement } from "./noteAcknowledgement";
 import { discardedSelections, type DiscardSummary } from "./mixedPageCancel";
@@ -114,23 +115,14 @@ import { useTodoMention } from "./useTodoMention";
 import {
   canComposerDock,
   composerHomeVisibleRatio,
-  DEFAULT_DOCKED_TEXTAREA_MAX_HEIGHT,
   isComposerHomeFullyVisible,
-  newComposerDockTargetId,
-  projectedDockedComposerHomeHeight,
   resolveActionQuestionIndex,
   resolveComposerDocked,
   shouldApplyScrollSpy,
   shouldDeactivateOffscreenComposer,
   shouldRevealQuestionBeforeCmdEnter,
-  type ComposerDockGeometry,
 } from "./composerDock";
-import {
-  LIVE_TODO_COLLAPSED_COUNT,
-  refreshWhatsNextTodos,
-  selectedWhatsNextTodos,
-  type LiveTodoLayout,
-} from "./whatsNextTodos";
+import { LIVE_TODO_COLLAPSED_COUNT, selectedWhatsNextTodos } from "./whatsNextTodos";
 import {
   inputMayShrinkTextarea,
   resizeTextareaToContent,
@@ -367,19 +359,25 @@ export function usePopupCore(scope?: PopupScope) {
   const ownerSeenInline = ref(false);
   const ownerManuallyActivated = ref(false);
   const ownerScrolledUpAfterActivation = ref(false);
-  const composerAnchorRefs = ref<(HTMLElement | null)[]>([]);
-  const composerHomeRefs = ref<(HTMLElement | null)[]>([]);
-  const composerDockRef = ref<HTMLElement | null>(null);
-  const composerDockTargetId = newComposerDockTargetId();
+  const {
+    composerDockTargetId,
+    setComposerAnchorRef,
+    setComposerHomeRef,
+    setComposerDockRef,
+    composerAnchorStyle,
+    composerLanded,
+    composerGeometry,
+    homeAt,
+    unobserveAll,
+    clearMeasurements,
+    dispose: disposeComposerGeometry,
+  } = usePopupComposerGeometry({ contentRef, inputRefs, dockedComposerQ, scheduleScrollWork });
   /**
    * Set once a docking attempt left the editor outside this form's dock. The editor then stays inline for the rest of
    * the request (spec popup-pinned-composer §9): an unpinned editor beats an empty dock bar and an invisible editor.
    */
   let dockUnavailable = false;
-  const composerInlineHeights: number[] = [];
-  const composerHomeHeights: number[] = [];
   const composerSelections: { start: number; end: number }[] = [];
-  let composerResizeObserver: ResizeObserver | null = null;
   let composingQ: number | null = null;
   let pendingDockTarget: number | null | undefined;
   let returnFocusQ: number | null = null;
@@ -395,72 +393,6 @@ export function usePopupCore(scope?: PopupScope) {
   let upwardScrollIntentUntil = 0;
   let contentScrollIntentUntil = 0;
 
-  function ensureComposerResizeObserver(): ResizeObserver | null {
-    if (composerResizeObserver || typeof ResizeObserver === "undefined") {
-      return composerResizeObserver;
-    }
-    composerResizeObserver = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        const el = entry.target as HTMLElement;
-        const index = Number(el.dataset.composerIndex);
-        if (Number.isNaN(index) || dockedComposerQ.value === index) continue;
-        const height = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height;
-        if (el.dataset.composerPart === "anchor") composerInlineHeights[index] = height;
-        else if (el.dataset.composerPart === "home") composerHomeHeights[index] = height;
-      }
-      scheduleScrollWork();
-    });
-    return composerResizeObserver;
-  }
-
-  function replaceObservedComposerRef(
-    refs: (HTMLElement | null)[],
-    el: HTMLElement | null,
-    i: number,
-    part: "anchor" | "home"
-  ) {
-    const old = refs[i];
-    if (old === el) {
-      // Skip DOM writes and forced reflow on repeated Vue patches once an element's height is known.
-      if (!el || dockedComposerQ.value === i) return;
-      const known = part === "anchor" ? composerInlineHeights[i] : composerHomeHeights[i];
-      if ((known ?? 0) > 0) return;
-      const height = el.getBoundingClientRect().height;
-      if (part === "anchor") composerInlineHeights[i] = height;
-      else composerHomeHeights[i] = height;
-      return;
-    }
-    if (old) composerResizeObserver?.unobserve(old);
-    refs[i] = el;
-    if (!el) return;
-    el.dataset.composerIndex = String(i);
-    el.dataset.composerPart = part;
-    ensureComposerResizeObserver()?.observe(el);
-    const height = el.getBoundingClientRect().height;
-    if (dockedComposerQ.value !== i) {
-      if (part === "anchor") composerInlineHeights[i] = height;
-      else composerHomeHeights[i] = height;
-    }
-  }
-
-  function setComposerAnchorRef(el: HTMLElement | null, i: number) {
-    replaceObservedComposerRef(composerAnchorRefs.value, el, i, "anchor");
-  }
-
-  function setComposerHomeRef(el: HTMLElement | null, i: number) {
-    replaceObservedComposerRef(composerHomeRefs.value, el, i, "home");
-  }
-
-  function setComposerDockRef(el: HTMLElement | null) {
-    composerDockRef.value = el;
-  }
-
-  function composerAnchorStyle(i: number): Record<string, string> | undefined {
-    if (dockedComposerQ.value !== i) return undefined;
-    const height = composerInlineHeights[i] ?? 0;
-    return height > 0 ? { height: `${height}px` } : undefined;
-  }
-
   function rememberComposerSelection(i: number) {
     const el = inputRefs.value[i];
     if (!el) return;
@@ -468,13 +400,6 @@ export function usePopupCore(scope?: PopupScope) {
       start: el.selectionStart ?? el.value.length,
       end: el.selectionEnd ?? el.selectionStart ?? el.value.length,
     };
-  }
-
-  /** Whether the editor really sits in this form's dock. No editor mounted means nothing to judge. */
-  function composerLanded(editor: Node | null | undefined): boolean {
-    if (!editor) return true;
-    const dock = composerDockRef.value;
-    return !!dock && dock.contains(editor);
   }
 
   /** The Teleport did not deliver the editor to this form's dock: put it back inline and stop trying. */
@@ -534,80 +459,6 @@ export function usePopupCore(scope?: PopupScope) {
       autoGrow(movingQ);
       scheduleScrollWork();
     });
-  }
-
-  const dockedMaxHeightCache = new WeakMap<HTMLTextAreaElement, number>();
-  function readDockedTextareaMaxHeight(textarea: HTMLTextAreaElement | null): number {
-    if (!textarea) return DEFAULT_DOCKED_TEXTAREA_MAX_HEIGHT;
-    const cached = dockedMaxHeightCache.get(textarea);
-    if (cached !== undefined) return cached;
-    const parsed = Number.parseFloat(
-      getComputedStyle(textarea).getPropertyValue("--composer-docked-textarea-max-height")
-    );
-    const value = Number.isFinite(parsed) ? parsed : DEFAULT_DOCKED_TEXTAREA_MAX_HEIGHT;
-    dockedMaxHeightCache.set(textarea, value);
-    return value;
-  }
-
-  // Scroll padding is the space occupied by the translucent header and footer.
-  // Both manual navigation and the pinned editor use the same readable area.
-  function readingInsets(root: HTMLElement) {
-    const style = getComputedStyle(root);
-    return { start: parseFloat(style.scrollPaddingTop) || 0, end: parseFloat(style.scrollPaddingBottom) || 0 };
-  }
-  function readingViewport(root: HTMLElement) {
-    const rect = root.getBoundingClientRect();
-    const { start, end } = readingInsets(root);
-    const top = rect.top + start;
-    const bottom = rect.top + root.clientHeight - end;
-    return { top, bottom, height: bottom - top };
-  }
-
-  function composerGeometry(i: number): ComposerDockGeometry | null {
-    const root = contentRef.value;
-    const anchor = composerAnchorRefs.value[i];
-    if (!root || !anchor) return null;
-    const viewport = root.getBoundingClientRect();
-    const { start, end } = readingInsets(root);
-    const anchorRect = anchor.getBoundingClientRect();
-    const liveHomeHeight =
-      dockedComposerQ.value === i
-        ? 0
-        : composerHomeRefs.value[i]?.getBoundingClientRect().height ?? 0;
-    if (liveHomeHeight > 0) composerHomeHeights[i] = liveHomeHeight;
-    const homeHeight = composerHomeHeights[i] ?? 0;
-    if (homeHeight <= 0) return null;
-    const textarea = inputRefs.value[i];
-    const liveTextareaHeight =
-      dockedComposerQ.value === i
-        ? 0
-        : textarea?.getBoundingClientRect().height ?? 0;
-    const dockedTextareaMaxHeight = readDockedTextareaMaxHeight(textarea);
-    const liveDockedHomeHeight =
-      dockedComposerQ.value === i
-        ? composerHomeRefs.value[i]?.getBoundingClientRect().height ?? 0
-        : 0;
-    const dockedHomeHeight =
-      liveDockedHomeHeight > 0
-        ? liveDockedHomeHeight
-        : projectedDockedComposerHomeHeight(
-            homeHeight,
-            liveTextareaHeight,
-            dockedTextareaMaxHeight
-          );
-    if (dockedHomeHeight <= 0) return null;
-    const releasedHeight =
-      dockedComposerQ.value === i
-        ? composerDockRef.value?.getBoundingClientRect().height ?? 0
-        : 0;
-    return {
-      homeTop: anchorRect.top,
-      homeBottom: anchorRect.top + homeHeight,
-      dockedHomeHeight,
-      viewportTop: viewport.top + start,
-      viewportBottom: viewport.bottom - end,
-      viewportBottomAfterUndock: viewport.bottom - end + releasedHeight,
-    };
   }
 
   function measureComposerDock() {
@@ -731,18 +582,14 @@ export function usePopupCore(scope?: PopupScope) {
   }
 
   function resetComposerDock() {
-    for (const el of composerAnchorRefs.value) if (el) composerResizeObserver?.unobserve(el);
-    for (const el of composerHomeRefs.value) if (el) composerResizeObserver?.unobserve(el);
+    unobserveAll();
     composerOwnerQ.value = null;
     dockedComposerQ.value = null;
     dockUnavailable = false;
     ownerSeenInline.value = false;
     ownerManuallyActivated.value = false;
     ownerScrolledUpAfterActivation.value = false;
-    composerAnchorRefs.value = [];
-    composerHomeRefs.value = [];
-    composerInlineHeights.length = 0;
-    composerHomeHeights.length = 0;
+    clearMeasurements();
     composerSelections.length = 0;
     composingQ = null;
     pendingDockTarget = undefined;
@@ -905,6 +752,13 @@ export function usePopupCore(scope?: PopupScope) {
     }
     return map;
   });
+  const remoteAgentRefs = computed<ReadonlyMap<string, import("../../lib/types").RemoteAgentRef>>(() => {
+    const map = new Map<string, import("../../lib/types").RemoteAgentRef>();
+    for (const item of remoteOrigin.value?.view?.refs ?? []) {
+      if (item.kind === "agent" && item.id) map.set(item.id, item);
+    }
+    return map;
+  });
   const remoteBodyState = ref<"loading" | "ready" | "failed">("ready");
   const remoteBodyError = ref<string | null>(null);
   let remoteBodyGeneration = 0;
@@ -955,13 +809,6 @@ export function usePopupCore(scope?: PopupScope) {
   const agentSessionTitle = ref("");
   let earlySessionTitle: { requestId: string; title: string } | undefined;
   const agentTerminal = ref<string | null>(null);
-  // agent badge 文案：本地化已知家族名；未知家族回退原始标识。
-  const agentLabel = computed(() => {
-    const k = agentKind.value;
-    if (!k) return "";
-    const label = t(`agents.kind.${k}`);
-    return label === `agents.kind.${k}` ? k : label;
-  });
   // macOS uses a pid/TTY; Windows uses a daemon-registered launch UUID.
   const agentFocusable = computed(
     () =>
@@ -1071,197 +918,49 @@ export function usePopupCore(scope?: PopupScope) {
   const single = computed(() => request.value?.single ?? false);
   // whats-next 提问（spec todo-whats-next D2/D7）：待办已是问题选项本体，折叠区不重复渲染 chip。
   const whatsNext = computed(() => request.value?.whatsNext ?? false);
-  // The todo options of this question are the project's live queue (docs/specs/todo-list-actions.md D9–D10):
-  // What's next, and a Stop confirmation of a project. The todos are rows of the question itself, so the folded
-  // "Todos" section is not drawn for it, and the rows carry the complete / delete / add actions.
-  const liveTodoOptions = computed(() => !!(request.value?.whatsNext || request.value?.todoQueue));
-  const liveTodoLayout = computed<LiveTodoLayout>(() => (request.value?.whatsNext ? "whatsNext" : "stop"));
-  // What the daemon made of a live queue's question: its options that carry no todo (the live todos go before or
-  // between them).
-  let liveStaticOptions: Question["predefinedOptions"] = [];
-
-  // ===== 待办下拉区（spec todo-whats-next D7，第 11 轮改版）=====
-  // 该提问项目的待办列表；直读 todos.json（经后端命令），渲染后异步加载不阻塞首屏。
-  // The origin Mac resolves remote claims. Local entries also have a lease deadline.
-  type PopupTodo = TodoEntry & { claimedBy?: string | null; threadCount?: number };
-  const todos = ref<PopupTodo[]>([]);
-  const todoClaims = shallowRef(new Map<string, string>());
-  // A remote list only includes the count, while local entries include the discussion itself.
-  const todoDiscussions = computed(() =>
-    new Map(todos.value.map((todo) => [todo.id, todo.thread?.length ?? todo.threadCount ?? 0])),
-  );
-  let claimDeadline: number | undefined;
-  // Move claimed choices behind available ones before folding. Leave the project queue
-  // (and the order used for mentions) intact.
-  const todoChoices = computed(() => {
-    const claims = todoClaims.value;
-    if (!claims.size) return todos.value;
-    return [...todos.value].sort((a, b) => Number(claims.has(a.id)) - Number(claims.has(b.id)));
+  const {
+    todos,
+    todoChoices,
+    todoClaims,
+    todoDiscussions,
+    todosOpen,
+    todoChosenIds,
+    todoChipsEnabled,
+    todoSectionVisible,
+    toggleTodo,
+    liveTodoOptions,
+    liveTodosCanFold,
+    liveTodosExpanded,
+    liveTodosCount,
+    toggleLiveTodosExpanded,
+    liveTodoLayout,
+    hasTodoList,
+    unpickTodo,
+    todosLoaded,
+    selectedTodos,
+    applyTodos,
+    loadTodos,
+    seedStaticOptions,
+    resetQueue,
+    resetPicks,
+    dispose: disposeTodos,
+  } = usePopupTodos({
+    request,
+    questions,
+    chosenByQ,
+    projectPath,
+    current,
+    total,
+    verticalMode,
+    isNote,
+    isConfirm,
+    selectOnly,
+    isRemote,
+    remoteBodyReady,
+    requestId: scope?.requestId,
+    t,
+    getTodoActions: () => todoActions,
   });
-  // The queue has been read once. Until then the section (or the add row of a live queue) stays out, so it does not
-  // flash in as an empty entry and then jump when the rows arrive.
-  const todosLoaded = ref(false);
-  const todosOpen = ref(false);
-  // Whether a live queue (What's next / Stop) lists all todos instead of only the first LIVE_TODO_COLLAPSED_COUNT.
-  const liveTodosExpanded = ref(false);
-  const liveTodosCount = computed(() => todos.value.length);
-  const liveTodosCanFold = computed(
-    () => liveTodoOptions.value && todosLoaded.value && todos.value.length > LIVE_TODO_COLLAPSED_COUNT,
-  );
-  function toggleLiveTodosExpanded() {
-    liveTodosExpanded.value = !liveTodosExpanded.value;
-    applyTodos(todos.value);
-  }
-  // Picks become links in the last answer.
-  const todoChosenIds = ref<string[]>([]);
-  const todoChosenSnapshots = ref<Record<string, TodoEntry>>({});
-  // 点选作答在严格选择（禁自由文本）之外都启用；选中文本恒并入**最后一题**的回答。
-  const todoChipsEnabled = computed(() => !isNote.value && !selectOnly.value);
-  // 跟在最后一个问题后面：折叠的「待办 N」区，项目没有待办时是一个「＋ 添加待办」入口（docs/specs/todo-list-actions.md D7）。
-  // 实时队列选项（whats-next / Stop）不显示（待办已是选项本体）；无项目 key（未知 workspace）时无法归属，隐藏；
-  // sequential 多题模式只在最后一题的面板显示；开发验证请求（非测试 profile）没有。
-  const todoSectionVisible = computed(
-    () =>
-      todosLoaded.value &&
-      !!projectPath.value &&
-      !!request.value &&
-      !isNote.value &&
-      !liveTodoOptions.value &&
-      (!request.value.message.development || !!request.value.message.development.testProfile) &&
-      (verticalMode.value || current.value === total.value - 1)
-  );
-  // The pane being shown has a todo list with an add row for the request's project: ⌘T goes there instead of the Todos window.
-  const hasTodoList = computed(
-    () =>
-      todosLoaded.value &&
-      !!projectPath.value &&
-      !!request.value &&
-      !isConfirm.value &&
-      (liveTodoOptions.value || todoSectionVisible.value)
-  );
-  const selectedTodos = computed(() =>
-    todoChosenIds.value
-      .map((id) => todoChosenSnapshots.value[id])
-      .filter((todo): todo is TodoEntry => !!todo)
-  );
-
-  /** Forget the local pick of a todo (it is being completed or deleted): the section's, or the live option's. */
-  function unpickTodo(id: string) {
-    todoChosenIds.value = todoChosenIds.value.filter((x) => x !== id);
-    delete todoChosenSnapshots.value[id];
-    if (!liveTodoOptions.value) return;
-    const option = questions.value[0]?.predefinedOptions.find((candidate) => candidate.todoId === id);
-    if (option) chosenByQ.value[0] = (chosenByQ.value[0] ?? []).filter((text) => text !== option.text);
-  }
-
-  /**
-   * Show the project's queue: the section's rows, or the live options of the question. Picks of todos that are gone
-   * (completed, deleted, here or anywhere else) go with them.
-   */
-  function applyTodos(latest: PopupTodo[]) {
-    todos.value = latest;
-    const claims = new Map<string, string>();
-    const now = Date.now();
-    let deadline = Infinity;
-    for (const { id, claim, claimedBy } of latest) {
-      if (claim && claim.leaseUntilMs > now) {
-        claims.set(id, claim.agentKind);
-        deadline = Math.min(deadline, claim.leaseUntilMs);
-      } else if (claimedBy) {
-        claims.set(id, claimedBy);
-      }
-    }
-    todoClaims.value = claims;
-    // An expiring lease has no matching file-change event.
-    window.clearTimeout(claimDeadline);
-    if (deadline < Infinity) {
-      claimDeadline = window.setTimeout(() => applyTodos(todos.value), deadline - now);
-    }
-    const asked = request.value;
-    if (liveTodoOptions.value && asked) {
-      const question = asked.questions[0];
-      if (!question) return;
-      const refreshed = refreshWhatsNextTodos(
-        question.predefinedOptions,
-        liveStaticOptions,
-        todoChoices.value,
-        chosenByQ.value[0] ?? [],
-        t("popup.todos.optionPrefix"),
-        (count) => t("common.attachmentBadge", { n: count }),
-        liveTodoLayout.value,
-        liveTodosExpanded.value,
-        todoActions.completingTodoIds.value,
-      );
-      question.predefinedOptions = refreshed.options;
-      chosenByQ.value[0] = refreshed.selectedOptions;
-      return;
-    }
-    // External deletes/completions must also clear stale local selections.
-    const liveIds = new Set(latest.map((todo) => todo.id));
-    todoChosenIds.value = todoChosenIds.value.filter((id) => liveIds.has(id));
-    for (const id of Object.keys(todoChosenSnapshots.value)) {
-      if (!liveIds.has(id)) delete todoChosenSnapshots.value[id];
-    }
-  }
-
-  let todoLoadGeneration = 0;
-  async function loadTodos() {
-    if (!projectPath.value || !request.value) return;
-    const generation = ++todoLoadGeneration;
-    try {
-      let latest: PopupTodo[];
-      if (isRemote.value) {
-        const reqId = scope?.requestId ?? request.value.id;
-        if (!reqId || !remoteBodyReady.value) return;
-        const remoteList = await popupRemoteTodosGet(reqId);
-        if (generation !== todoLoadGeneration) return;
-        latest = (remoteList.pending ?? []).map((item) => ({
-          id: item.id,
-          text: item.text,
-          createdAtMs: item.createdAtMs,
-          claimedBy: item.claimedBy,
-          threadCount: item.thread,
-          attachments: item.att
-            ? Array.from({ length: item.att }, (_, idx) => ({
-                id: `${item.id}-${idx}`,
-                name: "",
-                path: "",
-                sourcePath: "",
-                storage: "managed" as const,
-                size: 0,
-                isImage: false,
-                available: false,
-              }))
-            : undefined,
-        }));
-      } else {
-        latest = await todosList(projectPath.value);
-        if (generation !== todoLoadGeneration) return;
-      }
-      applyTodos(latest);
-      todosLoaded.value = true;
-    } catch {
-      /* 旧后端无此命令或远端暂不可达：待办区保持空 */
-    }
-  }
-
-  function toggleTodo(id: string) {
-    // A todo that is being completed is no choice any more.
-    if (!todoChipsEnabled.value || todoActions.isTodoCompleting(id)) return;
-    const i = todoChosenIds.value.indexOf(id);
-    if (i >= 0) {
-      todoChosenIds.value.splice(i, 1);
-      delete todoChosenSnapshots.value[id];
-    } else {
-      const todo = todos.value.find((entry) => entry.id === id);
-      if (!todo) return;
-      todoChosenSnapshots.value[id] = {
-        ...todo,
-        attachments: (todo.attachments ?? []).map((attachment) => ({ ...attachment })),
-      };
-      todoChosenIds.value.push(id);
-    }
-  }
 
   const currentQuestion = computed<Question | null>(
     () => questions.value[current.value] ?? null
@@ -1285,101 +984,38 @@ export function usePopupCore(scope?: PopupScope) {
   );
   // 旧版单题面板的头部 ref（切题时滚到顶）。
   const qHeaderRef = ref<HTMLElement | null>(null);
-  // 共享 Message（描述 + 附件）。无 -q 时 text 为空（第一个参数已提升为问题）。
-  const messageText = computed(() => request.value?.message.text ?? "");
-  const showDescription = computed(
-    () => messageText.value.trim() !== "" || attachments.value.length > 0
-  );
-  // A lone question with no Message text is the body of the request, so with files attached the popup shows it as the
-  // Message: its text first, the files right after it, no "Question" subheading, and only the options and the answer
-  // box below (docs/specs/message-annotations.md D20, 2026-11-16). Without files nothing moves: the question already is
-  // the first thing on the page. Several questions, What's next and confirm cards keep the layout they have.
-  const questionAsMessage = computed(
-    () =>
-      !isConfirm.value &&
-      !whatsNext.value &&
-      questions.value.length === 1 &&
-      messageText.value.trim() === "" &&
-      attachments.value.length > 0 &&
-      !!questions.value[0].message?.trim()
-  );
-  // 存在 Message（描述/附件）或多题时，窗口标题用「Message from」。
-  const hasMessageArea = computed(() => showDescription.value || isMulti.value);
-  // 存在 Message（描述/附件）或多题时，显示问题头部以区隔 Message 与 Question；题干自己就是 Message 时没有可区隔的。
-  const showQuestionHeader = computed(
-    () => (showDescription.value && !questionAsMessage.value) || isMulti.value
-  );
-  // 顶栏来源头部：默认来源 "the Loop"（human-in-the-loop 固定短语）强制英文；
-  // 自定义来源跟随界面语言（与后端 i18n::source_header 规则一致）。
-  const DEFAULT_SOURCE_NAME = "the Loop";
-  const headerTitle = computed(() => {
-    const key = hasMessageArea.value ? "popup.messageFrom" : "popup.questionFrom";
-    const named = { source: sourceName.value };
-    return sourceName.value === DEFAULT_SOURCE_NAME
-      ? t(key, named, { locale: "en" })
-      : t(key, named);
-  });
-  // 标题内联 agent 胶囊：探测到 agent 且未定制来源名时，把「the Loop」文字替换为 agent 胶囊本身
-  // （后端未定制时已把来源名解析为 agent 名，故 sourceName 可能等于 agentLabel；MCP 下后端回退
-  // "the Loop" 但前端经 AgentResolved 拿到 agentKind，故再判默认值）。
-  const agentInline = computed(
-    () =>
-      (!!agentLabel.value &&
-        (sourceName.value === DEFAULT_SOURCE_NAME ||
-          sourceName.value === agentLabel.value)) ||
-      (!agentLabel.value && !!sourceName.value)
-  );
-  // 内联模式把「Message from {source}」按 {source} 占位切成前后两段，胶囊嵌入中间。
-  // 文案强制英文（与默认 "the Loop" 一致）：英文 source 在句尾，故前缀「Message from」、后缀为空，
-  // 渲染为「Message from [Cursor] [Project]」，规避中文「来自 [胶囊] 的消息」夹在句中的观感。
-  const SOURCE_SLOT = "\u0000";
-  const headerParts = computed(() => {
-    const key = hasMessageArea.value ? "popup.messageFrom" : "popup.questionFrom";
-    const full = t(key, { source: SOURCE_SLOT }, { locale: "en" });
-    const idx = full.indexOf(SOURCE_SLOT);
-    if (idx < 0) return { prefix: full, suffix: "" };
-    // 去掉占位两侧空白，由 .brand 的 flex gap 统一提供胶囊间距，避免空格叠加。
-    return {
-      prefix: full.slice(0, idx).trimEnd(),
-      suffix: full.slice(idx + SOURCE_SLOT.length).trimStart(),
-    };
-  });
-  // 统一渲染：非内联 → 前缀=完整标题、后缀空；内联 → 拆分后的前后缀（胶囊夹在中间）。
-  const headerPrefix = computed(() =>
-    agentInline.value ? headerParts.value.prefix : headerTitle.value
-  );
-  const headerSuffix = computed(() =>
-    agentInline.value ? headerParts.value.suffix : ""
-  );
   // 弹窗头部时间：提问创建时刻（epoch ms，daemon 上送；冷/单进程为弹窗构造时刻）。0/缺失=不显示。
   const createdAtMs = ref(0);
   // 每秒 tick，让相对时间随停留时长自动走字（与请求内容解耦）。
   const sharedClock = acquireSharedClock();
   const nowMs = sharedClock.nowMs;
-  // 相对时间：满一天改绝对时间（Q2 甲）。<5s 刚刚 / <60s N 秒前 / <60min N 分钟前 / <24h N 小时前。
-  const popupTimeRel = computed(() => {
-    const created = createdAtMs.value;
-    if (!created) return "";
-    const diff = Math.max(0, Math.floor((nowMs.value - created) / 1000));
-    if (diff < 5) return t("popup.time.justNow");
-    if (diff < 60) return t("popup.time.secondsAgo", { n: diff });
-    const min = Math.floor(diff / 60);
-    if (min < 60) return t("popup.time.minutesAgo", { n: min });
-    const hr = Math.floor(min / 60);
-    if (hr < 24) return t("popup.time.hoursAgo", { n: hr });
-    // 满一天：绝对时间（跟随系统语言/格式）。
-    return new Date(created).toLocaleString();
+  const {
+    agentLabel,
+    attachments,
+    messageText,
+    showDescription,
+    questionAsMessage,
+    showQuestionHeader,
+    agentInline,
+    headerPrefix,
+    headerSuffix,
+    popupTimeRel,
+    popupTimeAbs,
+    questionHeaderLabel,
+  } = usePopupHeader({
+    request,
+    questions,
+    isConfirm,
+    whatsNext,
+    isMulti,
+    current,
+    total,
+    sourceName,
+    agentKind,
+    createdAtMs,
+    nowMs,
+    t,
   });
-  // hover 精确绝对时间（title）。
-  const popupTimeAbs = computed(() =>
-    createdAtMs.value ? new Date(createdAtMs.value).toLocaleString() : ""
-  );
-  // 多题显示「Question i/n」；单题（仅在有 Message 时显示头部）只显示「Question」。
-  const questionHeaderLabel = computed(() =>
-    isMulti.value
-      ? t("popup.question.indexed", { i: current.value + 1, n: total.value })
-      : t("popup.question.single")
-  );
   // 「已看到」：卡片底部进视口（IntersectionObserver）或曾被设为当前题（setActive）。
   // 多问题发送按钮出现条件 = 最后一题已看到；单问题恒真。
   const lastSeen = computed(
@@ -1494,11 +1130,6 @@ export function usePopupCore(scope?: PopupScope) {
     if (isMulti.value && qIndex !== actionQuestionIndex.value) return null;
     return optionHotkey(optIndex);
   }
-
-  // 提问附带的文件附件（AI→人，仅展示）：Message 级，顶部常驻，不随题切换。
-  const attachments = computed<FileAttachment[]>(
-    () => request.value?.message.files ?? []
-  );
 
   // Mirror RequestView::remote_asset_at so inline references share explicit attachment slots.
   const remoteAttachments = computed(() => {
@@ -2038,13 +1669,13 @@ export function usePopupCore(scope?: PopupScope) {
   function returnComposerHome() {
     const i = composerOwnerQ.value;
     const root = contentRef.value;
-    const anchor = i === null ? null : composerAnchorRefs.value[i];
-    if (i === null || !root || !anchor) return;
+    if (i === null || !root) return;
+    const { anchor, homeHeight } = homeAt(i);
+    if (!anchor) return;
     if (verticalMode.value) setActive(i, false);
     const rootRect = readingViewport(root);
     const anchorRect = anchor.getBoundingClientRect();
     const offsetTop = anchorRect.top - rootRect.top + root.scrollTop;
-    const homeHeight = composerHomeHeights[i] ?? 0;
     const max = Math.max(0, root.scrollHeight - root.clientHeight);
     const top = Math.max(
       0,
@@ -2279,105 +1910,6 @@ export function usePopupCore(scope?: PopupScope) {
     });
   }
 
-  /**
-   * What this form holds that is worth keeping when its caller goes away (docs/specs/popup-draft-on-cancel.md D2): each
-   * question's chosen options, text, pictures and reply files, and the notes on the text. Not the todos picked in the
-   * todo area, the quick-reply directive or a confirmation's comment. A note still being typed is kept the way a send
-   * keeps it. Null when there is nothing, so the host writes nothing.
-   *
-   * Reads, and never sends: the request has no one to send to, and the form may be mid-send when its caller leaves.
-   */
-  function collectDraft(): DraftSave | null {
-    if (isConfirm.value || !request.value) return null;
-    annotations.commitAnnotationDraft();
-    const notes = annotations.annotationPayload();
-    const attNotes = attachmentAnnotations.serialize();
-    const answers: QuestionAnswer[] = questions.value.map((q, i) => ({
-      selectedOptions: q.predefinedOptions
-        .map((o) => o.text)
-        .filter((o) => (chosenByQ.value[i] ?? []).includes(o)),
-      userInput: inputByQ.value[i] ?? "",
-      images: imagesByQ.value[i] ?? [],
-      files: (replyFilesByQ.value[i] ?? []).map((f) => f.path),
-    }));
-    const typed = answers.some(
-      (a) => a.selectedOptions.length > 0 || a.userInput.trim() !== "" || a.images.length > 0 || a.files.length > 0,
-    );
-    if (!typed && notes.length === 0 && attNotes.length === 0) return null;
-    return {
-      answers,
-      ...(notes.length > 0 ? { annotations: notes } : {}),
-      ...(attNotes.length > 0 ? { attachmentAnnotations: attNotes } : {}),
-    };
-  }
-
-  /**
-   * Collect complete in-progress card state for an explicit Popup Host reload handoff. Unlike
-   * `collectDraft`, this includes confirm cards, selected todos, current question index, and
-   * armed directives, and never depends on `session_key`.
-   */
-  function collectReloadState(): ReloadCardSnapshot | null {
-    if (isConfirm.value && confirmRequest.value) {
-      const changed =
-        confirmComment.value !== "" ||
-        confirmChoiceIndex.value !== initialConfirmChoice.value ||
-        confirmVariantLevel.value > 0;
-      if (!changed) return null;
-      return {
-        kind: "confirm",
-        state: {
-          choiceIndex: confirmChoiceIndex.value,
-          variantLevel: confirmVariantLevel.value,
-          comment: confirmComment.value,
-        },
-      };
-    }
-    if (!request.value) return null;
-    annotations.commitAnnotationDraft();
-    const notes = annotations.annotationPayload();
-    const attNotes = attachmentAnnotations.serialize();
-    const answers: QuestionAnswer[] = questions.value.map((q, i) => ({
-      selectedOptions: q.predefinedOptions
-        .map((o) => o.text)
-        .filter((o) => (chosenByQ.value[i] ?? []).includes(o)),
-      userInput: inputByQ.value[i] ?? "",
-      images: imagesByQ.value[i] ?? [],
-      files: (replyFilesByQ.value[i] ?? []).map((f) => f.path),
-    }));
-    const directive = armedDirective.value
-      ? {
-          kind: armedDirective.value.kind,
-          scope: armedDirective.value.scope,
-          ...(armedDirective.value.note ? { note: armedDirective.value.note } : {}),
-        }
-      : undefined;
-    const hasContent =
-      answers.some(
-        (a) =>
-          a.selectedOptions.length > 0 ||
-          a.userInput !== "" ||
-          a.images.length > 0 ||
-          a.files.length > 0,
-      ) ||
-      notes.length > 0 ||
-      attNotes.length > 0 ||
-      current.value > 0 ||
-      todoChosenIds.value.length > 0 ||
-      !!directive;
-    if (!hasContent) return null;
-    return {
-      kind: "ask",
-      state: {
-        answers,
-        ...(notes.length > 0 ? { annotations: notes } : {}),
-        ...(attNotes.length > 0 ? { attachmentAnnotations: attNotes } : {}),
-        ...(current.value > 0 ? { currentQuestion: current.value } : {}),
-        ...(todoChosenIds.value.length > 0 ? { todoChosenIds: [...todoChosenIds.value] } : {}),
-        ...(directive ? { directive } : {}),
-      },
-    };
-  }
-
   /** Sends the popup. A template binds this straight to `@click`, so it must not take the event as an argument. */
   function submit() {
     if (mixedSend.value) return requestSendIntent(defaultSendIntent());
@@ -2455,22 +1987,17 @@ export function usePopupCore(scope?: PopupScope) {
     }
   }
 
-  const selectedConfirmChoice = computed(() =>
-    confirmChoiceIndex.value === null
-      ? null
-      : confirmRequest.value?.choices[confirmChoiceIndex.value] ?? null
-  );
-  const confirmInput = computed(() => confirmRequest.value?.presentation.input ?? null);
-  const showConfirmInput = computed(() => {
-    const input = confirmInput.value;
-    const selectedId = selectedConfirmChoice.value?.id;
-    if (!input || !selectedId) return false;
-    return (
-      Boolean(input.alwaysVisible) ||
-      selectedId === input.visibleWhenActionId ||
-      Boolean(input.visibleWhenActionIds?.includes(selectedId))
-    );
-  });
+  const {
+    confirmInput,
+    showConfirmInput,
+    confirmRows,
+    confirmVariantLevel,
+    confirmVariantLevels,
+    confirmVariantRecommendedLevel,
+    selectConfirmVariantLevel,
+    selectConfirmChoice,
+    confirmChoiceTexts,
+  } = usePopupConfirmChoices({ confirmRequest, confirmChoiceIndex, submitting });
   const confirmCanSubmit = computed(
     () => confirmChoiceIndex.value !== null && !submitting.value && remoteBodyReady.value
   );
@@ -2485,111 +2012,7 @@ export function usePopupCore(scope?: PopupScope) {
       "Tool"
   );
 
-  // ===== 前缀档位选择器（D51）=====
-  // 同 group 的 choices 是同一动作的不同泛化档位：折叠成一行展示，所有 group 共享
-  // 一个档位选择器；提交仍然走被选中 choice 的 wire index，协议零改动。
-  const confirmVariantLevel = ref(0);
-
-  const confirmVariantGroups = computed(() => {
-    const groups = new Map<
-      string,
-      {
-        level: number;
-        index: number;
-        levelLabel: string;
-        segmentLabel: string;
-        recommended: boolean;
-      }[]
-    >();
-    (confirmRequest.value?.choices ?? []).forEach((choice, index) => {
-      const variant = choice.variant;
-      if (!variant) return;
-      const list = groups.get(variant.group) ?? [];
-      list.push({
-        level: variant.level,
-        index,
-        levelLabel: variant.levelLabel,
-        segmentLabel: variant.segmentLabel || variant.levelLabel,
-        recommended: variant.recommended,
-      });
-      groups.set(variant.group, list);
-    });
-    for (const list of groups.values()) list.sort((a, b) => a.level - b.level);
-    return groups;
-  });
-
-  // 选择器档位（标签取第一个 group；各 group 的阶梯由 Hook 端保证一致）。
-  const confirmVariantLevels = computed(() => {
-    const first:
-      | {
-          level: number;
-          levelLabel: string;
-          segmentLabel: string;
-          recommended: boolean;
-        }[]
-      | undefined =
-      confirmVariantGroups.value.values().next().value;
-    return first && first.length > 1
-      ? first.map((entry) => ({
-          level: entry.level,
-          label: entry.segmentLabel,
-          prefixLabel: entry.levelLabel,
-          recommended: entry.recommended,
-        }))
-      : [];
-  });
-
-  const confirmVariantRecommendedLevel = computed(
-    () =>
-      confirmVariantLevels.value.find((entry) => entry.recommended)?.level ??
-      confirmVariantLevels.value[0]?.level ??
-      0,
-  );
-
-  // 展示行：普通 choice 原样一行；每个 group 在其首个 choice 的位置折叠为一行，
-  // 行内容（label/description/wire index）跟随当前档位。
-  const confirmRows = computed(() => {
-    const choices = confirmRequest.value?.choices ?? [];
-    const rows: { index: number; choice: ConfirmChoice; group?: string }[] = [];
-    const seen = new Set<string>();
-    choices.forEach((choice, index) => {
-      const variant = choice.variant;
-      if (!variant) {
-        rows.push({ index, choice });
-        return;
-      }
-      if (seen.has(variant.group)) return;
-      seen.add(variant.group);
-      const entries = confirmVariantGroups.value.get(variant.group) ?? [];
-      const active =
-        entries.find((entry) => entry.level === confirmVariantLevel.value) ??
-        entries[0];
-      if (active) {
-        rows.push({ index: active.index, choice: choices[active.index], group: variant.group });
-      }
-    });
-    return rows;
-  });
-
-  function selectConfirmVariantLevel(level: number) {
-    if (submitting.value || level === confirmVariantLevel.value) return;
-    const previousGroup = selectedConfirmChoice.value?.variant?.group;
-    confirmVariantLevel.value = level;
-    // 已选中某个档位行时，选中项跟随切到同组的新档位。
-    if (previousGroup) {
-      const entries = confirmVariantGroups.value.get(previousGroup) ?? [];
-      const target = entries.find((entry) => entry.level === level);
-      if (target) confirmChoiceIndex.value = target.index;
-    }
-  }
-
   // ===== In-page find (⌘/Ctrl+F) — see docs/specs/popup-find.md =====
-  const confirmChoiceTexts = computed(() =>
-    confirmRows.value.map((row) => {
-      const d = row.choice.description?.trim();
-      return d ? `${row.choice.label}\n${d}` : row.choice.label;
-    }),
-  );
   const confirmTitle = computed(() => confirmRequest.value?.title ?? "");
   const confirmSummary = computed(
     () => confirmRequest.value?.detail.summary ?? "",
@@ -2690,6 +2113,7 @@ export function usePopupCore(scope?: PopupScope) {
     requestId: computed(() => scope?.requestId ?? request.value?.id ?? confirmRequest.value?.id ?? ""),
     createdAtMs,
     isRemote,
+    remoteHostId,
     popupActive,
     projectPath,
     layout: scope?.preview,
@@ -2816,9 +2240,14 @@ export function usePopupCore(scope?: PopupScope) {
     },
   });
 
-  // ===== The todos an `@` offers while a reply is typed (docs/specs/todo-collaboration.md D9) =====
+  // ===== Unified `@` mention: Agent sessions + project todos (docs/specs/todo-collaboration.md D9, docs/specs/agent-refs.md §6.3) =====
   const mention = useTodoMention({
     todos,
+    loadAgents: () => {
+      if (isRemote.value && !remoteHostId.value) return Promise.resolve([]);
+      return agentMentionList(isRemote.value ? remoteHostId.value : null);
+    },
+    currentSessionId: agentSessionId,
     available: () =>
       acceptsInput() &&
       !isConfirm.value &&
@@ -2898,6 +2327,27 @@ export function usePopupCore(scope?: PopupScope) {
       }
     },
   });
+  const { collectDraft, collectReloadState } = usePopupSnapshots({
+    request,
+    isConfirm,
+    confirmRequest,
+    questions,
+    chosenByQ,
+    inputByQ,
+    imagesByQ,
+    replyFilesByQ,
+    current,
+    todoChosenIds,
+    armedDirective,
+    confirmChoiceIndex,
+    initialConfirmChoice,
+    confirmVariantLevel,
+    confirmComment,
+    commitAnnotationDraft: annotations.commitAnnotationDraft,
+    annotationPayload: annotations.annotationPayload,
+    serializeAttachmentAnnotations: attachmentAnnotations.serialize,
+  });
+
   // Body and attachment annotations count as content without filling a question or satisfying strict choice.
   const hasAnyContent = computed(() => hasAnyAnswer.value || annotations.hasAnnotations.value ||
     attachmentAnnotations.hasAttachmentAnnotations.value ||
@@ -3005,10 +2455,6 @@ export function usePopupCore(scope?: PopupScope) {
       .finally(() => {
         if (confirmRequest.value?.id === id) permissionDiffLoading.value = false;
       });
-  }
-
-  function selectConfirmChoice(index: number) {
-    if (!submitting.value) confirmChoiceIndex.value = index;
   }
 
   async function submitConfirm() {
@@ -3372,10 +2818,7 @@ export function usePopupCore(scope?: PopupScope) {
     const req = interaction.type === "ask" ? interaction.request : null;
     request.value = req;
     if (req?.async) scope?.updateNoteReplyMode?.(noteReplyMode.value);
-    const liveQuestion = req?.whatsNext || req?.todoQueue ? req.questions[0] : null;
-    liveStaticOptions = liveQuestion
-      ? liveQuestion.predefinedOptions.filter((option) => !option.todoId)
-      : [];
+    seedStaticOptions(req);
     confirmRequest.value = interaction.type === "confirm" ? interaction.request : null;
     permissionEdit.value = interaction.type === "confirm" ? init.popupEdit ?? null : null;
     permissionDiff.value = permissionEdit.value?.initialDiff
@@ -3416,20 +2859,14 @@ export function usePopupCore(scope?: PopupScope) {
     thumbsRefs.value = [];
     focusedQ.value = null;
     current.value = 0;
-    window.clearTimeout(claimDeadline);
-    todoClaims.value = new Map();
-    todos.value = [];
-    todosLoaded.value = false;
-    todosOpen.value = false;
-    liveTodosExpanded.value = false;
+    resetQueue();
     todoActions.resetTodoActions();
     quickReply.resetQuickReply();
     mention.resetTodoMention();
     annotations.resetAnnotations();
     attachmentAnnotations.reset();
     draftLoad.dismissDraftNotice();
-    todoChosenIds.value = [];
-    todoChosenSnapshots.value = {};
+    resetPicks();
     attach.loadThumbs();
     // 纵向模式（实验开关开 且 多题）：不自动聚焦、保持全部折叠、建哨兵观察。
     // 否则（单题 / 旧版顺序模式）：聚焦当前题输入框 + 校正高度。
@@ -3886,7 +3323,7 @@ export function usePopupCore(scope?: PopupScope) {
   }
 
   onBeforeUnmount(() => {
-    window.clearTimeout(claimDeadline);
+    disposeTodos();
     disposed = true;
     scope?.restoreFocus?.(null);
     scope?.draftReader?.(null);
@@ -3917,8 +3354,7 @@ export function usePopupCore(scope?: PopupScope) {
     if (dropNoticeTimer) clearTimeout(dropNoticeTimer);
     io?.disconnect();
     io = null;
-    composerResizeObserver?.disconnect();
-    composerResizeObserver = null;
+    disposeComposerGeometry();
     scrollSpyPending = false;
     if (scrollRaf) cancelAnimationFrame(scrollRaf);
     speech.disposeSpeech();
@@ -4131,6 +3567,7 @@ export function usePopupCore(scope?: PopupScope) {
     remoteHostIcon,
     remoteInlineAssets,
     remoteTodoRefs,
+    remoteAgentRefs,
     remoteTodosProject,
     remoteBodyState,
     remoteBodyError,

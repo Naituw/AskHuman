@@ -10,7 +10,10 @@
 
 use crate::agents::AgentKind;
 use crate::cli::{cfgio, channel_cmd, ios_cmd, ios_guide};
-use crate::config::{AppConfig, CollaborationStyle, DaemonLifecycleMode, MenuBarIconMode};
+use crate::config::{
+    AgentTaskTerminal, AppConfig, CollaborationStyle, DaemonLifecycleMode, MenuBarIconMode,
+};
+use crate::config_store::{self, ConfigPatchOp};
 use crate::i18n::Lang;
 use crate::integrations::agent_mode::Mode;
 use crate::integrations::{agent_launch, login_item};
@@ -64,7 +67,7 @@ pub trait TextDeps {
     /// A Dev instance never changes the everyday Agent integrations.
     fn agents_read_only(&mut self) -> bool;
     fn load_config(&mut self) -> AppConfig;
-    fn save_config(&mut self, config: &AppConfig) -> Result<(), String>;
+    fn patch_config(&mut self, ops: &[ConfigPatchOp]) -> Result<(), String>;
     /// Re-render integrations inheriting the default after a style change.
     fn apply_style_to_integrations(&mut self) -> Result<(), String>;
     fn apply_agents(&mut self, selections: &[Selection]) -> Vec<ApplyResult>;
@@ -85,6 +88,8 @@ pub trait TextDeps {
     fn login_item(&mut self, install: bool) -> Result<(), String>;
     /// Whether this platform can start Agent tasks from the phone or IM (a supported terminal).
     fn agent_tasks_supported(&mut self) -> bool;
+    /// Whether Rex CLI is available on this machine (macOS only).
+    fn rex_available(&mut self) -> bool;
     /// Install the daemon's own login item. Settings does this before it saves the Agent-task
     /// switch, and a failure there leaves the feature off.
     fn install_daemon_login_item(&mut self) -> Result<(), String>;
@@ -93,6 +98,13 @@ pub trait TextDeps {
     fn mark_skipped(&mut self, domain: &str);
     fn mark_background_decided(&mut self);
     fn agents_decided(&mut self) -> bool;
+}
+
+fn setting(path: &str, value: impl serde::Serialize) -> ConfigPatchOp {
+    ConfigPatchOp::Set {
+        path: path.into(),
+        value: serde_json::json!(value),
+    }
 }
 
 /// Run the flow. Returns the process exit code: `0` when it ran to the end, `1` when it stopped
@@ -715,9 +727,10 @@ impl Flow<'_> {
         if chosen == current {
             return Ok(());
         }
-        let mut config = self.deps.load_config();
-        config.general.collaboration_style = chosen;
-        if let Err(error) = self.deps.save_config(&config) {
+        if let Err(error) = self
+            .deps
+            .patch_config(&[setting("general.collaborationStyle", chosen)])
+        {
             self.say(
                 &format!("  ✗ Could not save the style: {error}"),
                 &format!("  ✗ 无法保存协作风格：{error}"),
@@ -1125,12 +1138,12 @@ impl Flow<'_> {
     fn step_background(&mut self) -> Result<(), String> {
         self.blank();
         self.say("[3/3] Background and startup", "[3/3] 后台与启动");
-        let mut config = self.deps.load_config();
+        let config = self.deps.load_config();
         // A remote channel of any kind: an IM channel, or the iOS app (set up in Settings, not in
         // this flow, but it reaches the Mac all the same).
         let any_remote =
             self.deps.channel_rows().iter().any(|row| row.enabled) || config.channels.ios.enabled;
-        let mut changed = false;
+        let mut ops = Vec::new();
 
         if self.deps.tray_supported() {
             let current = config.general.menu_bar_icon;
@@ -1141,8 +1154,7 @@ impl Flow<'_> {
             )?;
             if keep_icon {
                 if current != MenuBarIconMode::Always {
-                    config.general.menu_bar_icon = MenuBarIconMode::Always;
-                    changed = true;
+                    ops.push(setting("general.menuBarIcon", MenuBarIconMode::Always));
                 }
                 if let Err(error) = self.deps.login_item(true) {
                     self.say(
@@ -1151,8 +1163,7 @@ impl Flow<'_> {
                     );
                 }
             } else if current == MenuBarIconMode::Always {
-                config.general.menu_bar_icon = MenuBarIconMode::Active;
-                changed = true;
+                ops.push(setting("general.menuBarIcon", MenuBarIconMode::Active));
                 if let Err(error) = self.deps.login_item(false) {
                     self.say(
                         &format!("  ✗ Could not remove the login item: {error}"),
@@ -1164,6 +1175,7 @@ impl Flow<'_> {
 
         // Allowing Agent tasks to be created from the phone or IM comes before "keep running":
         // allowing it pins the daemon resident, so there is nothing left to ask about that.
+        let mut tasks_enabled = config.agent_tasks.enabled;
         let mut tasks_started = false;
         if self.deps.agent_tasks_supported() {
             let current = config.agent_tasks.enabled;
@@ -1182,12 +1194,31 @@ impl Flow<'_> {
             self.tasks_overview(&config);
             let wanted = self.yes_no("Allow it?", "允许？", current)?;
             if wanted && !current {
+                // Ask before installing the daemon login item so an abort (EOF/Ctrl-C) at this
+                // prompt cannot leave an installed login item while Agent tasks stay off.
+                let chosen_terminal = if self.deps.rex_available() {
+                    let use_rex = self.yes_no(
+                        "Use Rex to run terminal Agent tasks?",
+                        "使用 Rex 运行终端类 Agent 任务？",
+                        true,
+                    )?;
+                    Some(if use_rex {
+                        AgentTaskTerminal::Rex
+                    } else {
+                        AgentTaskTerminal::System
+                    })
+                } else {
+                    None
+                };
                 // Settings installs the daemon's login item before it saves the switch; so does
                 // this flow, and a failure leaves the feature off.
                 match self.deps.install_daemon_login_item() {
                     Ok(()) => {
-                        config.agent_tasks.enabled = true;
-                        changed = true;
+                        tasks_enabled = true;
+                        ops.push(setting("agentTasks.enabled", true));
+                        if let Some(terminal) = chosen_terminal {
+                            ops.push(setting("agentTasks.terminal", terminal));
+                        }
                         tasks_started = true;
                         if !any_remote {
                             self.say(
@@ -1202,19 +1233,23 @@ impl Flow<'_> {
                     ),
                 }
             } else if !wanted && current {
-                config.agent_tasks.enabled = false;
-                changed = true;
+                tasks_enabled = false;
+                ops.push(setting("agentTasks.enabled", false));
             }
         }
 
         // The Agent-task switch needs a resident daemon whether or not a channel exists yet (the
         // channel may be added later), so it pins that before any question about keeping it running.
-        if config.agent_tasks.enabled || any_remote {
-            if config.agent_tasks.enabled {
+        if tasks_enabled || any_remote {
+            if tasks_enabled {
                 // The feature depends on a resident daemon (Settings pins it the same way).
-                if config.general.daemon_lifecycle != DaemonLifecycleMode::KeepAlive {
-                    config.general.daemon_lifecycle = DaemonLifecycleMode::KeepAlive;
-                    changed = true;
+                if tasks_started
+                    || config.general.daemon_lifecycle != DaemonLifecycleMode::KeepAlive
+                {
+                    ops.push(setting(
+                        "general.daemonLifecycle",
+                        DaemonLifecycleMode::KeepAlive,
+                    ));
                 }
                 self.say(
                     "  Keeping AskHuman running in the background: on (Agent tasks need it).",
@@ -1228,18 +1263,18 @@ impl Flow<'_> {
                     current,
                 )?;
                 if keep_alive != current {
-                    config.general.daemon_lifecycle = if keep_alive {
+                    let lifecycle = if keep_alive {
                         DaemonLifecycleMode::KeepAlive
                     } else {
                         DaemonLifecycleMode::Activity
                     };
-                    changed = true;
+                    ops.push(setting("general.daemonLifecycle", lifecycle));
                 }
             }
         }
 
-        if changed {
-            if let Err(error) = self.deps.save_config(&config) {
+        if !ops.is_empty() {
+            if let Err(error) = self.deps.patch_config(&ops) {
                 self.say(
                     &format!("  ✗ Could not save the settings: {error}"),
                     &format!("  ✗ 无法保存设置：{error}"),
@@ -1308,10 +1343,17 @@ impl Flow<'_> {
             background.push(self.t("kept running in the background", "后台常驻"));
         }
         if config.agent_tasks.enabled {
-            background.push(self.t(
-                "Agent tasks allowed from phone or IM",
-                "已允许从手机 / IM 创建 Agent 任务",
-            ));
+            let entry = match config.agent_tasks.terminal {
+                AgentTaskTerminal::Rex => self.t(
+                    "Agent tasks allowed from phone or IM (terminal: Rex)",
+                    "已允许从手机 / IM 创建 Agent 任务（终端：Rex）",
+                ),
+                AgentTaskTerminal::System => self.t(
+                    "Agent tasks allowed from phone or IM",
+                    "已允许从手机 / IM 创建 Agent 任务",
+                ),
+            };
+            background.push(entry);
         }
         let none = self.t("none", "无");
         self.blank();
@@ -1395,6 +1437,13 @@ pub struct RealDeps {
     pub lang: Lang,
 }
 
+fn preflight_login_change() -> Result<(), String> {
+    crate::development::routing::require_config_writes()?;
+    let raw = config_store::read_raw_strict_primary().map_err(|e| e.to_string())?;
+    config_store::decode_strict(&raw)?;
+    Ok(())
+}
+
 impl TextDeps for RealDeps {
     fn scan(&mut self) -> Vec<AgentScanRow> {
         detect::scan()
@@ -1412,16 +1461,11 @@ impl TextDeps for RealDeps {
         AppConfig::load_without_secrets()
     }
 
-    fn save_config(&mut self, config: &AppConfig) -> Result<(), String> {
-        let _lock = crate::file_lock::FileLock::exclusive(
-            &crate::paths::config_file().with_extension("lock"),
-        )
-        .map_err(|error| error.to_string())?;
-        let mut config = config.clone();
-        config.general.agent_collaboration_styles = AppConfig::load_without_secrets()
-            .general
-            .agent_collaboration_styles;
-        config.save().map_err(|error| error.to_string())
+    fn patch_config(&mut self, ops: &[ConfigPatchOp]) -> Result<(), String> {
+        config_store::edit_raw(ops, &[], false, |_, after| {
+            cfgio::validate_task_lifecycle(after)
+        })?;
+        Ok(())
     }
 
     fn apply_style_to_integrations(&mut self) -> Result<(), String> {
@@ -1485,6 +1529,7 @@ impl TextDeps for RealDeps {
     }
 
     fn login_item(&mut self, install: bool) -> Result<(), String> {
+        preflight_login_change()?;
         let result = if install {
             login_item::ensure_installed()
         } else {
@@ -1501,7 +1546,12 @@ impl TextDeps for RealDeps {
         ))
     }
 
+    fn rex_available(&mut self) -> bool {
+        crate::integrations::rex::is_available()
+    }
+
     fn install_daemon_login_item(&mut self) -> Result<(), String> {
+        preflight_login_change()?;
         login_item::sync_daemon(true).map_err(|error| error.to_string())
     }
 

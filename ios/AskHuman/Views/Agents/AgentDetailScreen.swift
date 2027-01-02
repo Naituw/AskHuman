@@ -50,6 +50,7 @@ private struct AgentDetailContent: View {
                     } onProblem: { problem = $0 }
                 }
                 WatchCard(item: item, watch: watch, live: live)
+                    .agentLinks(macId: item.macId, refs: [])
             }
             .readableWidth()
             .pageMargins()
@@ -111,8 +112,7 @@ private struct AgentDetailContent: View {
         if live, item.view.canInterject.ok {
             InterjectBar(composer: composer) { send(composer) }
         } else {
-            let reason = item.view.canInterject.reason ?? (item.isEnded ? "ended" : "notWorking")
-            Text(BackendError.rejected(reason).userMessage)
+            Text(BackendError.rejected(item.unavailableInterjectReason).userMessage)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

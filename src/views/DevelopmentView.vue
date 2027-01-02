@@ -115,19 +115,15 @@ function start() {
 .dev-root { overflow-wrap: anywhere; user-select: text; font-size: 13px; }
 button { border: 1px solid var(--control-border); background: var(--control-bg); color: var(--text-primary); border-radius: 6px; padding: 6px 10px; font: inherit; cursor: pointer; }
 button:disabled { opacity: .45; cursor: default; }
-.dev-diagnostics ul { padding-inline-start: 18px; font-size: 12px; overflow-wrap: anywhere; }
-.dev-heading, .dev-add, .dev-actions { display: flex; align-items: center; gap: 10px; }
+.dev-heading, .dev-actions { display: flex; align-items: center; gap: 10px; }
 .dev-heading { justify-content: space-between; }
 .dev-heading .card-title { margin: 0; }
-.dev-add { margin: 12px 0; }
-.dev-add input { flex: 1; min-width: 0; }
 .dev-label { display: grid; gap: 6px; margin: 14px 0; font-size: 13px; }
 input, select, textarea { border: 1px solid var(--control-border); border-radius: 6px; padding: 7px 9px; background: var(--control-bg); color: var(--text-primary); font: inherit; min-width: 0; width: 100%; box-sizing: border-box; }
 textarea { resize: vertical; }
 .dev-actions { flex-wrap: wrap; margin-top: 12px; }
 .dev-feedback { font-size: 13px; overflow-wrap: anywhere; }
 .dev-error { color: var(--danger, #c43d36); font-size: 12px; overflow-wrap: anywhere; }
-.dev-mode { font-size: 13px; }
 .dev-diagnostics { margin: 12px 0; font-size: 12px; }
 .dev-diagnostics summary { cursor: pointer; color: var(--text-secondary); }
 dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 10px; }

@@ -5,6 +5,10 @@ import AHCore
 // Away mode in the mock: the Macs keep a state of their own, changes publish it like the real Macs' pushes.
 
 extension MockBackend {
+    public func currentState() async -> EngineState {
+        state
+    }
+
     public func setAway(macId: String, on: Bool, note: String?, muteAll: Bool? = nil) async throws {
         try requireAwayMac(macId)
         awayCalls.append(AwayCall(macId: macId, sessionId: nil, setting: muteAll == true ? "pause" : on ? "on" : "off", note: AwayNote.clean(note)))

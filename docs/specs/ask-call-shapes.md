@@ -1,6 +1,8 @@
 # ask 调用的形状：whats_next 是特殊 Question，留言改叫 `no_reply`（设计讨论记录）
 
 > 状态：**设计与逐字措辞都已由用户确认（D1–D18），已在独立 Dev Worktree `../HumanInLoop-call-shapes`（分支 `refactor/ask-call-shapes`）里实现，单元测试与用新装二进制做的验证都通过（§9.1–9.3）；Codex 与 Grok 的真实 agent 验证已完成（§9.4）；用户决定其余 agent（Claude Code、Antigravity、Cursor）不验，记为已知未验证（§8-19），进入最后一次性提交（D10）。** 之后追加了 D19（§10）：兼容 agent 把 `AskHuman help` 当「看用法」的误用，已实现并验证（待办 #7，2026-12-16）。 又追加了 D20：HTML 预览的按需说明（CLI 的 `help html`；MCP 不设入口），已实现，待用户复核（2026-12-16）。 · 日期：2026-12-11 · 关联项目待办 #5
+> **现行默认说明（2026-12-31）**：留言开关 `experimental.agentNotes` 现已改为**默认开启**（[`config.rs`](../../src-tauri/src/config.rs)），入口位于 **设置 → Agents → 行为**（[`AgentNotesCard.vue`](../../src/views/settings/AgentNotesCard.vue)）。下文保留 2026-12-11 设计讨论时的历史记录。
+
 > 目的：记下这一轮讨论的脉络、已定的决定和没定的问题，免得后面遗忘。「已定」都来自用户在 AskHuman 里的回答（原话见 §8）；我推出来、用户没有单独确认的写成「推论」。
 > 标记：✅ 用户已定 · 🔶 推论（由已定模型推出，用户尚未单独确认）· ❓ 未决
 
@@ -313,7 +315,7 @@ Codex gpt-6.2-sol，effort max，真实 `codex exec` + 真实 AskHuman 二进制
 |---|---|---|
 | `AskHuman help`（`Help`、`HELP` 同） | `--agent-help` 的内容 | 0 |
 | `AskHuman help <子命令> [后面的词]`，子命令是 agents / channel / config / dev / doctor / popup / setup / todo（不分大小写） | 等同 `<子命令> help [后面的词]`，所以 `help todo add` = `todo help add` | 0 |
-| `AskHuman help <别的词>`：没有自带 help 的子命令（away / daemon / update / mcp / cursor）或任何别的词 | 和裸 `help` 一样：`--agent-help` 的内容 | 0 |
+| `AskHuman help <别的词>`：没有自带 help 的子命令（away / daemon / update / mcp；`help cursor` 已改为路由到 `cursor --help`）或任何别的词 | 和裸 `help` 一样：`--agent-help` 的内容 | 0 |
 | `help` 后面带选项（`help -q …`、`help --whats-next`、`help --stdin`、`help -h` 等） | 不变：按提问解析 | 照旧 |
 | `AskHuman -q help` | 不变：一个字面就是 "help" 的问题（与 `-q todo` 同理） | 照旧 |
 | MCP 服务器拉起的子进程（环境里 `ASKHUMAN_FROM_MCP` 为 `1`）里的 `help` | 不变：那里第一个词是模型写的 message | 照旧 |

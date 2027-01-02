@@ -329,7 +329,8 @@ fn render_text(
         } else {
             out.push_str(&line);
             out.push('\n');
-            // The plugin can be switched off inside Antigravity; its hooks and MCP then never run.
+            // The plugin can be switched off inside Antigravity; its rules and hooks then never run
+            // (global `mcp_config.json` is independent).
             if target == AgentTarget::Antigravity && mode != agent_mode::Mode::None {
                 let host = antigravity_plugin::host_view();
                 if let Some(note) = render_antigravity_host_text(mode, host, lang) {
@@ -794,8 +795,8 @@ fn render_antigravity_host_text(
             "  ! antigravity {}\n",
             cfgio::t(
                 lang,
-                "plugin: switched off in Antigravity — hooks and MCP do not run",
-                "插件：在 Antigravity 中已停用 —— hooks 与 MCP 不会运行",
+                "plugin: switched off in Antigravity — rules and hooks do not run (global mcp_config.json is separate)",
+                "插件：在 Antigravity 中已停用 —— 规则与 hooks 不会运行（全局 mcp_config.json 独立生效）",
             )
         ));
     }
@@ -889,6 +890,8 @@ mod tests {
         )
         .unwrap();
         assert!(disabled.starts_with("  ! antigravity "));
+        assert!(disabled.contains("rules and hooks do not run"));
+        assert!(disabled.contains("global mcp_config.json"));
 
         let missing =
             render_antigravity_host_text(agent_mode::Mode::Mcp, HostView::default(), Lang::En)

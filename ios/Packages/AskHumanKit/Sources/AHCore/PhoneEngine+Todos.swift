@@ -67,6 +67,8 @@ extension PhoneEngine {
             TodoProjectsGet(), macId: macId, key: Self.todoProjectsKey(macId), timeout: Self.todoReadTimeout
         )
         guard case .projects(let projects) = reply else { throw BackendError.invalid("reply") }
+        let macName = macs[macId]?.record.displayName ?? ""
+        store.saveTodoProjectSnapshot(projects, macId: macId, macName: macName, now: clock.now())
         return projects
     }
 

@@ -44,7 +44,7 @@ export function useChannels(
     async () => ({ issues: await channelHealth(), connected: null }),
 ) {
   const { t, locale } = useI18n();
-  const { config, persist } = core;
+  const { config, persist, persistWith } = core;
 
   // ===== Channel health =====
   // The daemon's snapshot of channel faults, polled while `watching` (a fixed channel clears its
@@ -254,7 +254,7 @@ export function useChannels(
         code,
       });
       dd.userId = userId;
-      await persist();
+      await persistWith({ scope: ["channels.dingding."] });
       dingtalkError.value = false;
       dingtalkMessage.value = t("settings.channels.detected", { userId });
     } catch (e) {
@@ -315,7 +315,7 @@ export function useChannels(
         code,
       });
       fs.openId = openId;
-      await persist();
+      await persistWith({ scope: ["channels.feishu."] });
       feishuError.value = false;
       feishuMessage.value = t("settings.channels.feishuDetected", { openId });
     } catch (e) {
@@ -373,7 +373,7 @@ export function useChannels(
         code,
       });
       sl.userId = userId;
-      await persist();
+      await persistWith({ scope: ["channels.slack."] });
       slackError.value = false;
       slackMessage.value = t("settings.channels.slackDetected", { userId });
     } catch (e) {

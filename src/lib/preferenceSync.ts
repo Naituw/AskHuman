@@ -1,5 +1,3 @@
-import type { AppConfig } from "./types";
-
 export const labels: Record<string, [string, string]> = {
   "general.theme": ["主题", "Theme"],
   "general.language": ["界面语言", "Language"],
@@ -44,7 +42,6 @@ export const labels: Record<string, [string, string]> = {
   "general.collaborationStyle": ["协作风格与自定义内容", "Collaboration style and text"],
   "general.collaborationStyleCustomText": ["自定义协作内容", "Custom instructions"],
   "general.agentCollaborationStyles": ["各 Agent 协作风格与自定义内容", "Per-agent styles and text"],
-  "experimental.enabled": ["显示实验室", "Show Labs"],
   "experimental.agentNotes": ["允许 Agent 留言", "Allow agent notes"],
   "experimental.noteAlert": ["像提问一样提醒留言", "Alert me to notes like questions"],
   "general.menuBarIcon": ["菜单栏图标", "Menu bar icon"],
@@ -136,34 +133,13 @@ export const optionalPreferences = Object.keys(labels)
   .slice(36)
   .filter((k) => k !== "general.collaborationStyleCustomText");
 
-// A settings save carries every field, including fields that may have just changed on disk.
-export function preferenceSnapshot(config: AppConfig) {
-  return Object.fromEntries(
-    Object.keys(labels).map((key) => {
-      const value = key.split(".").reduce<unknown>((obj, k) => (obj as Record<string, unknown>)?.[k], config);
-      return [key, JSON.stringify(value)];
-    }),
-  );
-}
-
-export function refreshPreferences(
-  config: AppConfig,
-  previous: Record<string, string>,
-  updates: Record<string, unknown>,
-) {
-  const current = preferenceSnapshot(config);
-  for (const key of Object.keys(labels)) {
-    if (!(key in updates) || current[key] !== previous[key]) continue;
-    const parts = key.split(".");
-    const leaf = parts.pop()!;
-    const target = parts.reduce(
-      (o, name) => o[name] as Record<string, unknown>,
-      config as unknown as Record<string, unknown>,
-    );
-    if (!target) continue;
-    target[leaf] = updates[key];
-    previous[key] = JSON.stringify(updates[key]);
-  }
+export function valuesEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const entries = Object.entries(a);
+  return entries.length === Object.keys(b).length &&
+    entries.every(([key, value]) => key in b && valuesEqual(value, (b as Record<string, unknown>)[key]));
 }
 
 export function decisionImpact(row: PreferenceRow, choice: Decision) {
@@ -174,9 +150,9 @@ export function decisionImpact(row: PreferenceRow, choice: Decision) {
 export function proposedValue(row: PreferenceRow, choice: Decision) {
   switch (choice.action) {
     case "take":
-      return row.candidates[choice.index ?? 0].effective;
+      return row.candidates[choice.index ?? 0].item.value;
     case "reset":
-      return row.defaultValue;
+      return null;
     case "merge":
       return choice.merged ?? [];
     default:
@@ -185,6 +161,7 @@ export function proposedValue(row: PreferenceRow, choice: Decision) {
 }
 
 export function destination(row: PreferenceRow, choice: Decision, mode: PreferencesRequest["mode"]) {
+  if (mode === "undo" && row.pinned) return "local";
   switch (choice.action) {
     case "take":
       return row.resolves || mode === "undo" ? "both" : "local";
@@ -199,11 +176,11 @@ export function destination(row: PreferenceRow, choice: Decision, mode: Preferen
 }
 
 // Keep each side in order, including repeated lines. The full text remains visible alongside it.
-export function wordingChanges(local: Preference, remote: Preference) {
+export function wordingChanges(local: Preference, remote: Preference, defaultValue: Preference = null) {
   const lines = (value: Preference) =>
     value && typeof value === "object" && !Array.isArray(value) ? (value.customText?.split("\n") ?? []) : [];
-  const before = lines(local);
-  const after = lines(remote);
+  const before = lines(local ?? defaultValue);
+  const after = lines(remote ?? defaultValue);
   let start = 0;
   while (start < Math.min(before.length, after.length) && before[start] === after[start]) start++;
   let end = 0;

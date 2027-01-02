@@ -421,6 +421,7 @@ class PhoneEngine(
                 requestId,
                 inlineAssets = mac.caps.inlineAssets,
                 refs = mac.caps.messageRefs,
+                agentRefs = mac.caps.agentRefs,
             )
             check(send(macId, read) != null) { COMPUTER_OFFLINE }
             val k = macId to read.reqId

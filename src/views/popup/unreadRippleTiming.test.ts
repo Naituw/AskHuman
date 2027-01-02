@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { rippleFrame, rippleRadius } from "./unreadRipple";
+import css from "./UnreadRipple.vue?raw";
+import { rippleRadius } from "./unreadRipple";
 
 describe("accepted unread ripple", () => {
   it("covers the farthest row corner at any Sidebar width", () => {
@@ -8,25 +9,30 @@ describe("accepted unread ripple", () => {
     expect(rippleRadius(320, 74, 11, 18)).toBeCloseTo(Math.hypot(309, 56) * 1.05);
   });
 
-  it("overlaps expansion and linear fade, then rests for one second", () => {
-    expect(rippleFrame(0, 250)).toMatchObject({ scale: .02, opacity: 1, opaquePercent: 100 });
-    expect(rippleFrame(800, 250).opacity).toBe(1);
-    expect(rippleFrame(1550, 250).opacity).toBe(.5);
-    expect(rippleFrame(2000, 250)).toMatchObject({ scale: 1, opaquePercent: 60 });
-    expect(rippleFrame(2000, 250).opacity).toBeCloseTo(.2);
-    expect(rippleFrame(2300, 250)).toMatchObject({ opacity: 0, sleepMs: 1000 });
-    expect(rippleFrame(3299, 250).sleepMs).toBe(1);
-    expect(rippleFrame(3300, 250)).toEqual(rippleFrame(0, 250));
+  it("keeps the original expansion curve, overlapping linear fade and one-second rest", () => {
+    expect(css).toContain("3300ms cubic-bezier(.684, 0, .74, 0) infinite");
+    expect(css).toContain("ripple-expand var(--expand)");
+    expect(css).toContain("ripple-fade 3300ms linear infinite");
+    const timestamps = (name: string) => {
+      const frames = css.split("@keyframes " + name)[1].split("\n}")[0];
+      return Array.from(frames.matchAll(/([\d.]+)%/g), match => Math.round(Number(match[1]) * 3300 / 100));
+    };
+    for (const name of ["ripple-expand", "ripple-sharp", "ripple-soft"]) {
+      expect(timestamps(name)).toEqual([0, 2000, 3300]);
+    }
+    expect(timestamps("ripple-fade")).toEqual([0, 800, 2300, 3300]);
+    expect(css).toMatch(/@keyframes ripple-fade[^@]*opacity: 1;[^@]*opacity: 0;/);
+    expect(css).toContain("scale(var(--ripple-start))");
   });
 
-  it("uses the saved slow curve and quadratic physical feather, including on resize", () => {
-    // Bezier parameter .5 gives time .659 and expansion .125 for the v2 curve.
-    for (const radius of [180, 250, 400]) {
-      const result = rippleFrame(1318, radius);
-      const start = 5 / radius;
-      expect(result.scale).toBeCloseTo(start + (1 - start) * .125, 4);
-      const physicalFeather = (1 - result.opaquePercent / 100) * radius * result.scale;
-      expect(physicalFeather).toBeCloseTo(100 * .125 ** 2, 3);
-    }
+  it("crossfades static textures to a 100px feather without animating paint properties", () => {
+    expect(css).toContain("radial-gradient(");
+    expect(css).toContain("calc(100% - 100px)");
+    expect(css).toMatch(/@keyframes ripple-sharp[^@]*opacity: 1;[^@]*opacity: 0;/);
+    expect(css).toMatch(/@keyframes ripple-soft[^@]*opacity: 0;[^@]*opacity: 1;/);
+    expect(css).not.toContain("will-change");
+    const frames = css.slice(css.indexOf("@keyframes"));
+    expect(frames).not.toMatch(/background|gradient|filter/);
+    expect(frames).toContain("scale(1)");
   });
 });

@@ -17,6 +17,15 @@ import { IOS_DIRECT_DEFAULT_PORT, brokerFill, detectBroker, isHintKind, type Ios
 
 const IDLE_POLL_MS = 3000;
 const PAIRING_POLL_MS = 1000;
+// An import replaces the whole broker even if another host changed it since the form loaded.
+const IMPORTED_IOS_BROKER_PATHS = [
+  "channels.ios.mode",
+  "channels.ios.host",
+  "channels.ios.port",
+  "channels.ios.wsPort",
+  "channels.ios.username",
+  "channels.ios.relayUrl",
+];
 
 interface LocalPairing {
   ticketId: string;
@@ -76,10 +85,10 @@ export function useIosChannel() {
       ios.value.mode = "direct";
       ios.value.directPort ||= IOS_DIRECT_DEFAULT_PORT;
     } else {
-      ios.value.mode = "broker";
       const returningToSaved = wasDirect && ios.value.host.trim() !== "" && detectBroker(ios.value.host) === id;
       const fill = returningToSaved ? null : brokerFill(id);
       if (!fill && !wasDirect) return;
+      ios.value.mode = "broker";
       if (fill) Object.assign(ios.value, fill);
     }
     await persist();
@@ -525,14 +534,18 @@ export function useIosChannel() {
     if (!text) return;
     try {
       const fields = await iosConnectionImport(text);
-      Object.assign(ios.value, fields);
+      Object.assign(ios.value, fields, { mode: "broker" });
       // The imported setting is the truth: an empty relay in it means "public", and the host decides the service again.
       ownRelay.value = fields.relayUrl.trim() !== "";
       brokerPick.value = null;
       importText.value = "";
       connectionMessage.value = doneText;
       connectionError.value = false;
-      await persist();
+      if (!fields.password.trim() && ctx.secretsReady.value) {
+        await ctx.clearSecret("iosBroker", { strict: true, forcePaths: IMPORTED_IOS_BROKER_PATHS });
+      } else {
+        await ctx.persistWith({ forcePaths: IMPORTED_IOS_BROKER_PATHS });
+      }
     } catch (e) {
       connectionMessage.value = String(e);
       connectionError.value = true;

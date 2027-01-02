@@ -501,7 +501,7 @@ pub fn ask_view_with(
     for q in &request.questions {
         texts.push(q.message.as_str());
     }
-    let (inline_assets, todo_refs) = if request.is_markdown {
+    let (inline_assets, view_refs, plain_agent_titles) = if request.is_markdown {
         let base_dir = looks_like_workspace_path(origin.project_key())
             .then(|| std::path::Path::new(origin.project_key()));
         let existing: Vec<(&FileAttachment, &AssetRef)> =
@@ -515,17 +515,30 @@ pub fn ask_view_with(
                 &mut thumbs_left,
             ),
             refs(&texts),
+            std::collections::HashMap::new(),
         )
     } else {
-        (Vec::new(), Vec::new())
+        // Plain-text asks cannot show chips, so links are flattened below. Look up live titles
+        // only when an `askhuman://agent/` link is actually present.
+        let titles = if texts.iter().any(|t| crate::agent_refs::may_contain(t)) {
+            super::message_refs::agent_titles_from_refs(&refs(&texts))
+        } else {
+            std::collections::HashMap::new()
+        };
+        (Vec::new(), Vec::new(), titles)
     };
-    // A Markdown text keeps its links to todos: the phone draws them as chips (`refs` says how each todo stands)
-    // or, when it cannot, the gateway writes them out for it. A plain text has no way to show a link.
+    // A Markdown text keeps its inline links (`todo-ref`, `agent-ref`): the peer draws them as chips
+    // (`refs` carries their state) or, when it lacks a capability, the gateway flattens them. A plain
+    // text has no way to show a link, so both kinds are flattened here.
     let shown = |text: &str| -> String {
         if request.is_markdown {
             text.to_string()
         } else {
-            crate::todo_refs::flatten(text).into_owned()
+            let todo_plain = crate::todo_refs::flatten(text);
+            crate::agent_refs::flatten_with(&todo_plain, |target| {
+                plain_agent_titles.get(&target.key()).cloned()
+            })
+            .into_owned()
         }
     };
     let questions = request
@@ -580,7 +593,7 @@ pub fn ask_view_with(
         }),
         confirm: None,
         inline_assets,
-        refs: todo_refs,
+        refs: view_refs,
     };
     BuiltView { view, assets }
 }
@@ -809,12 +822,11 @@ mod tests {
     const LINK: &str = "[Fix login](askhuman://todo/a1b2c3d4-0000-4000-8000-000000000001)";
 
     fn pending_ref() -> RefView {
-        RefView {
-            kind: "todo".into(),
-            id: "a1b2c3d4-0000-4000-8000-000000000001".into(),
-            state: "pending".into(),
-            project: Some("p1".into()),
-        }
+        RefView::todo(
+            "a1b2c3d4-0000-4000-8000-000000000001",
+            "pending",
+            Some("p1".into()),
+        )
     }
 
     #[test]
@@ -858,6 +870,35 @@ mod tests {
         let ask = built.view.ask.unwrap();
         assert_eq!(ask.message.text, "About 📌 Fix login (#a1b2c3d4)");
         assert_eq!(ask.questions[0].text, "Start 📌 Fix login (#a1b2c3d4)?");
+        assert!(built.view.refs.is_empty());
+    }
+
+    #[test]
+    fn a_plain_text_ask_flattens_agent_refs_with_live_titles_and_drops_sidecars() {
+        let agent_link = "[Old](askhuman://agent/codex:0195a1b2-3c4d-7e8f)";
+        let request = AskRequest::new(
+            MessagePrompt::new(format!("See {agent_link} and {LINK}"), Vec::new()),
+            vec![Question::new(format!("Check {agent_link}?"), vec![])],
+            false,
+        );
+        let built = ask_view_with(&request, &origin(), 1, 1, &|_| {
+            vec![RefView {
+                kind: "agent".into(),
+                id: "codex:0195a1b2-3c4d-7e8f".into(),
+                state: "working".into(),
+                project: None,
+                resolved_id: Some("codex:0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b".into()),
+                agent_kind: Some("codex".into()),
+                title: Some("Fix login test".into()),
+                ambiguous: false,
+            }]
+        });
+        let ask = built.view.ask.unwrap();
+        assert_eq!(
+            ask.message.text,
+            "See [Codex] Fix login test and 📌 Fix login (#a1b2c3d4)"
+        );
+        assert_eq!(ask.questions[0].text, "Check [Codex] Fix login test?");
         assert!(built.view.refs.is_empty());
     }
 

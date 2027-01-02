@@ -13,6 +13,7 @@ const props = defineProps<{
   /** 当前帧（尚未收到首帧时为 null → 加载占位）。 */
   frame: AgentDetailFrame | null;
   remote?: boolean;
+  hostId?: string | null;
 }>();
 
 const todosOpen = ref(true);
@@ -38,7 +39,7 @@ const todoSummary = computed(() => {
   </div>
   <template v-else>
     <ActivityRail v-if="frame.activityTimeline?.length" :key="'rail-' + frame.sessionId" :entries="frame.activityTimeline" />
-    <LatestAgentText :key="frame.sessionId" :candidate="frame.latestText" :legacy-text="frame.text" :remote="remote" />
+    <LatestAgentText :key="frame.sessionId" :candidate="frame.latestText" :legacy-text="frame.text" :remote="remote" :host-id="hostId ?? null" />
     <p v-if="!frame.activityTimeline?.length && !frame.latestText?.text && !frame.text && !frame.steps.length" class="act-none">
       {{ t("console.noActivity") }}
     </p>
@@ -123,8 +124,22 @@ const todoSummary = computed(() => {
   border-radius: 50%;
 }
 .step-dot.running {
-  background: var(--ind-working, #30d158);
+  position: relative;
+}
+.step-dot.running::before,
+.step-dot.running::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+.step-dot.running::before {
+  background: #30d158;
+  opacity: 0;
   animation: pulse-green 1.4s ease-in-out infinite;
+}
+.step-dot.running::after {
+  background: var(--ind-working, #30d158);
 }
 .step-dot.done {
   background: var(--text-tertiary);
@@ -134,13 +149,12 @@ const todoSummary = computed(() => {
   background: #ff453a;
 }
 @keyframes pulse-green {
-  0%,
-  100% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, #30d158 30%, transparent);
-  }
-  50% {
-    box-shadow: 0 0 0 4px color-mix(in srgb, #30d158 14%, transparent);
-  }
+  0%, 100% { transform: scale(1); opacity: .3; }
+  50% { transform: scale(2.143); opacity: .14; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .spinner { animation: none; }
+  .step-dot.running::before { animation: none; display: none; }
 }
 .step-label {
   flex: none;

@@ -399,7 +399,7 @@ const piVersionMessage = computed(() =>
           :outdated="status.stop.outdated"
           :busy="busy"
           @toggle="(value: boolean) => toggleStop(meta.id, value)"
-          @update="toggleStop(meta.id, true)"
+          @update="updateArtifact(meta.id, 'hook')"
         >
           <template v-if="status.stop.otherHandlersDetected" #below>
             <p class="sx-sub-err">{{ t("settings.integration.stopCoexist") }}</p>

@@ -128,6 +128,7 @@
     <string name="confirm_dismiss_body">This will send \"%1$s\" to the agent.</string>
     <string name="confirm_expires_in">Expires in %1$s</string>
     <string name="confirm_expired">Expired</string>
+    <string name="confirm_reason_label">Reason</string>
     <string name="note_title">Note</string>
     <string name="note_other_count">Other notes · %1$d</string>
     <string name="note_reply">Reply</string>
@@ -202,6 +203,8 @@
     <string name="agent_detail_mode_mute">Stop using AskHuman</string>
     <string name="agent_detail_live_watch">Live Watch</string>
     <string name="agent_detail_watch_paused">Watch paused</string>
+    <string name="agent_detail_watch_ended">The session has ended.</string>
+    <string name="agent_detail_watch_limit">Only a few sessions can be watched live at once.</string>
     <string name="agent_detail_watch_update_mac">Update AskHuman on the device to use Live Watch.</string>
     <string name="agent_detail_continue_title">Continue session</string>
     <string name="agent_detail_cannot_receive">This session cannot receive messages right now.</string>
@@ -211,6 +214,12 @@
     <string name="agent_detail_withdrawn">Message withdrawn</string>
     <string name="agent_detail_already_read">The agent already read this message.</string>
     <string name="agent_detail_sent_no_notify">Delivered. Result notification limit reached.</string>
+    <string name="agent_ref_working">Working</string>
+    <string name="agent_ref_waiting">Waiting for your reply</string>
+    <string name="agent_ref_idle">Idle</string>
+    <string name="agent_ref_ended">Ended</string>
+    <string name="agent_ref_gone">Session not found</string>
+    <string name="agent_ref_ambiguous">Ambiguous session reference</string>
     <string name="mode_title">Away &amp; pause</string>
     <string name="mode_question">Question mode</string>
     <string name="mode_paused">AskHuman paused</string>

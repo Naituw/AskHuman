@@ -11,6 +11,7 @@ import type { InlineAssetRef } from "./types";
 import { shouldDefaultWrap } from "./wideBlocks";
 import { parseHtmlFenceMode } from "./htmlSandbox";
 import { todoIdOfHref } from "./todoRefs";
+import { agentHref, parseAgentHref } from "./agentRefs";
 
 // Mark the sole code_inline inside a file link when it names the target file itself,
 // so CSS can render `[`plan.md`](...)` without a detached inline-code box.
@@ -217,6 +218,17 @@ export const markdownReady: Promise<void> = Promise.all([
             token.attrSet("data-todo-unavailable", "");
             token.attrs = token.attrs?.filter(([name]) => name !== "href") ?? null;
           }
+        }
+      }
+      if (settings.agentRefs) {
+        // A reference to an Agent session is drawn as a chip with brand logo + live status dot + live latest title.
+        const token = tokens[idx];
+        const agentTarget = parseAgentHref(token.attrGet("href") ?? "");
+        if (agentTarget) {
+          token.attrJoin("class", "md-agent-ref");
+          token.attrSet("data-agent-ref", agentTarget.key);
+          token.attrSet("data-agent-kind", agentTarget.kind);
+          token.attrSet("href", agentHref(agentTarget.kind, agentTarget.id));
         }
       }
       if (settings.localImages) {
@@ -493,6 +505,11 @@ export interface MarkdownOptions {
    * - omitted/false: stays a plain link.
    */
   todoRefs?: boolean | "readonly";
+  /**
+   * Render inline Agent session references (`askhuman://agent/<kind>:<id>`) as live chips
+   * (`a.md-agent-ref`) whose logo, status dot, latest title, and click jump are managed by the host.
+   */
+  agentRefs?: boolean;
 }
 
 // Copy / done icons reused for the code-block copy button (stroke-based, theme-aware).

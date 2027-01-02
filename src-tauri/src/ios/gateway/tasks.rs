@@ -276,14 +276,7 @@ impl Actor {
             return Err(InterjectResult::rejected("empty"));
         }
         // The state decides whether the text can still reach the Agent: never go by the cache.
-        self.refresh_agents(self.now());
-        let Some(agent) = self
-            .live
-            .agents
-            .iter()
-            .find(|a| a.key == send.agent_key)
-            .cloned()
-        else {
+        let Some(agent) = self.refresh_and_find_agent(self.now(), &send.agent_key) else {
             return Err(InterjectResult::rejected("notFound"));
         };
         if !replace && !agent.can_interject.ok {

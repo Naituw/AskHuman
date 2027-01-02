@@ -41,12 +41,13 @@ extension PhoneEngine {
         // an older one is asked what it always was.
         let pictures = macs[macId]?.caps?.historyPictures == true
         let inlineAssets = macs[macId]?.caps?.inlineAssets == true
-        // A Mac that opens todo links keeps them in the exchanges it sends (the phone opens them), with the refs beside.
+        // A Mac that opens todo/agent links keeps them in the exchanges it sends, with the refs beside.
         let refs = macs[macId]?.caps?.messageRefs == true
+        let agentRefs = macs[macId]?.caps?.agentRefs == true
         let reply = try await todoRequest(
             SessionHistoryGet(
                 reqId: reqId, agentKey: agentKey, beforeMs: beforeMs, beforeId: beforeId, limit: limit,
-                pictures: pictures, inlineAssets: inlineAssets, refs: refs
+                pictures: pictures, inlineAssets: inlineAssets, refs: refs, agentRefs: agentRefs
             ),
             macId: macId, key: Self.sessionHistoryKey(macId, reqId), timeout: Self.todoReadTimeout,
             supported: { $0.sessionHistory }
@@ -63,8 +64,9 @@ extension PhoneEngine {
         let reqId = String(sessionHistorySeq)
         let inlineAssets = macs[macId]?.caps?.inlineAssets == true
         let refs = macs[macId]?.caps?.messageRefs == true
+        let agentRefs = macs[macId]?.caps?.agentRefs == true
         let reply = try await todoRequest(
-            HistoryExchangeGet(reqId: reqId, id: id, inlineAssets: inlineAssets, refs: refs),
+            HistoryExchangeGet(reqId: reqId, id: id, inlineAssets: inlineAssets, refs: refs, agentRefs: agentRefs),
             macId: macId, key: Self.historyExchangeKey(macId, reqId), timeout: Self.todoReadTimeout,
             supported: { $0.historyPictures }
         )

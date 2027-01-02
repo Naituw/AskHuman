@@ -88,6 +88,7 @@ export function useHistoryPreview(deps: {
   const owner = shallowRef<HistoryEntry | null>(deps.entry.value);
   const ownerId = computed(() => historyOwnerId(owner.value?.id));
   const isRemote = computed(() => Boolean(owner.value?.remote));
+  const remoteHostId = computed(() => owner.value?.remote?.hostId ?? "");
   const remoteHostName = computed(() => owner.value?.remote?.hostName || owner.value?.remote?.hostId || "");
   const remoteInlineAssets = computed<ReadonlyMap<string, InlineAssetRef>>(() => {
     const map = new Map<string, InlineAssetRef>();
@@ -428,6 +429,7 @@ export function useHistoryPreview(deps: {
     ownerId,
     remote: isRemote,
     remoteReadOnly: isRemote,
+    remoteHostId,
     remoteHostName,
     remoteInlineAssets,
     ownerProject: computed(() => owner.value?.project ?? ""),

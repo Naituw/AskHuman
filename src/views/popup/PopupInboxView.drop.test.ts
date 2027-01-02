@@ -1,10 +1,9 @@
 import { h, onBeforeUnmount, onMounted } from "vue";
-import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
-import { createI18n } from "vue-i18n";
+import { flushPromises, type VueWrapper } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import en from "../../i18n/en";
 import type { DropLogEntry, PopupInboxRequest } from "../../lib/types";
 import type { DropFailure, DropResult } from "./dropFeedback";
+import { mountPopup } from "./mountPopup.testkit";
 import type { PopupScope } from "./usePopupCore";
 
 // Files dragged over the inbox window (docs/specs/popup-inbox-collapse.md C28-C32; R13, R15, R16): resting over the small
@@ -210,7 +209,7 @@ describe("files dragged over the window", () => {
   async function start(...ids: string[]) {
     if (ids.length) requests = ids.map(id => ask(id));
     requests = requests.map(r => r.interaction.type === "ask" && mock.stacked.has(r.requestId) ? ask(r.requestId, mock.stacked.get(r.requestId)) : r);
-    wrapper = mount(PopupInboxView, { attachTo: document.body, global: { plugins: [createI18n({ legacy: false, locale: "en", messages: { en } })] } });
+    wrapper = mountPopup(PopupInboxView);
     await flushPromises();
   }
   /** Everything put away: the small window. */

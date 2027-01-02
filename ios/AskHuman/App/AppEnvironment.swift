@@ -210,11 +210,24 @@ struct LaunchOptions {
 final class AppEnvironment {
     static var current: AppEnvironment?
 
+    /// Single process-wide runtime shared by SwiftUI scenes and headless `AppIntent` launches.
+    static var shared: AppEnvironment {
+        if let current { return current }
+        let env = AppEnvironment()
+        current = env
+        return env
+    }
+
     let store: AppStore
     let push: PushCoordinator
+    let vault: Vault
+    let localStore: LocalStore
+    let intents: IntentService
     let launch: LaunchOptions
     let mock: MockBackend?
     private let networkWatcher: NetworkPathWatcher?
+    private var headlessInitialized = false
+    private var uiStarted = false
     #if DEBUG
     private(set) var sessionPageFixture: SessionPageFixture?
     #endif
@@ -226,8 +239,14 @@ final class AppEnvironment {
         let defaults = UserDefaults.standard
         let drafts: DraftStore
         let vault: Vault
+        let localStore: LocalStore
+        let intentPreferences: IntentPreferences
         if launch.mock {
             vault = Vault(secrets: MemorySecretStore())
+            localStore = LocalStore(
+                root: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("ah-mock-store-\(UUID().uuidString)", isDirectory: true)
+            )
             let backend = MockBackend(
                 scenario: launch.scenario, latency: launch.latency, syncDelay: launch.syncDelay, cachedInbox: launch.cachedInbox,
                 summariesOnly: launch.summariesOnly
@@ -274,6 +293,7 @@ final class AppEnvironment {
             if let autoAdvance = launch.autoAdvance { suite.set(autoAdvance, forKey: "ah.autoAdvance") }
             if let developerMode = launch.developerMode { suite.set(developerMode, forKey: "ah.developerMode") }
             store = AppStore(backend: backend, drafts: drafts, defaults: suite)
+            intentPreferences = IntentPreferences(defaults: suite)
             #if DEBUG
             if launch.scenario.isSessionPage || (launch.scenario == .todoPick && UserDefaults.standard.string(forKey: "AHSessionPageFixture") != nil) {
                 sessionPageFixture = SessionPageFixture.start(store: store, backend: backend, scenario: launch.scenario, drafts: drafts)
@@ -294,6 +314,7 @@ final class AppEnvironment {
             let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent("AskHuman", isDirectory: true)
             let local = LocalStore(root: support)
+            localStore = local
             let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent("AskHumanAssets", isDirectory: true)
             let pushEnv = Bundle.main.object(forInfoDictionaryKey: "AHPushEnvironment") as? String
@@ -315,13 +336,15 @@ final class AppEnvironment {
             mock = nil
             drafts = local
             store = AppStore(backend: engine, drafts: drafts)
+            intentPreferences = IntentPreferences(defaults: defaults)
             let watcher = NetworkPathWatcher(backend: engine)
             watcher.start()
             networkWatcher = watcher
             // After a reinstall the keychain still holds the pairings but the app has never run.
             leftoverPairings = defaults.bool(forKey: "ah.hasLaunched") ? 0 : vault.pairings().count
         }
-        defaults.set(true, forKey: "ah.hasLaunched")
+        self.vault = vault
+        self.localStore = localStore
         // Both the ended strip's button and its countdown use the same slide as advancing after a send.
         store.animatePageMove = { [weak store = store] change in
             if let store { RequestPageTransition.shared.move(in: store, change: change) } else { change() }
@@ -329,26 +352,48 @@ final class AppEnvironment {
         store.describeError = { $0.userMessage }
         store.pageIsCovered = { PageEditing.isCovered }
         store.pageIsVisible = { PageEditing.isVisible }
-        push = PushCoordinator(store: store, vault: vault, simulated: launch.mock)
+        let pushCoordinator = PushCoordinator(store: store, vault: vault, simulated: launch.mock)
+        push = pushCoordinator
+        intents = IntentService(
+            backend: store.backend, vault: vault, store: localStore, preferences: intentPreferences,
+            hasActiveDraft: { id in
+                await MainActor.run { AppEnvironment.current?.store.hasDraft(forItemId: id) ?? false }
+            }
+        ) { _ in
+            await MainActor.run { AppEnvironment.current?.push.syncUrgentNotifications() }
+        }
         if let tab = launch.tab { store.tab = tab }
         Self.current = self
         AppDiagnostics.install(store: store)
     }
 
-    func start() async {
-        // These two are in place before anything can ask the mock for a list or start a task.
-        if let backend = mock {
-            if launch.noModels { await backend.setOffersModels(false) }
-            if launch.maxControl { await backend.setOffersMaxControl(true) }
-            if let reason = launch.failTask { await backend.setFailNextTask(reason) }
-            if let reason = launch.failSessionEdit { await backend.setFailNextSessionEdit(reason) }
-            await backend.setTaskAttachmentOptions(supported: !launch.noTaskAttachments, failUpload: launch.failTaskUpload)
-            if let request = launch.failNote {
-                await backend.failSubmission(id: CachedRequest.key(MockData.homeMacId, request), reason: launch.failNoteReason)
+    /// Idempotent startup safe for cold, locked-screen headless `AppIntent` launches without waiting for `RootView`.
+    func ensureStarted() async {
+        if !headlessInitialized {
+            headlessInitialized = true
+            // These are in place before anything can ask the mock for a list or start a task.
+            if let backend = mock {
+                await backend.setTodoProjectCacheStore(localStore)
+                if launch.noModels { await backend.setOffersModels(false) }
+                if launch.maxControl { await backend.setOffersMaxControl(true) }
+                if let reason = launch.failTask { await backend.setFailNextTask(reason) }
+                if let reason = launch.failSessionEdit { await backend.setFailNextSessionEdit(reason) }
+                await backend.setTaskAttachmentOptions(supported: !launch.noTaskAttachments, failUpload: launch.failTaskUpload)
+                if let request = launch.failNote {
+                    await backend.failSubmission(id: CachedRequest.key(MockData.homeMacId, request), reason: launch.failNoteReason)
+                }
+                if launch.annotate { await backend.allowAnnotations() }
             }
-            if launch.annotate { await backend.allowAnnotations() }
         }
         await store.start()
+    }
+
+    func start() async {
+        await ensureStarted()
+        guard !uiStarted else { return }
+        uiStarted = true
+        UserDefaults.standard.set(true, forKey: "ah.hasLaunched")
+        AskHumanShortcuts.updateAppShortcutParameters()
         if launch.webMarkdown, launch.webTimeout >= 1 {
             // Prewarm one idle Markdown WKWebView shortly after launch so the first card opens fast
             // without competing with initial UI presentation (skipped when testing tiny load timeouts).

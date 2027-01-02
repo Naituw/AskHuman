@@ -233,7 +233,9 @@ describe("AgentsHubPage", () => {
     expect(wrapper.findAll(".sx-row.is-link")[0].element).toBe(row.element);
     expect(row.get(".brand-badge").attributes("data-badge")).toBe("behavior");
     expect(row.get(".sx-row-label").text()).toBe("Behavior");
-    expect(row.get(".sx-row-sub").text()).toBe("Collaboration style, agent notes, and session titles");
+    expect(row.get(".sx-row-sub").text()).toBe(
+      "Collaboration style, agent notes, session titles, and agent collaboration",
+    );
     expect(wrapper.find("#collaboration-default, #agent-notes, #session-title").exists()).toBe(false);
     await row.trigger("click");
     expect(context.navigate).toHaveBeenCalledWith({ page: "agents", child: "behavior" });
@@ -250,7 +252,9 @@ describe("AgentsHubPage", () => {
     const { wrapper } = mountHub({ modes: { cursor: modeStatus({ mode: "cli" }) } });
     expect(wrapper.get("h1").text()).toBe(t("settings.ui.nav.agents"));
     expect(wrapper.get('[data-testid="agents-behavior-row"] .sx-row-label').text()).toBe("行为");
-    expect(wrapper.get('[data-testid="agents-behavior-row"] .sx-row-sub').text()).toBe("默认协作风格、Agent 留言与会话标题");
+    expect(wrapper.get('[data-testid="agents-behavior-row"] .sx-row-sub').text()).toBe(
+      "默认协作风格、Agent 留言、会话标题与 Agent 协作",
+    );
     expect(pills(rowOf(wrapper, "cursor"))).toContain(t("settings.integration.tag.integrated"));
   });
 });

@@ -144,7 +144,7 @@ pub fn recover_note(scope: &Scope, raw_note_id: &str, full: bool) -> Result<Stri
             full,
             history_limit: crate::config::AppConfig::load_without_secrets()
                 .general
-                .history_limit,
+                .history_limit(),
             recovery_db_path: &crate::paths::config_dir().join("state/requests.sqlite3"),
             storage_dir: &crate::paths::show_last_dir(),
             now_ms: crate::history::now_ms(),
@@ -364,7 +364,7 @@ pub fn recover(
 ) -> Result<String, Error> {
     let history_limit = crate::config::AppConfig::load_without_secrets()
         .general
-        .history_limit;
+        .history_limit();
     recover_with(
         RecoverInput {
             scope,

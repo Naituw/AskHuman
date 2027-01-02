@@ -6,12 +6,12 @@
 import { historyPartitionOf, historySessionToken } from "../../lib/history";
 import { currentTitleOf, periodAt, sameTitle } from "../../lib/titleHistory";
 import type { HistoryRow } from "./historyRows";
-import type { HistoryEntry, SessionTitlePeriod, SessionTitleSearchHit } from "../../lib/types";
+import type { HistoryListEntry, SessionTitlePeriod, SessionTitleSearchHit } from "../../lib/types";
 
 /** The title periods of each session of the window, by the session token of `lib/history.ts`. */
 export type TimelineMap = Readonly<Record<string, readonly SessionTitlePeriod[]>>;
 
-export function sessionTokenOf(entry: HistoryEntry): string {
+export function sessionTokenOf(entry: HistoryListEntry): string {
   return historyPartitionOf(entry).token;
 }
 
@@ -21,7 +21,7 @@ export function tokenOfHit(hit: Pick<SessionTitleSearchHit, "agentKind" | "sessi
 }
 
 /** The title the entry's session showed when the entry was recorded. A request another Mac asked has no timeline here. */
-export function titleAtEntry(timelines: TimelineMap, entry: HistoryEntry): string {
+export function titleAtEntry(timelines: TimelineMap, entry: HistoryListEntry): string {
   if (entry.remote) return "";
   return periodAt(timelines[sessionTokenOf(entry)], entry.timestampMs)?.title ?? "";
 }
@@ -37,7 +37,7 @@ export function currentTitleFor(
 
 /** The titles the entry's session had when the entry was recorded and no longer has: the timeline's, then the snapshot's. */
 export function formerTitlesAt(
-  entry: HistoryEntry,
+  entry: HistoryListEntry,
   timelines: TimelineMap,
   currentTitle: string,
   then = titleAtEntry(timelines, entry),
@@ -54,7 +54,7 @@ export function formerTitlesAt(
 
 /** The small mutable part of the search index, invalidated only by entries or title changes. */
 export function indexTitles(
-  entries: readonly HistoryEntry[],
+  entries: readonly HistoryListEntry[],
   resolved: Readonly<Record<string, string>>,
   timelines: TimelineMap,
 ) {
@@ -72,20 +72,25 @@ export function indexTitles(
 
 /** Match each word once. Only a word missing from all current fields can require a former title. */
 export function searchHistory(
-  scope: HistoryEntry[],
+  scope: HistoryListEntry[],
   keywords: readonly string[],
   rows: ReadonlyMap<string, HistoryRow>,
   labels: ReadonlyMap<string, string>,
   titles: ReturnType<typeof indexTitles>,
+  bodyHitsByWord: ReadonlyMap<string, ReadonlySet<HistoryListEntry>>,
 ) {
   const aliases = new Map<string, string>();
-  const entries = scope.filter(({ id }) => {
-    const { body } = rows.get(id)!;
+  const entries = scope.filter((entry) => {
+    const { id } = entry;
+    const { meta } = rows.get(id)!;
     const label = labels.get(id)!;
     const title = titles.get(id)!;
     let neededRecorded = false;
     for (const word of keywords) {
-      if (title.current.includes(word) || label.includes(word) || body.includes(word)) continue;
+      if (
+        title.current.includes(word) || label.includes(word) || meta.includes(word) ||
+        (bodyHitsByWord.get(word)?.has(entry) ?? false)
+      ) continue;
       if (!title.recorded.includes(word)) return false;
       neededRecorded = true;
     }
@@ -113,15 +118,15 @@ export interface OtherPeriodsHint {
  * every request the window's project, session and period choices leave; `results` is what the search kept of them.
  */
 export function otherPeriodsHints(args: {
-  results: readonly HistoryEntry[];
-  scope: readonly HistoryEntry[];
+  results: readonly HistoryListEntry[];
+  scope: readonly HistoryListEntry[];
   aliasHits: ReadonlyMap<string, string>;
   timelines: TimelineMap;
   resolved: Readonly<Record<string, string>>;
 }): OtherPeriodsHint[] {
   if (!args.aliasHits.size) return [];
   const matchedTitles = new Map<string, Set<string>>();
-  const sessions = new Map<string, HistoryEntry>();
+  const sessions = new Map<string, HistoryListEntry>();
   for (const entry of args.results) {
     const title = args.aliasHits.get(entry.id);
     if (!title) continue;
@@ -173,7 +178,7 @@ export interface SessionRow {
  */
 export function sessionRowsOf(args: {
   hits: readonly SessionTitleSearchHit[];
-  results: readonly HistoryEntry[];
+  results: readonly HistoryListEntry[];
   localCounts: ReadonlyMap<string, number>;
   project: string;
   allProjects: string;
@@ -194,6 +199,6 @@ export function sessionRowsOf(args: {
 }
 
 /** Whether the entry was recorded within `[fromMs, toMs)`; with no end, from `fromMs` on. */
-export function inPeriod(entry: HistoryEntry, fromMs: number, toMs: number | null): boolean {
+export function inPeriod(entry: HistoryListEntry, fromMs: number, toMs: number | null): boolean {
   return entry.timestampMs >= fromMs && (toMs === null || entry.timestampMs < toMs);
 }

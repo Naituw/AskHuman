@@ -4,7 +4,7 @@ import type { SessionMark, StoredSessionMark } from "./sessionMarks";
 import type {
   AgentCollaborationConfig,
   AgentsInit,
-  AppConfig,
+  ConfigPatchOp,
   AwayOp,
   AwaySnapshot,
   CapsuleInit,
@@ -28,7 +28,10 @@ import type {
   AgentMode,
   AgentModeStatus,
   HistoryEntry,
+  HistoryEntryResponse,
   HistoryInit,
+  HistoryListResponse,
+  HistorySearchResponse,
   HistorySessionTitleRequest,
   HistorySessionTitleResult,
   HistoryTitleTimeline,
@@ -89,6 +92,8 @@ import type {
   TodoGroup,
   TodoRefDetail,
   TodoRefStateEntry,
+  AgentRefStateEntry,
+  AgentMentionItem,
   TodoSyncProject,
   TodoSyncProjectDetails,
   TodoSyncRepair,
@@ -406,8 +411,8 @@ export const iosConnectionImport = (text: string) =>
   invoke<IosConnectionFields>("ios_connection_import", { text });
 export const iosPairQr = (text: string) => invoke<string>("ios_pair_qr", { text });
 
-export const saveSettings = (config: AppConfig, secretActions: SecretActions, changedPreferences?: string[]) =>
-  invoke<void>("save_settings", { config, secretActions, changedPreferences });
+export const saveSettings = (ops: ConfigPatchOp[], secretActions: SecretActions) =>
+  invoke<void>("save_settings", { ops, secretActions });
 export const preferenceSync = (request: PreferencesRequest) =>
   invoke<SyncView>("preference_sync", { request });
 
@@ -454,8 +459,11 @@ export const saveCollaborationStyle = (
 export const saveAgentCollaborationSettings = (settings: AgentCollaborationConfig, previous: AgentCollaborationConfig) =>
   invoke<AgentCollaborationConfig>("save_agent_collaboration_settings", { settings, previous });
 
-export const saveSessionTitleSettings = (sessionTitle: SessionTitleConfig, retry = false) =>
-  invoke<SessionTitleSaved>("save_session_title_settings", { settings: sessionTitle, retry });
+export const saveSessionTitleSettings = (
+  sessionTitle: SessionTitleConfig,
+  previous?: SessionTitleConfig,
+  retry = false,
+) => invoke<SessionTitleSaved>("save_session_title_settings", { settings: sessionTitle, previous, retry });
 
 /** Forgets every recorded session title change; resolves to how many changes that was. */
 export const clearSessionTitleHistory = () => invoke<number>("clear_session_title_history");
@@ -625,6 +633,15 @@ export const getHistory = (project: string | null, all: boolean) =>
 
 export const getHistoryProjects = () =>
   invoke<ProjectInfo[]>("get_history_projects");
+
+export const historyList = (words?: string[]) =>
+  invoke<HistoryListResponse>("history_list", { words });
+
+export const historySearch = (revision: string, words: string[]) =>
+  invoke<HistorySearchResponse>("history_search", { revision, words });
+
+export const historyEntry = (revision: string, id: string) =>
+  invoke<HistoryEntryResponse>("history_entry", { revision, id });
 
 export const historyCount = () => invoke<number>("history_count");
 
@@ -1101,6 +1118,14 @@ export const todosProjectsEnriched = () =>
 export const todosRefStates = (ids: string[]) =>
   invoke<TodoRefStateEntry[]>("todos_ref_states", { ids });
 
+/** Live state and title of inline Agent session references on local or a paired remote Mac. */
+export const agentRefStates = (ids: string[], hostId?: string | null) =>
+  invoke<AgentRefStateEntry[]>("agent_ref_states", { ids, hostId: hostId ?? null });
+
+/** One-shot list of sessions on local or a paired remote Mac for Popup `@` mention. */
+export const agentMentionList = (hostId?: string | null) =>
+  invoke<AgentMentionItem[]>("agent_mention_list", { hostId: hostId ?? null });
+
 /**
  * The todo a reference names, found by id alone; null when it is not on this Mac. `project` is the project of
  * the message that names it: replicas of one todo are read from that project's copy.
@@ -1240,12 +1265,6 @@ export const forkTaskLaunch = (payload: {
     ...(payload.filePaths?.length ? { filePaths: payload.filePaths } : {}),
     ...(payload.pastedImages?.length ? { pastedImages: payload.pastedImages } : {}),
   });
-
-export interface CodexDesktopStatus {
-  supported: boolean; enabled: boolean; installed: boolean; connected: boolean;
-  error?: string; installation?: { app: string; home: string };
-  sessions: { id: string; title: string; cwd: string; connected: boolean; active: boolean; error?: string }[];
-}
 
 /** Running-chat protection of one window; counts only, never a chat id or content. */
 export interface CursorRetentionStatus {

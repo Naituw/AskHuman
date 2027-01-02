@@ -171,9 +171,12 @@ pub fn ask_question_preferences_file() -> PathBuf {
     config_dir().join("ask-question-preferences.json")
 }
 
+/// File name of [`agents_file`], shared with the file-system watcher.
+pub const AGENTS_FILE_NAME: &str = "agents.json";
+
 /// Agent 生命周期追踪状态文件 `~/.askhuman/agents.json`（daemon 持久化、重启复核用）。
 pub fn agents_file() -> PathBuf {
-    config_dir().join("agents.json")
+    config_dir().join(AGENTS_FILE_NAME)
 }
 
 /// iOS channel state `~/.askhuman/ios` (pairings, idempotency journal, staged uploads).
@@ -229,10 +232,13 @@ pub fn msg_compose_file() -> PathBuf {
     state_dir().join("msg-compose.json")
 }
 
+/// File name of [`session_titles_file`], shared with the file-system watcher.
+pub const SESSION_TITLES_FILE_NAME: &str = "session-titles.json";
+
 /// Explicit per-session titles set via `AskHuman agents title`, overriding native titles across
 /// daemon restarts and auxiliary windows (bounded by count and TTL).
 pub fn session_titles_file() -> PathBuf {
-    state_dir().join("session-titles.json")
+    state_dir().join(SESSION_TITLES_FILE_NAME)
 }
 
 /// The file name of [`session_marks_file`], for the watcher that filters directory events by name.
@@ -809,7 +815,12 @@ pub fn antigravity_cli_settings_json() -> PathBuf {
 
 /// Global MCP configuration for Google Antigravity.
 pub fn antigravity_mcp_config_json() -> PathBuf {
-    integration_home().join(".gemini/config/mcp_config.json")
+    antigravity_mcp_config_json_in_root(&integration_home().join(".gemini"))
+}
+
+/// Global MCP configuration below an explicit Gemini root (`~/.gemini` or an extra `GEMINI_HOME`).
+pub fn antigravity_mcp_config_json_in_root(gemini_root: &Path) -> PathBuf {
+    gemini_root.join("config").join("mcp_config.json")
 }
 
 /// Antigravity's per-user configuration directory below an explicit home directory. The App and
@@ -852,11 +863,6 @@ pub fn antigravity_plugin_dir_in(home_dir: &Path) -> PathBuf {
 /// The interaction rules the AskHuman plugin carries.
 pub fn antigravity_plugin_rules_file() -> PathBuf {
     antigravity_plugin_dir_in(&integration_home()).join("rules/AGENTS.md")
-}
-
-/// The MCP server declaration the AskHuman plugin carries (MCP mode only).
-pub fn antigravity_plugin_mcp_config_json() -> PathBuf {
-    antigravity_plugin_dir_in(&integration_home()).join("mcp_config.json")
 }
 
 /// This instance's ownership record of the AskHuman plugin, below its configuration directory.

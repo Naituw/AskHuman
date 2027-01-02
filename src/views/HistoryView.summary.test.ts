@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HistoryEntry } from "../lib/types";
 import { PREVIEW_LINE_MAX } from "../lib/previewLine";
 
-const mocks = vi.hoisted(() => ({ entries: [] as unknown[] }));
+const mocks = vi.hoisted(() => ({ entries: [] as HistoryEntry[] }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async () => undefined),
   convertFileSrc: (token: string, scheme: string) => `${scheme}://localhost/${token}`,
@@ -11,11 +11,10 @@ vi.mock("@tauri-apps/api/core", () => ({
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("@tauri-apps/api/webviewWindow", () => ({ getCurrentWebviewWindow: () => ({ close: vi.fn(async () => {}) }) }));
 vi.mock("@crabnebula/tauri-plugin-drag", () => ({ startDrag: vi.fn(async () => {}) }));
-vi.mock("../lib/ipc", () => ({
+vi.mock("../lib/ipc", async () => ({
   clearAllHistory: vi.fn(async () => 0),
   deleteHistoryEntries: vi.fn(async () => 0),
-  getHistory: vi.fn(async () => mocks.entries),
-  getHistoryProjects: vi.fn(async () => []),
+  ...(await import("./history/testHistoryAdapter")).createHistoryAdapter(() => mocks.entries),
   historyInit: vi.fn(async () => ({ theme: "light", lang: "en", project: "", projectName: "" })),
   resolveHistorySessionTitles: vi.fn(async () => []),
   resolveHistoryTitleTimelines: vi.fn(async () => []),

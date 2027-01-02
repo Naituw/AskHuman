@@ -49,6 +49,7 @@ private final class MacTitlebarDragHost {
     private var holeViews: [PassThroughHoleControl] = []
     private var holes: [TopDownRect] = []
     private var appliedContentHeight: Double = -1
+    private var appliedBandHeight: Double = -1
     private var hasSyncedFromFrontend = false
     private var eventMonitor: Any?
     private var observers: [NSObjectProtocol] = []
@@ -89,6 +90,33 @@ private final class MacTitlebarDragHost {
             }
         )
         observers.append(
+            nc.addObserver(
+                forName: NSWindow.didChangeScreenNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                self?.handleWindowEnvironmentChanged()
+            }
+        )
+        observers.append(
+            nc.addObserver(
+                forName: NSWindow.didChangeBackingPropertiesNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                self?.handleWindowEnvironmentChanged()
+            }
+        )
+        observers.append(
+            nc.addObserver(
+                forName: NSWindow.didExitFullScreenNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                self?.handleWindowEnvironmentChanged()
+            }
+        )
+        observers.append(
             nc.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) {
                 [weak self] _ in
                 self?.teardown()
@@ -116,7 +144,10 @@ private final class MacTitlebarDragHost {
             nc.removeObserver(observer)
         }
         observers.removeAll()
-        holeViews.forEach { $0.removeFromSuperview() }
+        for hole in holeViews {
+            hole.isHidden = true
+            hole.removeFromSuperview()
+        }
         holeViews.removeAll()
         holes.removeAll()
     }
@@ -168,15 +199,33 @@ private final class MacTitlebarDragHost {
         }
     }
 
+    private func handleWindowEnvironmentChanged() {
+        // Display changes, backing-scale transitions, and fullscreen exits can alter the titlebar
+        // band or WindowServer drag geometry without changing JS innerWidth/innerHeight.
+        window?.contentView?.needsDisplay = true
+        if !hasSyncedFromFrontend {
+            applyFullBandDefaultHole()
+        } else if bandHeight() <= 0 {
+            applyHoles([], fromFrontend: true)
+        } else {
+            appliedBandHeight = -1
+            requestFrontendResync()
+        }
+    }
+
     func applyHoles(_ next: [TopDownRect], fromFrontend: Bool) {
+        let wasSynced = hasSyncedFromFrontend
         if fromFrontend {
             hasSyncedFromFrontend = true
         }
         guard let window, let contentView = window.contentView else { return }
         let contentHeight = Double(contentView.bounds.height)
+        let band = bandHeight()
         let sameParent = holeViews.isEmpty || holeViews.allSatisfy { $0.superview === contentView }
         if sameParent
+            && wasSynced == hasSyncedFromFrontend
             && abs(contentHeight - appliedContentHeight) <= 0.25
+            && abs(band - appliedBandHeight) <= 0.25
             && next.count == holes.count
             && zip(next, holes).allSatisfy({ $0.approximatelyEquals($1) })
         {
@@ -184,15 +233,18 @@ private final class MacTitlebarDragHost {
         }
         holes = next
         appliedContentHeight = contentHeight
+        appliedBandHeight = band
 
         let allowFirst = webView?.acceptsFirstMouse(for: nil) ?? false
         let flipped = contentView.isFlipped
 
-        // Removing and re-adding NSControl subviews triggers AppKit's public subview-change path
-        // to recompute WindowServer's drag region on the next runloop pass without private calls.
+        // Hide each attached NSControl before removal so AppKit's public visibility-change path
+        // invalidates WindowServer's cached titlebar drag region even when `next` is empty (`[]`),
+        // where no new subviews are added afterwards.
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for existing in holeViews {
+            existing.isHidden = true
             existing.removeFromSuperview()
         }
         holeViews.removeAll(keepingCapacity: true)
@@ -278,6 +330,10 @@ private final class MacTitlebarDragHost {
 
     private func notifyDragMoved() {
         webView?.evaluateJavaScript("window.__ahTitlebarDragMoved?.()", completionHandler: nil)
+    }
+
+    private func requestFrontendResync() {
+        webView?.evaluateJavaScript("window.__ahTitlebarDragResync?.()", completionHandler: nil)
     }
 }
 

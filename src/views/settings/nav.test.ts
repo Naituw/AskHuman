@@ -25,9 +25,9 @@ describe("the sidebar map", () => {
     expect([...listed].sort()).toEqual([...PAGES].sort());
   });
 
-  it("keeps the overview on top and the labs at the bottom with the About page", () => {
+  it("keeps the overview on top and the About page at the bottom", () => {
     expect(NAV_SECTIONS[0].pages).toEqual(["overview"]);
-    expect(NAV_SECTIONS[NAV_SECTIONS.length - 1].pages).toEqual(["labs", "about"]);
+    expect(NAV_SECTIONS[NAV_SECTIONS.length - 1].pages).toEqual(["about"]);
   });
 });
 
@@ -67,10 +67,19 @@ describe("isValidRoute and limitRoute", () => {
     expect(limitRoute(route, readOnly)).toEqual({ page: "overview", child: "" });
   });
 
-  it("opens preference sync under General without adding a sidebar group", () => {
-    const route = {page:"general",child:"preference-sync"} as const;
-    expect(resolveSettingsTarget("general/preference-sync")?.route).toEqual(route);
-    expect(limitRoute(route, readOnly)).toEqual(route);
+  it("opens preference sync and todo sync under General without adding a sidebar group", () => {
+    const syncRoute = { page: "general", child: "preference-sync" } as const;
+    expect(resolveSettingsTarget("general/preference-sync")?.route).toEqual(syncRoute);
+    expect(limitRoute(syncRoute, readOnly)).toEqual(syncRoute);
+
+    const todoRoute = { page: "general", child: "todo-sync" } as const;
+    expect(resolveSettingsTarget("general/todo-sync")?.route).toEqual(todoRoute);
+    expect(isValidRoute(todoRoute)).toBe(true);
+    expect(limitRoute(todoRoute)).toEqual(todoRoute);
+    expect(isValidRoute(todoRoute, { ...DEFAULT_LIMITS, supportsTodoSync: false })).toBe(false);
+    expect(limitRoute(todoRoute, { ...DEFAULT_LIMITS, supportsTodoSync: false })).toEqual({ page: "general", child: "" });
+    expect(isValidRoute(todoRoute, readOnly)).toBe(false);
+    expect(limitRoute(todoRoute, readOnly)).toEqual({ page: "general", child: "" });
     expect(childrenOf("general")).toEqual([]);
   });
   it("accepts a page and a sub-page it has", () => {
@@ -133,6 +142,9 @@ describe("resolveSettingsTarget", () => {
     "integration#session-title-terminal",
     "labs#agent-notes",
     "experimental#agent-notes",
+    "labs#agent-collaboration",
+    "labs#agent-collaboration-autoclose",
+    "experimental#agent-collaboration",
   ])("keeps the element and action when forwarding %s to Behavior", (address) => {
     expect(resolveSettingsTarget(`${address}#open`)).toEqual({
       route: { page: "agents", child: "behavior" },
@@ -181,8 +193,10 @@ describe("resolveSettingsTarget", () => {
       ["channel#channel-feishu", "remote", "feishu"],
       ["channel#channel-slack", "remote", "slack"],
       ["advanced", "remote", "tasks"],
-      ["experimental", "labs", ""],
-      ["experimental#todo-sync-card", "labs", ""],
+      ["experimental", "general", ""],
+      ["labs", "general", ""],
+      ["experimental#todo-sync-card", "general", "todo-sync"],
+      ["labs#todo-sync-card", "general", "todo-sync"],
     ])("maps %s to %s/%s", (raw, page, child) => {
       expect(resolveSettingsTarget(raw)?.route).toEqual({ page, child });
     });
@@ -238,7 +252,7 @@ describe("the places the command line accepts", () => {
 
   it("still takes the old tab names that the window can place", () => {
     const accepted = rustList("SETTINGS_OLD_TABS");
-    for (const tab of ["integration", "channel", "advanced", "experimental"]) {
+    for (const tab of ["integration", "channel", "advanced", "experimental", "labs"]) {
       expect(accepted, tab).toContain(tab);
       expect(resolveSettingsTarget(tab), tab).not.toBeNull();
     }

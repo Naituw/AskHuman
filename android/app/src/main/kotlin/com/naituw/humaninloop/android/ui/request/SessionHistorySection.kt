@@ -160,7 +160,19 @@ private fun ExchangeCard(item: SessionExchange, browser: AttachmentBrowser, mac:
                     AssetList(item.pictures, browser, true, item.attachmentAnnotations)
                     if (!item.isNote) {
                         item.qs.forEach { q ->
-                            FindText(q.text, style = MaterialTheme.typography.titleSmall)
+                            if (item.markdown) {
+                                InlineMarkdownText(
+                                    source = q.text,
+                                    browser = browser,
+                                    mac = mac,
+                                    inlineAssets = item.inlineAssets,
+                                    refs = item.refs,
+                                    readOnly = true,
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                            } else {
+                                FindText(q.text, style = MaterialTheme.typography.titleSmall)
+                            }
                             q.selected.forEach { FindText(it, color = MaterialTheme.colorScheme.primary) }
                             q.input?.let { FindText(it) }
                             AssetList(q.pictures, browser, true, item.attachmentAnnotations)

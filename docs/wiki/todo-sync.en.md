@@ -3,14 +3,14 @@
 > Included in macOS packages from v0.17.0; off by default.
 > [简体中文](todo-sync.md)
 
-Share project todos and run history between your Macs signed in to the same Apple ID. This is an
-experimental feature, off by default, requiring **macOS 14 or later**. Other AskHuman features
-continue to support macOS 11 or later.
+Share project todos and run history between your Macs signed in to the same Apple ID. It is off by
+default and requires **macOS 14 or later**. Other AskHuman features continue to support macOS 11 or
+later.
 
 ## Enable
 
 1. Install or update AskHuman on each Mac with `npm install -g askhuman`.
-2. Open Settings → Labs, turn on Experimental features at the top of the page, then go to Todo storage.
+2. Open Settings → General → Todo storage.
 3. Select iCloud sync. AskHuman installs the component included in the release; no separate download
    or Xcode installation is required.
 4. If macOS asks you to approve the background item, open System Settings → General → Login Items

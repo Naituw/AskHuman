@@ -1,90 +1,43 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from "vue";
-import { rippleFrame, rippleRadius } from "./unreadRipple";
+import { windowHidden } from "../../lib/windowVisibility";
+import { rippleRadius } from "./unreadRipple";
 
 const props = defineProps<{ active: boolean }>();
 const circle = ref<HTMLElement | null>(null);
-let row: HTMLElement | null = null;
-let radius = 0;
-let epoch = 0;
-let visible = false;
-let running = false;
-let frame: number | null = null;
-let rest: ReturnType<typeof setTimeout> | null = null;
-let reduced: MediaQueryList | undefined;
 
-function canRun() {
-  return props.active && visible && !document.hidden && !reduced?.matches;
-}
-
-function stop() {
-  running = false;
-  if (frame !== null) cancelAnimationFrame(frame);
-  if (rest !== null) clearTimeout(rest);
-  frame = null;
-  rest = null;
-  if (circle.value) circle.value.style.opacity = "0";
-}
-
-let lastOpaquePercent = -1;
-
-function paint(now: number) {
-  const state = rippleFrame(now - epoch, radius);
-  const style = circle.value!.style;
-  style.transform = `scale(${state.scale})`;
-  style.opacity = String(state.opacity);
-  // Preserve the progress-dependent feather width while skipping redundant gradient writes.
-  const roundedOpaque = Math.round(state.opaquePercent * 10) / 10;
-  if (roundedOpaque !== lastOpaquePercent) {
-    lastOpaquePercent = roundedOpaque;
-    style.backgroundImage = `radial-gradient(circle closest-side, var(--inbox-ripple-color) 0%, var(--inbox-ripple-color) ${state.opaquePercent}%, transparent 100%)`;
-  }
-  return state.sleepMs;
-}
-
-function tick(now: number) {
-  frame = null;
-  if (!canRun()) { stop(); return; }
-  const sleepMs = paint(now);
-  if (sleepMs) {
-    // No frames are needed during the fully transparent rest interval.
-    rest = setTimeout(() => {
-      rest = null;
-      if (canRun()) frame = requestAnimationFrame(tick);
-      else stop();
-    }, sleepMs);
-  } else frame = requestAnimationFrame(tick);
-}
-
-function measure() {
-  if (!canRun()) { stop(); return; }
-  const dot = row?.querySelector<HTMLElement>(".inbox-dot");
-  if (!row || !dot || !circle.value) return;
-  const bounds = row.getBoundingClientRect();
-  const point = dot.getBoundingClientRect();
-  if (!bounds.width || !bounds.height) { stop(); return; }
-  const x = point.left + point.width / 2 - bounds.left;
-  const y = point.top + point.height / 2 - bounds.top;
-  radius = rippleRadius(bounds.width, bounds.height, x, y);
-  lastOpaquePercent = -1;
-  Object.assign(circle.value.style, {
-    width: `${radius * 2}px`, height: `${radius * 2}px`,
-    left: `${x - radius}px`, top: `${y - radius}px`,
-  });
-  if (running) { paint(performance.now()); return; }
-  running = true;
-  epoch = performance.now();
-  tick(epoch);
-}
-
-function observe() {
-  row = circle.value!.parentElement!;
+function observe(el: HTMLElement) {
+  const row = el.parentElement!;
+  const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+  let visible = false;
   let intersection: IntersectionObserver | undefined;
   let resize: ResizeObserver | undefined;
-  reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+
+  function measure() {
+    if (!visible || reduced?.matches) {
+      el.removeAttribute("data-running");
+      return;
+    }
+    const dot = row.querySelector<HTMLElement>(".inbox-dot");
+    const bounds = row.getBoundingClientRect();
+    if (!dot || !bounds.width || !bounds.height) {
+      el.removeAttribute("data-running");
+      return;
+    }
+    const point = dot.getBoundingClientRect();
+    const x = point.left + point.width / 2 - bounds.left;
+    const y = point.top + point.height / 2 - bounds.top;
+    const radius = rippleRadius(bounds.width, bounds.height, x, y);
+    Object.assign(el.style, {
+      width: `${radius * 2}px`, height: `${radius * 2}px`,
+      left: `${x - radius}px`, top: `${y - radius}px`,
+    });
+    el.style.setProperty("--ripple-start", String(5 / radius));
+    el.toggleAttribute("data-running", true);
+  }
+
   if (reduced?.addEventListener) reduced.addEventListener("change", measure);
   else reduced?.addListener(measure);
-  document.addEventListener("visibilitychange", measure);
   if (typeof IntersectionObserver !== "undefined") {
     intersection = new IntersectionObserver(entries => {
       visible = entries.some(entry => entry.isIntersecting);
@@ -100,12 +53,10 @@ function observe() {
     resize.observe(row);
   } else window.addEventListener("resize", measure);
   return () => {
-    stop();
-    row = null;
     visible = false;
+    el.removeAttribute("data-running");
     intersection?.disconnect();
     resize?.disconnect();
-    document.removeEventListener("visibilitychange", measure);
     window.removeEventListener("resize", measure);
     if (reduced?.removeEventListener) reduced.removeEventListener("change", measure);
     else reduced?.removeListener(measure);
@@ -113,23 +64,56 @@ function observe() {
 }
 
 onMounted(() => {
-  watch(() => props.active, (active, _, onCleanup) => {
-    if (active) onCleanup(observe());
+  watch(() => props.active && !windowHidden.value, (active, _, onCleanup) => {
+    if (active) onCleanup(observe(circle.value!));
   }, { immediate: true, flush: "post" });
 });
 </script>
 
-<template><span ref="circle" class="inbox-unread-ripple" :class="{ active }" aria-hidden="true" /></template>
+<template><span ref="circle" class="inbox-unread-ripple" data-drag-decoration aria-hidden="true" /></template>
 
 <style scoped>
 .inbox-unread-ripple {
   position: absolute;
   z-index: 0;
   pointer-events: none;
-  border-radius: 50%;
   opacity: 0;
 }
-.inbox-unread-ripple.active {
-  will-change: transform, opacity;
+/* Expand for 2s, fade from 800ms to 2300ms, then rest for 1s. */
+.inbox-unread-ripple[data-running] {
+  --expand: 3300ms cubic-bezier(.684, 0, .74, 0) infinite;
+  animation: ripple-expand var(--expand), ripple-fade 3300ms linear infinite;
+}
+/* Crossfade a sharp disk and a fixed feather as the disk grows. */
+.inbox-unread-ripple[data-running]::before,
+.inbox-unread-ripple[data-running]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+}
+.inbox-unread-ripple[data-running]::before {
+  background: var(--inbox-ripple-color);
+  animation: ripple-sharp var(--expand);
+}
+.inbox-unread-ripple[data-running]::after {
+  background: radial-gradient(circle closest-side, var(--inbox-ripple-color) calc(100% - 100px), transparent 100%);
+  animation: ripple-soft var(--expand);
+}
+@keyframes ripple-expand {
+  0% { transform: scale(var(--ripple-start)); }
+  60.606%, 100% { transform: scale(1); }
+}
+@keyframes ripple-fade {
+  0%, 24.242% { opacity: 1; }
+  69.697%, 100% { opacity: 0; }
+}
+@keyframes ripple-sharp {
+  0% { opacity: 1; }
+  60.606%, 100% { opacity: 0; }
+}
+@keyframes ripple-soft {
+  0% { opacity: 0; }
+  60.606%, 100% { opacity: 1; }
 }
 </style>

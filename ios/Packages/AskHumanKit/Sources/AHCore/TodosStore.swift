@@ -107,8 +107,8 @@ public final class TodosStore {
     private static let sourceKey = "ah.todos.source"
     /// The Mac that served iCloud last. The project choice of the developer mode reads it too, so that both
     /// ask the same Mac.
-    static let icloudMacKey = "ah.todos.icloudMac"
-    private static let modesKey = "ah.todos.modes"
+    nonisolated static let icloudMacKey = "ah.todos.icloudMac"
+    nonisolated static let modesKey = "ah.todos.modes"
 
     /// How long the phone waits before it asks again while the Mac says it is syncing: about 35 seconds in
     /// all. A pull that takes longer than that is left alone; pulling down asks again.

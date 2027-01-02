@@ -2,6 +2,7 @@
 // `HistoryView` runs unchanged in a plain browser: Tauri's IPC and event bus are replaced by `mockIPC`, so the
 // product's History window, its search and its title timeline are the components under review, not look-alikes.
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { createHistoryAdapter } from "../views/history/testHistoryAdapter";
 import type {
   HistoryEntry,
   HistoryInit,
@@ -172,6 +173,7 @@ function searchHits(query: string): SessionTitleSearchHit[] {
 }
 
 export function installMock(params: HistoryParams): void {
+  const history = createHistoryAdapter(() => ENTRIES, () => PROJECTS);
   mockWindows("main");
   mockIPC(
     (cmd, payload) => {
@@ -184,6 +186,12 @@ export function installMock(params: HistoryParams): void {
             project: ASKHUMAN,
             projectName: "AskHuman",
           } satisfies HistoryInit;
+        case "history_list":
+          return history.historyList(args.words as string[]);
+        case "history_search":
+          return history.historySearch(String(args.revision), args.words as string[]);
+        case "history_entry":
+          return history.historyEntry(String(args.revision), String(args.id));
         case "get_history":
           return ENTRIES;
         case "get_history_projects":

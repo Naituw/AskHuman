@@ -86,6 +86,9 @@ pub struct RequestEntry {
     is_note: bool,
     /// Feedback for an already handled click is visible in the inbox without another push.
     pub quiet_feedback: bool,
+    /// True for host-native structured question tools (Claude `AskUserQuestion`, DeepSeek Harness
+    /// `ask_user_question`, Codex Desktop `requestUserInput`).
+    pub ask_user_question: bool,
     /// Setup wizard self-test scope, if this request is a setup probe.
     pub probe: Option<crate::onboarding::probe::ProbeTarget>,
     /// CLI 断开 / 请求结束时通知 GUI 连接处理器收尾。
@@ -107,7 +110,11 @@ impl RequestEntry {
 
     pub fn present_escalation(&self, note: String) {
         let mut request = self.request().clone();
-        request.message.text = format!("{note}\n\n{}", request.message.text);
+        request.message.text = if request.message.text.trim().is_empty() {
+            note.clone()
+        } else {
+            format!("{note}\n\n{}", request.message.text)
+        };
         *self.escalation_note.lock().unwrap() = Some(note);
         let _ = self.human_request.set(request);
     }
@@ -166,12 +173,31 @@ impl RequestEntry {
     }
 }
 
+/// Classifies a human-only confirmation entry for read-only supervisor visibility.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfirmKind {
+    Permission,
+    Collab,
+    WorkspaceTrust,
+}
+
+impl ConfirmKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Permission => "permission",
+            Self::Collab => "collab",
+            Self::WorkspaceTrust => "workspaceTrust",
+        }
+    }
+}
+
 /// A structured confirmation entry. Popup/IM transport fields are added independently from Ask so
 /// the existing Ask output/history contract remains untouched while both live in one registry.
 pub struct ConfirmEntry {
     /// Set only by the registry for a Mac pairing approval.
     pub pairing: Option<crate::ios::gateway::MacPairingRequest>,
     pub development: Option<Box<crate::development::verification::VerificationInfo>>,
+    pub kind: ConfirmKind,
     pub request_id: String,
     pub seq: u64,
     pub token: String,
@@ -246,6 +272,10 @@ impl InteractionEntry {
 }
 
 impl ConfirmEntry {
+    /// True when this confirmation is a live, non-pairing, non-dev-relay card blocking an Agent.
+    pub fn is_visible_human_approval(&self) -> bool {
+        self.pairing.is_none() && self.development.is_none() && !self.coordinator.is_terminal()
+    }
     pub fn retry_delivery(&self, channel: &str) -> bool {
         let mut delivery = self.delivery.lock().unwrap();
         if matches!(
@@ -417,6 +447,7 @@ fn surface_confirm(
     let entry = Arc::new(ConfirmEntry {
         pairing,
         development: None,
+        kind: ConfirmKind::Permission,
         request_id,
         seq,
         token: String::new(),
@@ -924,6 +955,7 @@ impl RequestRegistry {
             )));
         }
 
+        let ask_user_question = task.ask_user_question;
         let show_agent_session_id = task.agent_session_id.clone();
         let show_mcp_instance_id = task.mcp_instance_id.clone();
         let mut show = ShowPayload {
@@ -988,6 +1020,7 @@ impl RequestRegistry {
             held,
             is_note,
             quiet_feedback,
+            ask_user_question,
             probe,
             cancel: Arc::new(Notify::new()),
         });
@@ -1099,9 +1132,19 @@ impl RequestRegistry {
             created_at_ms,
             draft_key: None,
         };
+        let kind = if request.context.iter().any(|field| {
+            field.id == "permission_mode"
+                && field.value
+                    == crate::integrations::workspace_trust::WORKSPACE_TRUST_PERMISSION_MODE
+        }) {
+            ConfirmKind::WorkspaceTrust
+        } else {
+            ConfirmKind::Collab
+        };
         let entry = Arc::new(ConfirmEntry {
             pairing: None,
             development: None,
+            kind,
             request_id: request_id.clone(),
             seq,
             token: token.clone(),
@@ -1276,9 +1319,15 @@ impl RequestRegistry {
         } else {
             (show, self.reserve_sequence())
         };
+        let kind = if is_workspace_trust_confirm {
+            ConfirmKind::WorkspaceTrust
+        } else {
+            ConfirmKind::Permission
+        };
         let entry = Arc::new(ConfirmEntry {
             pairing: None,
             development: task.development,
+            kind,
             request_id: request_id.clone(),
             seq,
             token: token.clone(),
@@ -1357,6 +1406,40 @@ impl RequestRegistry {
     /// Looks up a live question or note by its request ID.
     pub fn ask(&self, request_id: &str) -> Option<Arc<RequestEntry>> {
         self.inner.lock().unwrap().by_id.get(request_id).cloned()
+    }
+
+    /// Looks up a live confirmation entry by its request ID.
+    pub fn confirm(&self, request_id: &str) -> Option<Arc<ConfirmEntry>> {
+        self.inner
+            .lock()
+            .unwrap()
+            .confirm_by_id
+            .get(request_id)
+            .cloned()
+    }
+
+    /// Live human-only confirmations (excluding Mac pairing and Dev relay) currently blocking one
+    /// Agent session, sorted in acceptance order.
+    pub fn visible_confirms_for_session(
+        &self,
+        kind: AgentKind,
+        id: &str,
+    ) -> Vec<Arc<ConfirmEntry>> {
+        let mut entries: Vec<Arc<ConfirmEntry>> = self
+            .inner
+            .lock()
+            .unwrap()
+            .confirm_by_id
+            .values()
+            .filter(|entry| {
+                entry.is_visible_human_approval()
+                    && AgentKind::parse(&entry.agent_kind) == Some(kind)
+                    && entry.agent_session_id == id
+            })
+            .cloned()
+            .collect();
+        entries.sort_by_key(|entry| entry.seq);
+        entries
     }
 
     /// Cards the daemon holds for the user (see `RequestEntry::held`).
@@ -1601,7 +1684,7 @@ impl RequestRegistry {
                                 (
                                     entry.agent_session_id.clone(),
                                     entry.request_id.clone(),
-                                    preview_line(
+                                    preview_plain(
                                         &entry.request.detail.summary,
                                         TRAY_PREVIEW_MAX_CHARS,
                                     ),
@@ -1649,7 +1732,7 @@ impl RequestRegistry {
                         entry.seq,
                         PendingRequestInfo {
                             id: entry.request_id.clone(),
-                            preview: preview_line(
+                            preview: preview_plain(
                                 &entry.request.detail.summary,
                                 TRAY_PREVIEW_MAX_CHARS,
                             ),
@@ -1741,13 +1824,21 @@ pub const GUI_CONNECT_TIMEOUT_SECS: u64 = 10;
 /// carry. A native menu is as wide as its widest item, so it is cut shorter than the `MAX_CHARS` of a list row.
 pub const TRAY_PREVIEW_MAX_CHARS: usize = 40;
 
+/// Flatten inline `todo-ref` and `agent-ref` links before computing a one-line preview so
+/// empty-label (`[]`) or escaped-bracket (`[a \] b]`) links never leak `askhuman://` URLs.
+fn preview_plain(source: &str, max: usize) -> String {
+    let todo_plain = crate::todo_refs::flatten(source);
+    let plain = crate::agent_refs::flatten(&todo_plain);
+    preview_line(&plain, max)
+}
+
 /// The preview of a request, in the tray's pending submenu and on the Agents console's "waiting for an answer"
 /// banner: its message, else its first question that says anything, as one plain line cut after
 /// `TRAY_PREVIEW_MAX_CHARS` characters. It is not the first line: see `preview_line`.
 pub fn preview_of(req: &AskRequest) -> String {
     std::iter::once(req.message.text.as_str())
         .chain(req.questions.iter().map(|q| q.message.as_str()))
-        .map(|source| preview_line(source, TRAY_PREVIEW_MAX_CHARS))
+        .map(|source| preview_plain(source, TRAY_PREVIEW_MAX_CHARS))
         .find(|preview| !preview.is_empty())
         .unwrap_or_default()
 }
@@ -2771,5 +2862,142 @@ mod tests {
         registry.remove_confirm(&c1.request_id);
         registry.remove_confirm(&c2.request_id);
         assert!(registry.in_flight_projects().is_empty());
+    }
+
+    #[test]
+    fn tray_preview_flattens_empty_and_escaped_inline_refs_without_leaking_urls() {
+        let mut ask = AskRequest::new(
+            crate::models::MessagePrompt::new(
+                "Check [](askhuman://agent/codex:abcd1234) and [a \\] b](askhuman://agent/pi:1234)"
+                    .into(),
+                Vec::new(),
+            ),
+            Vec::new(),
+            true,
+        );
+        let preview = preview_of(&ask);
+        assert!(!preview.contains("askhuman://"), "{preview}");
+        assert!(preview.contains("[Codex]"), "{preview}");
+
+        ask.message.text = "[](askhuman://todo/a1b2c3d4)".into();
+        let todo_preview = preview_of(&ask);
+        assert!(!todo_preview.contains("askhuman://"), "{todo_preview}");
+        assert!(
+            todo_preview.contains("📌 todo (#a1b2c3d4)"),
+            "{todo_preview}"
+        );
+
+        let confirm_preview =
+            preview_plain("Approve [a \\] b](askhuman://agent/claude:abcd1234)", 60);
+        assert!(
+            !confirm_preview.contains("askhuman://"),
+            "{confirm_preview}"
+        );
+        assert!(
+            confirm_preview.contains("[Claude Code] a ] b"),
+            "{confirm_preview}"
+        );
+    }
+
+    #[test]
+    fn present_escalation_omits_trailing_blank_lines_when_message_body_is_empty() {
+        let registry = RequestRegistry::new();
+        let mut empty = ask_task(Some("child-1"), "Which option?");
+        empty.message.text = "   ".into();
+        let (entry, _rx) = registry.create(empty, None);
+        entry.present_escalation("[AskHuman · supervisor claude:sup] Needs human check".into());
+        assert_eq!(
+            entry.request().message.text,
+            "[AskHuman · supervisor claude:sup] Needs human check"
+        );
+
+        let mut with_body = ask_task(Some("child-2"), "Continue?");
+        with_body.message.text = "Detailed context".into();
+        let (entry2, _rx2) = registry.create(with_body, None);
+        entry2.present_escalation("[AskHuman · supervisor claude:sup] Escalated".into());
+        assert_eq!(
+            entry2.request().message.text,
+            "[AskHuman · supervisor claude:sup] Escalated\n\nDetailed context"
+        );
+    }
+
+    #[test]
+    fn visible_confirms_classify_kinds_and_exclude_pairing_and_dev_relay() {
+        let registry = RequestRegistry::new();
+        let mut perm = confirm_task();
+        perm.agent_kind = "claude".into();
+        perm.agent_session_id = "child-1".into();
+        let (perm_entry, _rx1) = registry.create_confirm(perm, None).unwrap();
+        assert_eq!(perm_entry.kind, ConfirmKind::Permission);
+
+        let mut collab = confirm_task();
+        collab.agent_kind = "claude".into();
+        collab.agent_session_id = "child-1".into();
+        let (collab_entry, _rx2) = registry
+            .create_collab_confirm(collab, None, None, std::time::Duration::from_secs(60))
+            .unwrap();
+        assert_eq!(collab_entry.kind, ConfirmKind::Collab);
+
+        let mut trust = confirm_task();
+        trust.agent_kind = "claude".into();
+        trust.agent_session_id = "child-1".into();
+        for field in &mut trust.spec.context {
+            if field.id == "permission_mode" {
+                field.value =
+                    crate::integrations::workspace_trust::WORKSPACE_TRUST_PERMISSION_MODE.into();
+            }
+        }
+        let (trust_entry, _rx3) = registry
+            .create_collab_confirm(trust, None, None, std::time::Duration::from_secs(60))
+            .unwrap();
+        assert_eq!(trust_entry.kind, ConfirmKind::WorkspaceTrust);
+
+        let mut dev = confirm_task();
+        dev.agent_kind = "claude".into();
+        dev.agent_session_id = "child-1".into();
+        dev.development = Some(Box::new(
+            crate::development::verification::VerificationInfo {
+                id: "dev-1".into(),
+                worktree: std::path::PathBuf::from("/tmp/wt"),
+                build: crate::development::build::BuildInfo {
+                    version: 1,
+                    worktree: std::path::PathBuf::from("/tmp/wt"),
+                    binary: std::path::PathBuf::from("/tmp/wt/AskHuman"),
+                    source_fingerprint: "src".into(),
+                    binary_fingerprint: "bin".into(),
+                    git_commit: None,
+                    created_at_ms: 0,
+                },
+                delivery: crate::development::verification::Delivery::Local,
+                relay: true,
+                local_popup: false,
+                test_profile: None,
+                diagnostics: None,
+            },
+        ));
+        let (dev_entry, _rx4) = registry.create_confirm(dev, None).unwrap();
+        assert!(!dev_entry.is_visible_human_approval());
+
+        let claim = crate::ios::gateway::MacPairingRequest {
+            ticket_id: "t-1".into(),
+            claim_id: "c-1".into(),
+            mac_id: "m-1".into(),
+            mac_name: "TestMac".into(),
+            sas: "123456".into(),
+            expires_at_ms: (crate::perf::now_ms() as i64) + 60_000,
+        };
+        let (pair_entry, _rx5) = registry.pairing_approval(&claim, "en").unwrap().unwrap();
+        assert!(!pair_entry.is_visible_human_approval());
+
+        let visible = registry.visible_confirms_for_session(AgentKind::Claude, "child-1");
+        let ids: Vec<&str> = visible.iter().map(|e| e.request_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                perm_entry.request_id.as_str(),
+                collab_entry.request_id.as_str(),
+                trust_entry.request_id.as_str(),
+            ]
+        );
     }
 }

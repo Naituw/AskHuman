@@ -210,7 +210,10 @@ impl Sim {
                 } else {
                     lines.push(Self::rule());
                     for (n, row) in rows.iter().enumerate() {
-                        lines.push(if n == 0 {
+                        lines.push(if !codex && n == 0 && shown.is_empty() {
+                            "\x1b[0m\x1b[38;5;12m>\x1b[1C\x1b[0m\x1b[38;5;8mAuto mode: edits & safe commands auto-approved (shift+tab to cycle)\x1b[0m"
+                                .into()
+                        } else if n == 0 {
                             format!("{marker} {row}")
                         } else {
                             format!("  {row}")

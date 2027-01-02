@@ -2,7 +2,7 @@
 // context (createPopupContext); the History window builds one from its preview controller. The panel itself
 // never learns which window it is in, only the owner id it reads, previews natively and searches by.
 import { inject, provide, type InjectionKey, type Ref } from "vue";
-import type { FileAttachment, InlineAssetRef, TodoRefState } from "../../lib/types";
+import type { FileAttachment, InlineAssetRef, RemoteAgentRef, TodoRefState } from "../../lib/types";
 import type { NativePreviewDispatch } from "./useNativeAttachmentPreview";
 import type { RemoteAttachmentVisualState, useAttachments } from "./useAttachments";
 import type { AttachmentFindAdapter, FindScope } from "./attachmentFind";
@@ -60,6 +60,8 @@ export type AttachmentPanelContext = Pick<Attachments,
   remoteReadOnly?: Readonly<Ref<boolean>>;
   /** Origin Mac display name when viewing remote content. */
   remoteHostName?: Readonly<Ref<string>>;
+  /** Paired remote Mac host id when viewing remote content (empty/absent for local content). */
+  remoteHostId?: Readonly<Ref<string>>;
   /**
    * The project the message on show was written for ("" or absent when the host cannot tell). A todo it
    * refers to that sits under another project is shown but not written on (docs/specs/todo-collaboration.md I12).
@@ -74,6 +76,8 @@ export type AttachmentPanelContext = Pick<Attachments,
   visitRemoteDocumentImage?: (index: number, file: FileAttachment) => void;
   /** Origin Mac's snapshot of todo ref states (`RequestView.refs`) for a remote popup. */
   remoteTodoRefs?: Readonly<Ref<ReadonlyMap<string, TodoRefState>>>;
+  /** Origin Mac's pinned agent session refs (`RequestView.refs`) for a remote popup or session turn. */
+  remoteAgentRefs?: Readonly<Ref<ReadonlyMap<string, RemoteAgentRef>>>;
   popupActive: Readonly<Ref<boolean>>;
   /** A window-level overlay is up: the native preview view floats above the page and has to step aside. */
   nativePreviewBlocked: Readonly<Ref<boolean>>;

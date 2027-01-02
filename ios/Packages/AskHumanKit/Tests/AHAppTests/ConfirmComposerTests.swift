@@ -108,4 +108,22 @@ final class ConfirmComposerTests: XCTestCase {
         composer.isSending = true
         XCTAssertFalse(composer.canSubmit)
     }
+
+    func testConfirmDetailKeepsDistinctSummaryAndDeduplicatesExactBodyMatch() {
+        let command = ConfirmDetailView(summary: "  Run unit tests  ", bodyMd: "```sh\ncargo test\n```\n")
+        XCTAssertEqual(command.distinctSummary, "Run unit tests")
+        XCTAssertEqual(command.trimmedBody, "```sh\ncargo test\n```")
+
+        let summaryOnly = ConfirmDetailView(summary: "Trust this workspace", bodyMd: " \n ")
+        XCTAssertEqual(summaryOnly.distinctSummary, "Trust this workspace")
+        XCTAssertEqual(summaryOnly.trimmedBody, "")
+
+        let duplicate = ConfirmDetailView(summary: "All tests passed. ", bodyMd: "\nAll tests passed.")
+        XCTAssertNil(duplicate.distinctSummary)
+        XCTAssertEqual(duplicate.trimmedBody, "All tests passed.")
+
+        let blankSummary = ConfirmDetailView(summary: "   \n", bodyMd: "```sh\nls\n```")
+        XCTAssertNil(blankSummary.distinctSummary)
+        XCTAssertEqual(blankSummary.trimmedBody, "```sh\nls\n```")
+    }
 }

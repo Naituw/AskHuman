@@ -58,6 +58,21 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it("keeps the workspace and peek gradient static while the classic unread overlay pulses", async () => {
+  await state("caught");
+  expect(view.find(".inbox-workspace .inbox-dot.unread").exists()).toBe(true);
+  const { readFileSync } = await vi.importActual<{ readFileSync(path: string, encoding: "utf8"): string }>("node:fs");
+  const rowCss = readFileSync("src/views/popup/inboxRow.css", "utf8");
+  const workspaceCss = readFileSync("src/views/popup/workspace.css", "utf8");
+  expect(workspaceCss).toMatch(/\.inbox-workspace \.inbox-dot\.unread::after\s*\{\s*content:\s*none/);
+  expect(rowCss).toMatch(/\.inbox-dot\.unread::after\s*\{[^}]*#006dff[^}]*animation: inbox-unread-dot 2\.8s/);
+  const pulse = rowCss.split("@keyframes inbox-unread-dot")[1].split("@media")[0];
+  expect(pulse).not.toContain("background");
+  expect(pulse).toMatch(/45%\s*\{\s*opacity:\s*1/);
+  expect(pulse).toContain("70%");
+  expect(rowCss).toMatch(/@media \(prefers-reduced-motion: reduce\)[^@]*\.inbox-dot\.unread::after\s*\{\s*animation: none/);
+});
+
 it("prepares a hairline row, opens an empty socket and catches the unread badge", async () => {
   expect(native.workspace).toHaveBeenCalledWith({ kind: "peekReady", slot: 2 });
   await state("hidden");

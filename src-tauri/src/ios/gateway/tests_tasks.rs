@@ -1667,3 +1667,148 @@ async fn task_attachments_are_bounded_even_when_all_uploads_are_complete() {
     );
     assert!(fx.host.launches.lock().unwrap().is_empty());
 }
+
+#[tokio::test(start_paused = true)]
+async fn interject_reaches_resumable_ended_session_beyond_list_truncation_limit() {
+    let fx = Fixture::new().await;
+    let mut agents = Vec::new();
+    let mut resumable = sample_agent("cursor:ended-0", "ended");
+    resumable.last_activity_at = BASE_MS - 20_000;
+    resumable.can_interject = wire::CanInterject {
+        ok: true,
+        reason: None,
+    };
+    agents.push(resumable);
+
+    let mut unresumable = sample_agent("claude:ended-1", "ended");
+    unresumable.last_activity_at = BASE_MS - 19_000;
+    unresumable.can_interject = wire::CanInterject {
+        ok: false,
+        reason: Some("idleUnsupported".into()),
+    };
+    agents.push(unresumable);
+
+    for i in 2..12 {
+        let mut newer = sample_agent(&format!("claude:ended-{i}"), "ended");
+        newer.last_activity_at = BASE_MS - 18_000 + (i as i64) * 1_000;
+        newer.can_interject = wire::CanInterject {
+            ok: false,
+            reason: Some("idleUnsupported".into()),
+        };
+        agents.push(newer);
+    }
+    fx.host.set_agents(agents);
+    let mut phone = fx.live_phone().await;
+    let snap: wire::AgentsSnapshot = phone.recv_body(t::AGENTS_SNAPSHOT).await;
+    assert_eq!(snap.agents.len(), 10);
+    assert!(snap.agents.iter().all(|a| a.key != "cursor:ended-0"));
+    assert!(snap.agents.iter().all(|a| a.key != "claude:ended-1"));
+    settle_hello(&mut phone).await;
+
+    phone
+        .send(&interject("i-wake", "cursor:ended-0", "resume beyond cap"))
+        .await;
+    let reply = ack(&mut phone).await;
+    assert_eq!(reply.status, "queued");
+    assert!(reply.reason.is_none());
+    assert_eq!(
+        *fx.host.interjects.lock().unwrap(),
+        [(
+            phone.phone_id.clone(),
+            "cursor:ended-0".to_string(),
+            "resume beyond cap".to_string(),
+            0
+        )]
+    );
+
+    phone
+        .send(&interject("i-dead", "claude:ended-1", "cannot wake"))
+        .await;
+    let rejected = ack(&mut phone).await;
+    assert_eq!(rejected.status, "rejected");
+    assert_eq!(rejected.reason.as_deref(), Some("idleUnsupported"));
+
+    phone
+        .send(&interject("i-missing", "claude:missing", "nope"))
+        .await;
+    let missing = ack(&mut phone).await;
+    assert_eq!(missing.status, "rejected");
+    assert_eq!(missing.reason.as_deref(), Some("notFound"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn interject_attachment_reaches_resumable_ended_session_beyond_list_truncation_limit() {
+    let fx = Fixture::new().await;
+    let mut agents = Vec::new();
+    let mut resumable = sample_agent("cursor:ended-0", "ended");
+    resumable.last_activity_at = BASE_MS - 20_000;
+    resumable.can_interject = wire::CanInterject {
+        ok: true,
+        reason: None,
+    };
+    agents.push(resumable);
+    for i in 1..12 {
+        let mut newer = sample_agent(&format!("claude:ended-{i}"), "ended");
+        newer.last_activity_at = BASE_MS - 19_000 + (i as i64) * 1_000;
+        newer.can_interject = wire::CanInterject {
+            ok: false,
+            reason: Some("idleUnsupported".into()),
+        };
+        agents.push(newer);
+    }
+    fx.host.set_agents(agents);
+    let mut phone = fx.live_phone().await;
+    let snap: wire::AgentsSnapshot = phone.recv_body(t::AGENTS_SNAPSHOT).await;
+    assert_eq!(snap.agents.len(), 10);
+    assert!(snap.agents.iter().all(|a| a.key != "cursor:ended-0"));
+    settle_hello(&mut phone).await;
+
+    let data = b"resume with attachment\n";
+    let upload_id = upload_for_agent(
+        &mut phone,
+        "patch.txt",
+        "text/plain",
+        data,
+        "cursor:ended-0",
+    )
+    .await;
+    let mut send = interject("i-wake-file", "cursor:ended-0", "check patch");
+    send.files = vec![upload_id];
+    phone.send(&send).await;
+    let reply = ack(&mut phone).await;
+    assert_eq!(reply.status, "queued");
+    assert!(reply.reason.is_none());
+    assert_eq!(
+        *fx.host.interjects.lock().unwrap(),
+        [(
+            phone.phone_id.clone(),
+            "cursor:ended-0".to_string(),
+            "check patch".to_string(),
+            1
+        )]
+    );
+    let staged = fx.host.staged.lock().unwrap().clone();
+    assert_eq!(staged.len(), 1);
+    assert_eq!(staged[0].name, "patch.txt");
+    assert_eq!(std::fs::read(&staged[0].path).unwrap(), data);
+
+    // A genuinely missing agent is still rejected with "gone".
+    phone
+        .send(&wire::UploadBegin {
+            upload_id: crypto::new_id(),
+            name: "missing.txt".into(),
+            mime: "text/plain".into(),
+            size: 1,
+            chunks: 1,
+            sha256: sha_hex(b"x"),
+            scope: wire::UploadScope {
+                task_id: None,
+                request_id: None,
+                agent_key: Some("claude:missing".into()),
+            },
+        })
+        .await;
+    let rejected: wire::UploadAck = phone.recv_body(t::UPLOAD_ACK).await;
+    assert_eq!(rejected.status, "error");
+    assert_eq!(rejected.reason.as_deref(), Some("gone"));
+}

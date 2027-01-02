@@ -75,7 +75,7 @@ extension PhoneEngine {
         }
         guard macs[macId] != nil else { throw BackendError.macOffline }
         let token = UUID()
-        assetExports[token] = macId
+        backgroundLeases[token] = BackgroundLease(kind: .assetExport, scope: .mac(macId))
         startDirectPeers()
         startConnecting()
         do {
@@ -89,35 +89,11 @@ extension PhoneEngine {
             }
             try Task.checkCancellation()
             let url = try await download(macId: macId, asset: asset, progress: progress)
-            await finishAssetExport(token)
+            await finishBackgroundLease(token)
             return url
         } catch {
-            await finishAssetExport(token)
+            await finishBackgroundLease(token)
             throw error
-        }
-    }
-
-    private func finishAssetExport(_ token: UUID) async {
-        assetExports[token] = nil
-        if !foreground, assetExports.isEmpty, !departing {
-            await goodbye()
-            if foreground || !assetExports.isEmpty { startDirectPeers(); startConnecting() }
-        } else if !foreground, !departing {
-            await reconcileBackgroundExports()
-        }
-    }
-
-    func exportBackgroundPresence() async {
-        guard !foreground, wantsBrokerConnection(), subscribed, !exportPresencePublished, let active = activeSettings else { return }
-        exportPresencePublished = true
-        let presence = Presence(o: 1, t: clock.nowMs() / 1000, r: "phone", fg: 0)
-        if let payload = try? AHJSON.encoder.encode(presence) {
-            _ = await publishPayload(topic: Wire.topicPresence(user: active.username, deviceId: vault.phoneId()), payload: payload, retain: true)
-        }
-        // Foreground may have returned while the publication was in flight.
-        if foreground {
-            foregroundPublished = false
-            await ensureForegroundPresence()
         }
     }
 

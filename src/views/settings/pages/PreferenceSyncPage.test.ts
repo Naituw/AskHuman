@@ -3,14 +3,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../../i18n";
 import { openPath, preferenceSync } from "../../../lib/ipc";
 import {
-  labels,
+  destination,
   optionalPreferences,
-  preferenceSnapshot,
-  refreshPreferences,
+  proposedValue,
+  valuesEqual,
   wordingChanges,
 } from "../../../lib/preferenceSync";
 import type { PreferenceRow } from "../../../lib/preferenceSync";
-import type { AppConfig } from "../../../lib/types";
 import PreferenceSyncPage from "./PreferenceSyncPage.vue";
 
 vi.mock("../../../lib/ipc", () => ({ preferenceSync: vi.fn(), openPath: vi.fn() }));
@@ -57,6 +56,16 @@ const changed: PreferenceRow = {
     },
   ],
 };
+const theme: PreferenceRow = {
+  ...changed,
+  key: "general.theme",
+  action: "take",
+  local: "dark",
+  defaultValue: "dark",
+  resetImpact: { count: 0 },
+  reason: "",
+  candidates: [{ item: { author: "Desktop", at: 1, value: null }, effective: "dark", impact: { count: 0 } }],
+};
 const connected = { connected: true, profile: "test", alias: "Laptop", optional: [...optionalPreferences] };
 
 async function joinPreview() {
@@ -68,10 +77,13 @@ async function joinPreview() {
   return wrapper;
 }
 
-async function openConnected(entry: RegExp) {
+async function openConnected(
+  entry: RegExp,
+  rows: PreferenceRow[] = [{ ...changed, action: "take", pending: true }],
+) {
   sync
     .mockResolvedValueOnce({ ...connected, canUndo: true, pending: [key] })
-    .mockResolvedValueOnce({ ...connected, rows: [{ ...changed, action: "take", pending: true }] });
+    .mockResolvedValueOnce({ ...connected, rows });
   const wrapper = mount(PreferenceSyncPage, { global: { plugins: [i18n] } });
   await flushPromises();
   await wrapper.get("[data-testid=advanced-toggle]").trigger("click");
@@ -181,7 +193,7 @@ describe("preference sync", () => {
     const toggle = wrapper.get(".sx-group-act button");
     const switches = wrapper.findAll<HTMLInputElement>(".switch input");
     expect(optionalPreferences).toContain("experimental.noteAlert");
-    expect(switches).toHaveLength(14);
+    expect(switches).toHaveLength(13);
     await toggle.trigger("click");
     expect(switches.every((s) => s.element.checked)).toBe(true);
     await switches[0].setValue(false);
@@ -305,7 +317,7 @@ describe("preference sync", () => {
     await primary().trigger("click");
     await flushPromises();
     expect(wrapper.get("dialog[open]").element).toBe(sheet.element);
-    expect(sheet.get(".sx-callout").text()).toMatch(/请重新核对|Review changed/);
+    expect(sheet.get(".sx-callout").text()).toMatch(/其余选择已应用。请重新核对|Other choices applied\. Review changed/);
     expect(sheet.get<HTMLSelectElement>("select").element.value).toBe("later");
     await sheet.get("footer button").trigger("click");
     expect(wrapper.find("dialog, .sx-callout").exists()).toBe(false);
@@ -404,21 +416,91 @@ describe("preference sync", () => {
     );
     wrapper.unmount();
   });
-  it("keeps unsaved typing, secrets and unrelated settings out of a remote refresh", () => {
-    const config = {
-      general: { theme: "dark", language: "en" },
-      channels: { ios: { password: "draft" } },
-    } as AppConfig;
-    const previous = preferenceSnapshot(config);
-    config.general.language = "zh";
-    refreshPreferences(config, previous, {
-      "general.theme": "light",
-      "general.language": "auto",
-      "channels.ios.password": "no",
-    });
-    expect(config.general).toEqual({ theme: "light", language: "zh" });
-    expect(config.channels.ios.password).toBe("draft");
-    expect(Object.keys(labels)).toHaveLength(51);
+  it.each([
+    ["en", "dark · explicit", "dark · app default"],
+    ["zh", "深色 · 已固定", "深色 · 跟随版本"],
+  ] as const)("uses the row default for theme in comparison and review (%s)", async (locale, fixed, inherited) => {
+    i18n.global.locale.value = locale;
+    const { wrapper, sheet } = await openConnected(/核对差异|Compare preferences/, [
+      { ...theme, hasBase: true, common: null },
+    ]);
+    expect(sheet.text()).toContain(fixed);
+    expect(sheet.text()).toContain("Desktop · " + inherited);
+    expect(sheet.text()).toContain((locale === "en" ? "Common value" : "共同值") + " · " + inherited);
+    await sheet.get("footer .btn-primary").trigger("click");
+    expect(sheet.text()).toContain(fixed + " → " + inherited);
+    wrapper.unmount();
+  });
+
+  it("distinguishes an empty list from inheritance and hides a missing common value", async () => {
+    i18n.global.locale.value = "en";
+    const { wrapper, sheet } = await openConnected(/Compare preferences/, [
+      { ...theme, key: "general.quickReplies", local: [], defaultValue: null, resolves: true },
+      { ...theme, key: "general.todoHistoryLimit", local: 0, defaultValue: 100, resolves: true },
+    ]);
+    expect(sheet.text()).toContain("Empty list");
+    expect(sheet.text()).toContain("DesktopDefault");
+    expect(sheet.text()).toContain("0 (stop recording)");
+    expect(sheet.text()).toContain("100 · app default");
+    expect(sheet.text()).not.toContain("Common value");
+    wrapper.unmount();
+  });
+
+  it("uses wire values for take and reset and keeps pinned undo local", () => {
+    const take = { token: theme.token, action: "take" as const };
+    expect(proposedValue(theme, take)).toBeNull();
+    expect(proposedValue(theme, { token: theme.token, action: "reset" })).toBeNull();
+    expect(proposedValue(theme, { token: theme.token, action: "merge" })).toEqual([]);
+    expect(destination(theme, take, "undo")).toBe("both");
+    expect(destination({ ...theme, pinned: true }, take, "undo")).toBe("local");
+  });
+
+  it("offers a reset for a matching saved override and reviews it as inherited", async () => {
+    i18n.global.locale.value = "en";
+    const matching = { ...theme, action: "same" as const, candidates: [] };
+    const { wrapper, sheet } = await openConnected(/Compare preferences/, [
+      matching,
+      { ...matching, key: "general.language", saved: false, local: null },
+      { ...matching, key: "general.popupSound", reason: "version" },
+      { ...matching, key: "general.speechShortcut", resetImpact: { count: 0, blocked: "shortcut" } },
+    ]);
+    await sheet.get(".sx-row.is-link").trigger("click");
+    expect(sheet.findAll('option[value="reset"]')).toHaveLength(1);
+    await sheet.get("select").setValue("reset");
+    await sheet.get("footer button").trigger("click");
+    await sheet.get("footer .btn-primary").trigger("click");
+    expect(sheet.text()).toContain("dark · explicit → dark · app default");
+    await sheet.get("footer .btn-primary").trigger("click");
+    await flushPromises();
+    expect(sync.mock.calls[2][0].choices?.[theme.key].action).toBe("reset");
+    wrapper.unmount();
+  });
+
+  it("re-previews stale undo in undo mode and shows pinned changes only on this device", async () => {
+    i18n.global.locale.value = "en";
+    const rows = [{ ...theme, pinned: true }];
+    const { wrapper, sheet } = await openConnected(/Undo last import/, rows);
+    await sheet.get("footer .btn-primary").trigger("click");
+    expect(sheet.text()).toContain("Apply here");
+    expect(sheet.text()).not.toContain("Apply and publish");
+    const stale = { ...connected, stale: [theme.key], changed: [] };
+    sync.mockResolvedValueOnce(stale).mockResolvedValueOnce({ ...connected, rows });
+    await sheet.get("footer .btn-primary").trigger("click");
+    await flushPromises();
+    expect(sync).toHaveBeenLastCalledWith({ op: "preview", mode: "undo" });
+    expect(sheet.get("h2").text()).toContain("Undo last import");
+    expect(sheet.get(".sx-callout").text()).toContain("No undo changes were applied. Review changed settings Theme");
+    wrapper.unmount();
+  });
+
+  it("compares structured defaults by content and diffs inherited wording", () => {
+    const fallback = { style: "custom", customText: "first\noriginal" };
+    const edited = { style: "custom", customText: "first\nnew" };
+    expect(valuesEqual(fallback, { customText: fallback.customText, style: fallback.style })).toBe(true);
+    expect(valuesEqual(fallback, edited)).toBe(false);
+    expect(wordingChanges(null, edited, fallback)).toEqual(["− original", "+ new"]);
+    expect(wordingChanges(edited, null, fallback)).toEqual(["− new", "+ original"]);
+    expect(wordingChanges(null, edited)).toEqual(["+ first", "+ new"]);
   });
   it("shows edits to custom instructions in order", () => {
     expect(

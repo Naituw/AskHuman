@@ -2,13 +2,11 @@
 // Embedded New Task composer inside the Agents Console (Scheme C).
 // Neutral openings float ProjectPalette over the blurred, inert composer; explicit targets open
 // directly in Compose mode. The host handles post-launch navigation and cancel.
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useWindowListeners } from "../console/useWindowListeners";
 import {
   agentTaskReadiness,
-  agentTaskWorkspaceAdd,
-  agentTaskWorkspacePin,
   antigravityLaunchStatus,
   type AntigravityLaunchStatus,
   codexLaunchStatus,
@@ -19,8 +17,6 @@ import {
   type DshLaunchStatus,
   newTaskInit,
   newTaskLaunch,
-  newTaskProjects,
-  newTaskProjectsRefreshed,
   openPath,
   openSettings,
   projectKeyOf,
@@ -31,16 +27,12 @@ import type {
   AgentTaskReadiness,
   NewTaskInit,
   NewTaskOptions,
-  NewTaskProject,
   PopupSubmitKey,
-  TaskSkillsResult,
   TodoEntry,
 } from "../../lib/types";
 import {
   canStartRemoteTask,
-  connectDesktopV7,
   type ConsoleHost,
-  type DesktopV7Client,
   type RemoteTaskOptions,
   type RemoteTaskSkills,
   type RemoteTaskStatus,
@@ -49,8 +41,6 @@ import {
 import { AGENT_INSTALL_DOCS } from "../settings/useAgentTasks";
 import { isStartable } from "../settings/readiness";
 import { todoLink } from "../../lib/todoRefs";
-import { displayProjectPath } from "../../lib/projectPath";
-import { basename } from "../console/model";
 import { primaryModifierPressed, primaryShortcutLabel } from "../../lib/platform";
 import { antigravityLaunchDescription } from "../../lib/antigravityLaunch";
 import { codexLaunchDescription } from "../../lib/codexLaunch";
@@ -64,11 +54,7 @@ import BrandBadge from "../setup/BrandBadge.vue";
 import { resolveAgentBadgeId } from "../setup/brandBadges";
 import ProjectPalette from "./ProjectPalette.vue";
 import SkillPickerPopover from "./SkillPickerPopover.vue";
-import TaskLaunchProgress, {
-  type LaunchProgressOutcome,
-  type LaunchProgressStep,
-} from "./TaskLaunchProgress.vue";
-import { extractSlashQuery, removeSlashQuery, type SlashQuery } from "./slashQuery";
+import TaskLaunchProgress from "./TaskLaunchProgress.vue";
 import { useInterjectAttachments, type AttachmentDraft } from "../interject/useInterjectAttachments";
 import { useFileDropZone } from "../../lib/useFileDropZone";
 import {
@@ -85,7 +71,14 @@ import { useSessionMarks } from "../../lib/useSessionMarks";
 import "../../styles/workspace-shared.css";
 import "./newtask.css";
 import { useTaskSettings } from "./useTaskSettings";
-import { useTaskSkills } from "./useTaskSkills";
+import { useNewTaskSkills } from "./useNewTaskSkills";
+import {
+  RemoteOutcomeUnknown,
+  useNewTaskRemoteWaiters,
+  type RemoteOptionsRequest,
+} from "./useNewTaskRemoteWaiters";
+import { useNewTaskProjects } from "./useNewTaskProjects";
+import { useNewTaskProgress } from "./useNewTaskProgress";
 
 const { t, te } = useI18n();
 useSessionMarks();
@@ -136,7 +129,22 @@ const emit = defineEmits<{
 // ===== Multi-Mac target host =====
 const targetHost = ref<string>(props.initialHost || "local");
 const isRemoteHost = computed(() => targetHost.value !== "local");
-const discoveredHosts = ref<ConsoleHost[]>([]);
+let hostGeneration = 0;
+let disposed = false;
+const {
+  discoveredHosts,
+  connectV7,
+  sendRemoteTaskOp,
+  fetchRemoteOptions,
+  hasV7Client,
+  uploadRemoteFiles,
+  cancelActiveCreateWaiter,
+  disposeRemoteWaiters,
+} = useNewTaskRemoteWaiters({
+  targetHost,
+  getHostGeneration: () => hostGeneration,
+  isDisposed: () => disposed,
+});
 const availableHosts = computed<ConsoleHost[]>(() => {
   const list = props.hosts?.length ? [...props.hosts] : discoveredHosts.value;
   return list.length > 1 ? list : [];
@@ -167,184 +175,11 @@ const remoteOptions = ref<RemoteTaskOptions | null>(null);
 const remoteOptionsLoading = ref(false);
 const remoteOptionsError = ref("");
 const remoteRefreshError = ref("");
-const remoteLockedUnmatched = ref(false);
 let localPermissionPrompt = "ask";
-let hostGeneration = 0;
-let paletteBrowseGen = 0;
-let localCatalogVersion = 0;
-let rpcWireGeneration = 0;
 let preselectionGeneration = 0;
 let defaults: Promise<void>;
 let targetCatalog: Promise<void>;
-let disposed = false;
-let connection: Promise<void>;
-let v7Client: DesktopV7Client | null = null;
-let v7Off: (() => void) | null = null;
-
-interface TaskWaiter {
-  wireGen: number;
-  isCurrent: () => boolean;
-  onStage?: (body: Record<string, unknown>) => void;
-  waitForSessionMatch?: boolean;
-  extendTimeout?: (ms: number) => void;
-  cancel: () => void;
-  settle: (res: { ok: boolean; body?: Record<string, unknown>; error?: string }) => void;
-}
-const taskWaiters = new Map<string, TaskWaiter>();
-let activeCreateWaiterOpId: string | null = null;
-
-function cancelAllTaskWaiters(): void {
-  for (const waiter of [...taskWaiters.values()]) {
-    waiter.cancel();
-  }
-  taskWaiters.clear();
-  activeCreateWaiterOpId = null;
-}
-
-function cancelTaskWaiter(opId: string | null): void {
-  if (!opId) return;
-  const waiter = taskWaiters.get(opId);
-  if (waiter) waiter.cancel();
-  if (activeCreateWaiterOpId === opId) activeCreateWaiterOpId = null;
-}
-/** Coalesces concurrent remote `options` requests per host so rapid Mac tab toggles cannot race waiters. */
-const inflightRemoteOptions = new Map<string, Promise<RemoteTaskOptions>>();
 let pendingComposerFocus = false;
-
-/**
- * No answer came back, from the other Mac or from the daemon waiting for it. The request may well
- * have reached that Mac, so what became of it is not known; a refusal is a different error.
- */
-class RemoteOutcomeUnknown extends Error {}
-
-function sendRemoteTaskOpForHost(
-  host: string,
-  operation: Record<string, unknown>,
-  isCurrent: () => boolean,
-  timeoutMs = 20_000,
-  options?: {
-    onStage?: (body: Record<string, unknown>) => void;
-    waitForSessionMatch?: boolean;
-    onOpId?: (opId: string) => void;
-  },
-): Promise<Record<string, unknown>> {
-  if (!v7Client || host === "local") {
-    return Promise.reject(new Error("Remote host connection unavailable"));
-  }
-  const opId = crypto.randomUUID();
-  options?.onOpId?.(opId);
-  const wireGen = ++rpcWireGeneration;
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    let timer = window.setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      taskWaiters.delete(opId);
-      if (activeCreateWaiterOpId === opId) activeCreateWaiterOpId = null;
-      reject(new RemoteOutcomeUnknown("Remote task request timed out"));
-    }, timeoutMs);
-    const extendTimeout = (nextMs: number) => {
-      if (settled) return;
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        taskWaiters.delete(opId);
-        if (activeCreateWaiterOpId === opId) activeCreateWaiterOpId = null;
-        reject(new RemoteOutcomeUnknown("Remote task request timed out"));
-      }, nextMs);
-    };
-    const cancel = () => {
-      if (settled) return;
-      settled = true;
-      window.clearTimeout(timer);
-      taskWaiters.delete(opId);
-      if (activeCreateWaiterOpId === opId) activeCreateWaiterOpId = null;
-      resolve({ stage: "cancelled" });
-    };
-    taskWaiters.set(opId, {
-      wireGen,
-      isCurrent,
-      onStage: options?.onStage,
-      waitForSessionMatch: options?.waitForSessionMatch,
-      extendTimeout,
-      cancel,
-      settle: (res) => {
-        if (settled) return;
-        settled = true;
-        window.clearTimeout(timer);
-        if (activeCreateWaiterOpId === opId) activeCreateWaiterOpId = null;
-        if (res.ok && res.body) resolve(res.body);
-        else if (res.error === "timeout") reject(new RemoteOutcomeUnknown(res.error));
-        else reject(new Error(res.error || "Remote task operation failed"));
-      },
-    });
-    v7Client!
-      .send({ op: "targetTask", targetHost: host, opId, generation: wireGen, operation })
-      .catch((err) => {
-        if (settled) return;
-        settled = true;
-        window.clearTimeout(timer);
-        taskWaiters.delete(opId);
-        if (activeCreateWaiterOpId === opId) activeCreateWaiterOpId = null;
-        reject(err);
-      });
-  });
-}
-
-function sendRemoteTaskOp(
-  operation: Record<string, unknown>,
-  gen: number,
-  timeoutMs = 20_000,
-  options?: {
-    onStage?: (body: Record<string, unknown>) => void;
-    waitForSessionMatch?: boolean;
-    onOpId?: (opId: string) => void;
-  },
-): Promise<Record<string, unknown>> {
-  return sendRemoteTaskOpForHost(
-    targetHost.value,
-    operation,
-    () => gen === hostGeneration,
-    timeoutMs,
-    options,
-  );
-}
-
-type RemoteOptionsRequest = { forceReload?: boolean; agentKind?: AgentKind };
-
-function fetchRemoteOptions(
-  hostId: string,
-  opts?: RemoteOptionsRequest,
-): Promise<RemoteTaskOptions> {
-  if (opts?.forceReload) {
-    const operation = {
-      kind: "options",
-      reqId: crypto.randomUUID(),
-      forceReload: true,
-      ...(opts.agentKind ? { agentKind: opts.agentKind } : {}),
-    };
-    return connection.then(() =>
-      sendRemoteTaskOpForHost(hostId, operation, () => !disposed, 25_000),
-    ) as unknown as Promise<RemoteTaskOptions>;
-  }
-  const existing = inflightRemoteOptions.get(hostId);
-  if (existing) return existing;
-  const promise = (async () => {
-    await connection;
-    return (await sendRemoteTaskOpForHost(
-      hostId,
-      { kind: "options", reqId: crypto.randomUUID() },
-      () => !disposed,
-    )) as unknown as RemoteTaskOptions;
-  })().finally(() => {
-    if (inflightRemoteOptions.get(hostId) === promise) {
-      inflightRemoteOptions.delete(hostId);
-    }
-  });
-  inflightRemoteOptions.set(hostId, promise);
-  return promise;
-}
 
 function formatRemoteBlocked(hostId: string, opts: RemoteTaskOptions): string {
   if (opts.enabled !== false) return "";
@@ -376,276 +211,80 @@ const submitKeyLabel = computed(() =>
 /** `agentTasks.permissionPrompt`: `ask` prompts per task; the other two values are fixed modes. */
 const permissionPrompt = ref<string>("ask");
 const loaded = ref(false);
-
-const locked = computed(() => !!props.lockProject);
-
-// ===== Project & non-destructive ProjectPalette browsing (Scheme C) =====
-const projects = ref<NewTaskProject[]>([]);
-const selectedProject = ref(props.lockProject || props.initialProject || "");
-const localProjectsLoading = ref(false);
+const launching = ref(false);
 /** The selected workspace's project key, used to look up todos. */
 const projectKey = ref("");
 
-const paletteOpen = ref(Boolean(props.requireProjectPick && !props.lockProject && !props.initialProject));
-/** True only during the initial neutral project pick before any workspace or draft exists. */
-const paletteIsInitialNeutral = ref(Boolean(props.requireProjectPick && !props.lockProject && !props.initialProject));
-// Palette browsing state is completely separate from committed composer state so browsing
-// another Mac and pressing Esc/Cancel never touches the draft, todo snapshot, skills, or receipt.
-const paletteBrowseHost = ref<string>(targetHost.value);
-const paletteBrowseProjects = ref<NewTaskProject[]>([]);
-const paletteBrowseLoading = ref(false);
-const paletteBrowseError = ref("");
-const paletteBrowseOptions = ref<{ hostId: string; options: RemoteTaskOptions } | null>(null);
-const pinningPaths = ref<string[]>([]);
-
-const lockedPath = computed(() => displayProjectPath(props.lockProject ?? ""));
-const selectedProjectEntry = computed(() =>
-  projects.value.find((p) => p.path === selectedProject.value) ?? null,
-);
-const displaySelectedPath = computed(() => {
-  if (locked.value && !remoteLockedUnmatched.value) return lockedPath.value;
-  if (!selectedProject.value) return "";
-  return displayProjectPath(selectedProjectEntry.value?.displayPath || selectedProject.value);
+// ===== Project & non-destructive ProjectPalette browsing (Scheme C) =====
+const {
+  locked,
+  projects,
+  selectedProject,
+  localProjectsLoading,
+  remoteLockedUnmatched,
+  paletteOpen,
+  paletteIsInitialNeutral,
+  paletteBrowseHost,
+  pinningPaths,
+  selectedProjectEntry,
+  displaySelectedPath,
+  displayProjectLabel,
+  canChangeProject,
+  paletteHosts,
+  paletteDisplayedProjects,
+  paletteLoading,
+  paletteError,
+  loadLocalProjects,
+  applyRemoteProjects,
+  openPalette,
+  onPaletteSelectHost,
+  onPaletteTogglePin,
+  onPaletteSelectProject,
+  onPaletteCancel,
+  applyPreselectProject,
+  invalidatePaletteBrowse,
+} = useNewTaskProjects({
+  lockProject: () => props.lockProject,
+  initialProject: () => props.initialProject,
+  requireProjectPick: () => props.requireProjectPick,
+  targetHost,
+  isRemoteHost,
+  availableHosts,
+  loaded,
+  launching,
+  remoteOptionsLoading,
+  remoteOptionsError,
+  projectKey,
+  getHostGeneration: () => hostGeneration,
+  isDisposed: () => disposed,
+  findHost,
+  remoteHostBlock,
+  formatRemoteBlocked,
+  formatRemoteLoadError,
+  fetchRemoteOptions,
+  hasCancelBlockingDraft: () =>
+    Boolean(
+      inputText.value.trim() ||
+      selectedTodo.value ||
+      selectedSkills.value.length ||
+      attachments.hasAttachments.value,
+    ),
+  onBeforeOpenPalette: () => {
+    openMenu.value = null;
+    dismissSkillPicker();
+  },
+  setStepDir: (dir) => {
+    stepDir.value = dir;
+  },
+  emitTargetMeta: (meta) => emit("targetMeta", meta),
+  onSameHostProjectSelected: () => {
+    void onProjectChange();
+  },
+  commitTargetHostSwitch,
+  focusComposerWhenReady,
+  emitCancel: () => emit("cancel"),
+  t,
 });
-const displayProjectLabel = computed(() => {
-  if (locked.value && !remoteLockedUnmatched.value) return basename(lockedPath.value);
-  if (!selectedProject.value) return t("newTask.noProjectSelected");
-  return selectedProjectEntry.value?.label || basename(displaySelectedPath.value);
-});
-const canChangeProject = computed(() => !locked.value || remoteLockedUnmatched.value);
-
-const browsingCommittedHost = computed(() => paletteBrowseHost.value === targetHost.value);
-const paletteHosts = computed<ConsoleHost[]>(() =>
-  remoteLockedUnmatched.value ? [] : availableHosts.value,
-);
-const paletteDisplayedProjects = computed<readonly NewTaskProject[]>(() =>
-  browsingCommittedHost.value ? projects.value : paletteBrowseProjects.value,
-);
-const paletteLoading = computed(() =>
-  browsingCommittedHost.value
-    ? !loaded.value || localProjectsLoading.value || remoteOptionsLoading.value
-    : paletteBrowseLoading.value,
-);
-const paletteError = computed(() => {
-  const hostId = paletteBrowseHost.value;
-  if (hostId === "local") return "";
-  return remoteHostBlock(findHost(hostId)) || (browsingCommittedHost.value ? remoteOptionsError.value : paletteBrowseError.value);
-});
-
-function mapRemoteWorkspaces(opts: RemoteTaskOptions): NewTaskProject[] {
-  return (opts.workspaces ?? []).map((w) => ({
-    path: w.id,
-    displayPath: w.path || w.id,
-    label: w.label,
-    pinned: !!w.pinned,
-    source: "workspace",
-  }));
-}
-
-function resolveRemoteWorkspaceId(opts: RemoteTaskOptions, candidate: string): string | null {
-  if (!candidate) return null;
-  const normalized = displayProjectPath(candidate);
-  const matched = (opts.workspaces ?? []).find(
-    (w) => w.id === candidate || w.path === candidate || (w.path && displayProjectPath(w.path) === normalized),
-  );
-  return matched?.id ?? null;
-}
-
-/** Keep an explicit local preselected project present even when it is not in the workspace index. */
-function applyProjects(list: NewTaskProject[]): void {
-  if (
-    !isRemoteHost.value &&
-    selectedProject.value &&
-    !list.some((p) => p.path === selectedProject.value)
-  ) {
-    list = list.concat({
-      path: selectedProject.value,
-      label: basename(selectedProject.value),
-      pinned: false,
-      source: "todos",
-    });
-  }
-  projects.value = list;
-  if (
-    !selectedProject.value &&
-    !props.requireProjectPick &&
-    !paletteOpen.value &&
-    !remoteLockedUnmatched.value
-  ) {
-    selectedProject.value = list[0]?.path ?? "";
-  }
-}
-
-function openPalette(): void {
-  if (!canChangeProject.value || launching.value) return;
-  openMenu.value = null;
-  dismissSkillPicker();
-  stepDir.value = "back";
-  paletteBrowseGen += 1;
-  paletteBrowseHost.value = targetHost.value;
-  paletteBrowseProjects.value = [];
-  paletteBrowseLoading.value = false;
-  paletteBrowseError.value = "";
-  paletteBrowseOptions.value = null;
-  paletteOpen.value = true;
-}
-
-async function browseHostCatalog(hostId: string): Promise<void> {
-  const gen = ++paletteBrowseGen;
-  paletteBrowseHost.value = hostId;
-  paletteBrowseProjects.value = [];
-  paletteBrowseError.value = "";
-  paletteBrowseOptions.value = null;
-
-  if (hostId === targetHost.value) {
-    paletteBrowseLoading.value = false;
-    return;
-  }
-
-  paletteBrowseLoading.value = true;
-  try {
-    if (hostId === "local") {
-      const cachedVer = ++localCatalogVersion;
-      const cached = await newTaskProjects();
-      if (gen !== paletteBrowseGen) return;
-      if (cachedVer === localCatalogVersion) paletteBrowseProjects.value = cached;
-      if (!cached.length) {
-        const scanVer = ++localCatalogVersion;
-        const refreshed = await newTaskProjectsRefreshed();
-        if (gen !== paletteBrowseGen) return;
-        if (scanVer === localCatalogVersion) paletteBrowseProjects.value = refreshed;
-      } else {
-        const scanVer = ++localCatalogVersion;
-        void newTaskProjectsRefreshed()
-          .then((list) => {
-            if (gen === paletteBrowseGen && scanVer === localCatalogVersion) {
-              paletteBrowseProjects.value = list;
-            }
-          })
-          .catch(() => {});
-      }
-    } else {
-      const opts = await fetchRemoteOptions(hostId);
-      if (gen !== paletteBrowseGen) return;
-      const blocked = formatRemoteBlocked(hostId, opts);
-      if (blocked) {
-        paletteBrowseError.value = blocked;
-        return;
-      }
-      paletteBrowseOptions.value = { hostId, options: opts };
-      paletteBrowseProjects.value = mapRemoteWorkspaces(opts);
-    }
-  } catch (err) {
-    if (gen !== paletteBrowseGen) return;
-    paletteBrowseError.value = formatRemoteLoadError(hostId, err);
-  } finally {
-    if (gen === paletteBrowseGen) paletteBrowseLoading.value = false;
-  }
-}
-
-function onPaletteSelectHost(hostId: string): void {
-  if (hostId === paletteBrowseHost.value) return;
-  void browseHostCatalog(hostId);
-}
-
-async function onPaletteTogglePin(project: NewTaskProject): Promise<void> {
-  if (paletteBrowseHost.value !== "local" || !project.path) return;
-  if (pinningPaths.value.includes(project.path)) return;
-  pinningPaths.value = [...pinningPaths.value, project.path];
-  try {
-    const nextPinned = !project.pinned;
-    let canonicalPath = project.path;
-    if (nextPinned) {
-      if (project.source !== "workspace") {
-        // Todo-only or synthetic entries may be unindexed, hidden, or symlink aliases:
-        // add/unhide first and pin the returned canonical path.
-        const added = await agentTaskWorkspaceAdd(project.path);
-        if (added?.path) canonicalPath = added.path;
-        await agentTaskWorkspacePin(canonicalPath, true);
-      } else {
-        try {
-          await agentTaskWorkspacePin(project.path, true);
-        } catch (err) {
-          if (!String(err).includes("workspace not found")) throw err;
-          const added = await agentTaskWorkspaceAdd(project.path);
-          if (added?.path) canonicalPath = added.path;
-          await agentTaskWorkspacePin(canonicalPath, true);
-        }
-      }
-    } else {
-      await agentTaskWorkspacePin(project.path, false);
-    }
-    if (!isRemoteHost.value && selectedProject.value === project.path && canonicalPath !== project.path) {
-      selectedProject.value = canonicalPath;
-    }
-    // Bump the shared local-catalog revision after the mutation so stale refreshes and
-    // out-of-order reloads from concurrent pins can never overwrite newer disk state.
-    const reloadVer = ++localCatalogVersion;
-    const updated = await newTaskProjects();
-    if (disposed || reloadVer !== localCatalogVersion) return;
-    if (targetHost.value === "local") {
-      applyProjects(updated);
-    } else if (paletteOpen.value && paletteBrowseHost.value === "local") {
-      paletteBrowseProjects.value = updated;
-    }
-  } catch (err) {
-    console.warn("new-task workspace pin toggle failed", err);
-  } finally {
-    pinningPaths.value = pinningPaths.value.filter((path) => path !== project.path);
-  }
-}
-
-function onPaletteSelectProject(projectPath: string): void {
-  const nextHost = paletteBrowseHost.value;
-  const cachedRemoteOpts =
-    paletteBrowseOptions.value?.hostId === nextHost ? paletteBrowseOptions.value.options : null;
-  stepDir.value = "fwd";
-  paletteBrowseGen += 1;
-  paletteOpen.value = false;
-  paletteIsInitialNeutral.value = false;
-
-  if (nextHost === targetHost.value) {
-    const changed = selectedProject.value !== projectPath;
-    selectedProject.value = projectPath;
-    if (remoteLockedUnmatched.value) {
-      const entry = projects.value.find((p) => p.path === projectPath);
-      const path = entry?.displayPath || projectPath;
-      emit("targetMeta", {
-        label: entry?.label || basename(displayProjectPath(path)),
-        path,
-      });
-    }
-    if (changed || !projectKey.value) {
-      void onProjectChange();
-    }
-    focusComposerWhenReady();
-    return;
-  }
-
-  // Commit host + project atomically: clear kind & project BEFORE changing targetHost so
-  // useTaskSkills's synchronous watcher never sends the previous Mac's workspace path to the new Mac.
-  commitTargetHostSwitch(nextHost, projectPath, cachedRemoteOpts);
-  focusComposerWhenReady();
-}
-
-function onPaletteCancel(): void {
-  paletteBrowseGen += 1;
-  paletteOpen.value = false;
-  paletteBrowseHost.value = targetHost.value;
-  paletteBrowseProjects.value = [];
-  paletteBrowseLoading.value = false;
-  paletteBrowseError.value = "";
-  paletteBrowseOptions.value = null;
-  const hasDraft = Boolean(
-    inputText.value.trim() || selectedTodo.value || selectedSkills.value.length || attachments.hasAttachments.value,
-  );
-  if (!selectedProject.value && paletteIsInitialNeutral.value && !hasDraft) {
-    emit("cancel");
-    return;
-  }
-  stepDir.value = "fwd";
-  focusComposerWhenReady();
-}
 
 // ===== Task attachments =====
 const MAX_LOCAL_TASK_ATTACHMENTS = 20;
@@ -1004,39 +643,7 @@ function applyRemoteHostOptions(
       : opts.permissionMode === "agentDefault"
         ? "agent-default"
         : "ask";
-  const mapped = mapRemoteWorkspaces(opts);
-  if (!locked.value) {
-    const candidate = explicitProject ?? selectedProject.value;
-    if (candidate) {
-      const resolved = resolveRemoteWorkspaceId(opts, candidate);
-      if (resolved) {
-        selectedProject.value = resolved;
-      } else {
-        // Explicit path is not in Origin's workspace catalog: require a valid workspace pick.
-        selectedProject.value = "";
-        paletteBrowseHost.value = targetHost.value;
-        paletteOpen.value = true;
-      }
-    }
-    applyProjects(mapped);
-  } else if (props.lockProject) {
-    // Once a locked remote path fell back to a manual replacement, never silently jump back to
-    // the original locked path on refresh; require explicit reselection if the replacement vanishes.
-    const resolved = remoteLockedUnmatched.value
-      ? (explicitProject ? resolveRemoteWorkspaceId(opts, explicitProject) : null)
-      : ((explicitProject ? resolveRemoteWorkspaceId(opts, explicitProject) : null) ??
-          resolveRemoteWorkspaceId(opts, props.lockProject));
-    if (resolved) {
-      selectedProject.value = resolved;
-      projects.value = mapped;
-    } else {
-      remoteLockedUnmatched.value = true;
-      selectedProject.value = "";
-      paletteBrowseHost.value = targetHost.value;
-      paletteOpen.value = true;
-      applyProjects(mapped);
-    }
-  }
+  applyRemoteProjects(opts, explicitProject);
   const list: AgentTaskReadiness[] = (opts.agents ?? []).map((a) => ({
     kind: a.kind,
     label: a.label,
@@ -1188,31 +795,10 @@ async function loadSelection(reloadHost: boolean): Promise<void> {
   }
 }
 
-async function loadLocal(): Promise<void> {
+function loadLocal(): Promise<void> {
   const gen = hostGeneration;
   void loadReadiness();
-  localProjectsLoading.value = true;
-  try {
-    if (!locked.value) {
-      const cachedVer = ++localCatalogVersion;
-      const cached = await newTaskProjects();
-      if (gen !== hostGeneration) return;
-      if (cachedVer === localCatalogVersion) applyProjects(cached);
-      // A cold workspace index can be empty until the scan finishes. Keep a usable selection
-      // visible during a background scan, and wait for it only when there is nothing to show.
-      if (!loaded.value || !projects.value.length) {
-        const scanVer = ++localCatalogVersion;
-        const scan = newTaskProjectsRefreshed().then((list) => {
-          if (gen === hostGeneration && scanVer === localCatalogVersion) applyProjects(list);
-        }).catch((err) => console.warn("new-task projects refresh failed", err));
-        if (!projects.value.length) await scan;
-      }
-    }
-  } catch (err) {
-    console.warn("new-task init load failed", err);
-  } finally {
-    if (gen === hostGeneration) localProjectsLoading.value = false;
-  }
+  return loadLocalProjects(gen);
 }
 
 async function loadReadiness(): Promise<void> {
@@ -1460,117 +1046,56 @@ function onDocumentKeydown(event: KeyboardEvent): void {
 }
 
 // ===== Skills =====
-async function fetchRemoteSkills(
-  workspaceId: string,
-  agentKind: AgentKind,
-  forceReload?: boolean,
-): Promise<TaskSkillsResult> {
-  const gen = hostGeneration;
-  const reqId = crypto.randomUUID();
-  const res = (await sendRemoteTaskOp(
-    {
-      kind: "skills",
-      body: { reqId, workspaceId, agentKind, ...(forceReload ? { forceReload: true } : {}) },
-    },
-    gen,
-  )) as unknown as RemoteTaskSkills;
-  if (res.status !== "ok") {
-    throw new Error(res.reason || res.status);
-  }
-  return {
-    deliveryMode: res.deliveryMode,
-    skills: res.skills ?? [],
-    truncated: !!res.truncated,
-  };
-}
-
-const {
-  catalog, loading: skillsLoading, failed: skillsFailed, deliveryMode, truncated,
-  selectedSkills, chipItems, hasUnavailable, addSkill, removeSkill, clearSkills, reload: reloadSkills,
-} = useTaskSkills(selectedProject, selectedKind, {
-  hostId: targetHost,
-  fetchRemote: fetchRemoteSkills,
-});
-const skillListId = useId();
 const taskInput = ref<HTMLTextAreaElement>();
 const skillButton = ref<HTMLButtonElement>();
 const skillPicker = ref<InstanceType<typeof SkillPickerPopover>>();
-const browseSkills = ref(false);
-const slashQuery = ref<SlashQuery | null>(null);
-const pickerAnchor = computed(() => browseSkills.value ? skillButton.value : slashQuery.value ? taskInput.value : undefined);
-const deliveryHint = computed(() => {
-  if (deliveryMode.value === "firstNativeRestGuided" && selectedSkills.value.length >= 2) {
-    const agent = launchableReadiness.value?.find((item) => item.kind === selectedKind.value)?.label;
-    return t("newTask.skills.firstNative", { agent });
-  }
-  if (deliveryMode.value === "guidedAll" && selectedSkills.value.length) return t("newTask.skills.guided");
-  return "";
+const selectedAgentLabel = computed(
+  () => launchableReadiness.value?.find((item) => item.kind === selectedKind.value)?.label,
+);
+const {
+  catalog,
+  skillsLoading,
+  skillsFailed,
+  truncated,
+  selectedSkills,
+  chipItems,
+  hasUnavailable,
+  removeSkill,
+  clearSkills,
+  reloadSkills,
+  skillListId,
+  browseSkills,
+  slashQuery,
+  pickerAnchor,
+  deliveryHint,
+  dismissSkillPicker,
+  syncSlashQuery,
+  onCompositionStart,
+  onCompositionEnd,
+  onInputKeyup,
+  toggleSkillPicker,
+  pickSkill,
+  handleSkillInputKeydown,
+  resetSkillsForPreselect,
+} = useNewTaskSkills({
+  selectedProject,
+  selectedKind,
+  targetHost,
+  inputText,
+  taskInput,
+  skillButton,
+  skillPicker,
+  selectedAgentLabel,
+  closeMenu: () => {
+    openMenu.value = null;
+  },
+  sendRemoteSkillsOp: (body) =>
+    sendRemoteTaskOp({ kind: "skills", body }, hostGeneration) as unknown as Promise<RemoteTaskSkills>,
+  t,
 });
 const hasContextChips = computed(
   () => !!selectedTodo.value || chipItems.value.length > 0 || !!activeMark.value,
 );
-
-let dismissedSlashQuery: SlashQuery | null = null;
-let composing = false;
-let imeKeydown = false;
-
-function dismissSkillPicker(restoreFocus = false) {
-  const anchor = pickerAnchor.value;
-  if (slashQuery.value) dismissedSlashQuery = slashQuery.value;
-  browseSkills.value = false;
-  slashQuery.value = null;
-  if (restoreFocus) anchor?.focus({ preventScroll: true });
-}
-
-watch([selectedProject, selectedKind], () => dismissSkillPicker());
-
-function syncSlashQuery(event?: Event) {
-  const input = taskInput.value;
-  if (!input || !selectedKind.value || browseSkills.value || composing || imeKeydown || (event as InputEvent | undefined)?.isComposing) return;
-  const match = extractSlashQuery(input.value, input.selectionStart, input.selectionEnd);
-  if (match && dismissedSlashQuery?.start === match.start && dismissedSlashQuery.end === match.end && dismissedSlashQuery.query === match.query) return;
-  dismissedSlashQuery = null;
-  if (match) openMenu.value = null;
-  slashQuery.value = match;
-}
-
-function onCompositionStart() {
-  composing = true;
-  slashQuery.value = null;
-}
-
-function onCompositionEnd() {
-  composing = false;
-  imeKeydown = false;
-  syncSlashQuery();
-}
-
-function onInputKeyup(event: KeyboardEvent) {
-  imeKeydown = false;
-  if (event.isComposing || event.keyCode === 229) return;
-  if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key)) syncSlashQuery();
-}
-
-function toggleSkillPicker() {
-  const open = !browseSkills.value;
-  openMenu.value = null;
-  dismissSkillPicker();
-  browseSkills.value = open;
-}
-
-async function pickSkill(name: string) {
-  if (!addSkill(name) && !selectedSkills.value.includes(name)) return;
-  const match = slashQuery.value;
-  const input = taskInput.value;
-  if (!match || !input) return;
-
-  const next = removeSlashQuery(input.value, match);
-  dismissSkillPicker();
-  inputText.value = next.text;
-  await nextTick();
-  input.focus({ preventScroll: true });
-  input.setSelectionRange(next.caret, next.caret);
-}
 
 // ===== Task assembly & validation =====
 const MAX_TASK_CHARS = 3000;
@@ -1664,31 +1189,39 @@ const canLaunch = computed(() => {
 });
 
 // ===== Sheet step & multi-stage launch progress =====
-interface LaunchProgressModel {
-  agentKind: AgentKind;
-  agentLabel: string;
-  projectName: string;
-  hostLabel: string;
-  modelSummary: string;
-  prompt: string;
-  steps: LaunchProgressStep[];
-  outcome: LaunchProgressOutcome;
-  errorMessage: string;
-  canRetry: boolean;
-  canEdit: boolean;
-  handoff: {
-    hostId: string;
-    agentKey: string | null;
-    opId: string | null;
-    projectPath: string;
-  };
-}
-
-const LAUNCH_HANDOFF_BEAT_MS = 500;
-const LOCAL_MATCH_TIMEOUT_MS = 60_000;
-
 const stepDir = ref<"fwd" | "back" | "">("");
-const progressState = ref<LaunchProgressModel | null>(null);
+const {
+  progressState,
+  nextLaunchAttempt,
+  startProgress,
+  setStepRunning,
+  markStepDone,
+  handleRemoteStage,
+  markProgressUnmatched,
+  failAttemptStep,
+  completeProgressAndHandoff,
+  enterLocalMatchWait,
+  backToEditFromProgress,
+  retryFromProgress,
+  resetProgress,
+  disposeProgress,
+} = useNewTaskProgress({
+  isRemoteHost,
+  desktopRoute,
+  launchMatchedKey: () => props.launchMatchedKey,
+  isDisposed: () => disposed,
+  cancelActiveCreateWaiter,
+  setStepDir: (dir) => {
+    stepDir.value = dir;
+  },
+  focusComposerWhenReady,
+  onRetryLaunch: () => {
+    void launch();
+  },
+  emitLaunched: (hostId, agentKey, opId, projectPath) =>
+    emit("launched", hostId, agentKey, opId, projectPath),
+  t,
+});
 const sheetStep = computed<"pick" | "compose" | "progress">(() =>
   progressState.value ? "progress" : paletteOpen.value ? "pick" : "compose",
 );
@@ -1711,144 +1244,7 @@ const draftGuarded = computed(
 );
 watch(draftGuarded, (guarded) => emit("draftGuardChange", guarded), { immediate: true });
 
-let launchAttemptGen = 0;
-let stepStartedAtMs = 0;
-let handoffTimer: number | null = null;
-let localUnmatchedTimer: number | null = null;
-
-function clearProgressTimers(): void {
-  if (handoffTimer !== null) {
-    window.clearTimeout(handoffTimer);
-    handoffTimer = null;
-  }
-  if (localUnmatchedTimer !== null) {
-    window.clearTimeout(localUnmatchedTimer);
-    localUnmatchedTimer = null;
-  }
-}
-
-function formatElapsed(ms: number): string {
-  const secs = Math.max(0.1, ms / 1000);
-  return `${secs.toFixed(1)}s`;
-}
-
-function resolveLaunchRouteTitle(kind: AgentKind, launchTarget?: string | null): string {
-  if (launchTarget === "terminal") return t("newTask.progress.routeTerminal");
-  if (launchTarget === "desktop") {
-    if (kind === "codex") return t("newTask.progress.routeCodexDesktop");
-    if (kind === "cursor") return t("newTask.progress.routeCursorAgents");
-    if (kind === "antigravity") return t("newTask.progress.routeAntigravityApp");
-    if (kind === "dsh") return t("newTask.progress.routeConnectedHarness");
-  }
-  if (!isRemoteHost.value) {
-    if (desktopRoute.value) {
-      if (kind === "codex") return t("newTask.progress.routeCodexDesktop");
-      if (kind === "cursor") return t("newTask.progress.routeCursorAgents");
-      if (kind === "antigravity") return t("newTask.progress.routeAntigravityApp");
-      if (kind === "dsh") return t("newTask.progress.routeConnectedHarness");
-    }
-    return t("newTask.progress.routeTerminal");
-  }
-  return t("newTask.progress.routeGeneric");
-}
-
-function markStepDone(stepId: string, recordElapsed = true): void {
-  const model = progressState.value;
-  if (!model) return;
-  const step = model.steps.find((item) => item.id === stepId);
-  if (!step || step.state === "done") return;
-  step.state = "done";
-  if (recordElapsed) {
-    step.elapsedText = formatElapsed(Date.now() - stepStartedAtMs);
-  }
-  stepStartedAtMs = Date.now();
-}
-
-function setStepRunning(stepId: string, label?: string): void {
-  const model = progressState.value;
-  if (!model) return;
-  const step = model.steps.find((item) => item.id === stepId);
-  if (!step) return;
-  if (label) step.label = label;
-  if (step.state !== "done" && step.state !== "failed") {
-    if (step.state !== "running") stepStartedAtMs = Date.now();
-    step.state = "running";
-  }
-}
-
-function failActiveProgressStep(
-  message: string,
-  canRetry = true,
-  canEdit = true,
-  outcome: "err" | "unknown" = "err",
-): void {
-  const model = progressState.value;
-  if (!model) return;
-  const runningStep =
-    model.steps.find((item) => item.state === "running") ??
-    model.steps.find((item) => item.state === "waiting") ??
-    model.steps[model.steps.length - 1];
-  if (runningStep) runningStep.state = "failed";
-  model.outcome = outcome;
-  model.errorMessage = message;
-  model.canRetry = canRetry;
-  model.canEdit = canEdit;
-}
-
-function completeProgressAndHandoff(
-  gen: number,
-  override?: Partial<LaunchProgressModel["handoff"]>,
-): void {
-  if (disposed || gen !== launchAttemptGen) return;
-  const model = progressState.value;
-  if (!model || model.outcome !== "running") return;
-  clearProgressTimers();
-  for (const step of model.steps) {
-    if (step.state !== "done") {
-      step.state = "done";
-      step.elapsedText = formatElapsed(Date.now() - stepStartedAtMs);
-    }
-  }
-  if (override?.agentKey !== undefined) model.handoff.agentKey = override.agentKey;
-  if (override?.opId !== undefined) model.handoff.opId = override.opId;
-  model.outcome = "ok";
-  const payload = { ...model.handoff };
-  handoffTimer = window.setTimeout(() => {
-    handoffTimer = null;
-    if (disposed || gen !== launchAttemptGen) return;
-    emit("launched", payload.hostId, payload.agentKey, payload.opId, payload.projectPath);
-  }, LAUNCH_HANDOFF_BEAT_MS);
-}
-
-watch(
-  () => props.launchMatchedKey,
-  (matchedKey) => {
-    if (!matchedKey || !progressState.value || progressState.value.outcome !== "running") return;
-    const waitStep = progressState.value.steps.find((item) => item.id === "wait");
-    if (waitStep && waitStep.state === "running") {
-      // Cancel only the active create waiter cleanly so its 65s timer is cleared without touching unrelated RPCs.
-      cancelTaskWaiter(activeCreateWaiterOpId);
-      completeProgressAndHandoff(launchAttemptGen);
-    }
-  },
-);
-
-function backToEditFromProgress(): void {
-  clearProgressTimers();
-  launchAttemptGen += 1;
-  stepDir.value = "back";
-  progressState.value = null;
-  focusComposerWhenReady();
-}
-
-function retryFromProgress(): void {
-  clearProgressTimers();
-  progressState.value = null;
-  void launch();
-}
-
 // ===== Launch =====
-const launching = ref(false);
 const launchError = ref("");
 /**
  * The other Mac did not answer a create, so it may or may not have started the task. That is not a
@@ -1880,8 +1276,7 @@ async function launch(): Promise<void> {
   const launchedProject = selectedProjectEntry.value?.displayPath || selectedProject.value;
   const useProgressView = Boolean(props.sheetMode && props.trackSessionMatch);
   if (useProgressView) dismissSkillPicker();
-  const attemptGen = ++launchAttemptGen;
-  clearProgressTimers();
+  const attemptGen = nextLaunchAttempt();
   if (!isRemoteHost.value) {
     emit("launchStart", false);
   }
@@ -1891,60 +1286,20 @@ async function launch(): Promise<void> {
   launchUnknown.value = false;
 
   if (useProgressView) {
-    const agentLabel =
-      launchableReadiness.value?.find((item) => item.kind === kind)?.label ?? kind;
-    const summaryPrompt =
-      selectedTodo.value?.text || inputText.value.trim() || selectedSkills.value.map((s) => `/${s}`).join(" ");
-    stepStartedAtMs = Date.now();
-    stepDir.value = "fwd";
-    progressState.value = {
+    startProgress({
       agentKind: kind,
-      agentLabel,
+      agentLabel: launchableReadiness.value?.find((item) => item.kind === kind)?.label ?? kind,
       projectName: displayProjectLabel.value,
       hostLabel: currentHostLabel.value,
       modelSummary: offersModels.value ? modelPillSummary.value : "",
-      prompt: summaryPrompt,
-      steps: isRemoteHost.value
-        ? [
-            {
-              id: "send",
-              label: t("newTask.progress.sendingTo", { mac: currentHostLabel.value }),
-              state: "running",
-            },
-            {
-              id: "create",
-              label: resolveLaunchRouteTitle(kind, null),
-              state: "waiting",
-            },
-            {
-              id: "wait",
-              label: t("newTask.progress.waitingSession"),
-              state: "waiting",
-            },
-          ]
-        : [
-            {
-              id: "create",
-              label: resolveLaunchRouteTitle(kind, null),
-              state: "running",
-            },
-            {
-              id: "wait",
-              label: t("newTask.progress.waitingSession"),
-              state: "waiting",
-            },
-          ],
-      outcome: "running",
-      errorMessage: "",
-      canRetry: true,
-      canEdit: true,
-      handoff: {
-        hostId: launchedHost,
-        agentKey: null,
-        opId: null,
-        projectPath: launchedProject,
-      },
-    };
+      prompt:
+        selectedTodo.value?.text ||
+        inputText.value.trim() ||
+        selectedSkills.value.map((s) => `/${s}`).join(" "),
+      isRemote: isRemoteHost.value,
+      hostId: launchedHost,
+      projectPath: launchedProject,
+    });
   }
 
   let launchedAgentKey: string | null = null;
@@ -2007,7 +1362,7 @@ async function launch(): Promise<void> {
 
       let uploadedFileIds: string[] = unansweredUploadedFiles ?? [];
       if (hasTaskFiles && !unansweredUploadedFiles) {
-        if (!v7Client) {
+        if (!hasV7Client()) {
           unansweredCreate = null;
           unansweredCreateSinceSecs = null;
           throw new Error("Remote host connection unavailable");
@@ -2016,7 +1371,7 @@ async function launch(): Promise<void> {
           setStepRunning("send", t("newTask.uploadingAttachments", { mac: currentHostLabel.value }));
         }
         try {
-          uploadedFileIds = await v7Client.uploadFiles(
+          uploadedFileIds = await uploadRemoteFiles(
             targetHost.value,
             { taskId: submittedOpId },
             uploadPaths,
@@ -2052,30 +1407,10 @@ async function launch(): Promise<void> {
         20_000,
         {
           waitForSessionMatch: useProgressView,
-          onOpId: (opId) => {
-            activeCreateWaiterOpId = opId;
-          },
+          trackActiveCreate: true,
           onStage: useProgressView
-            ? (raw) => {
-                if (disposed || attemptGen !== launchAttemptGen || !progressState.value) return;
-                const s = raw as unknown as RemoteTaskStatus;
-                const routeLabel = s.launchTarget
-                  ? resolveLaunchRouteTitle(kind, s.launchTarget)
-                  : undefined;
-                if (s.stage === "accepted") {
-                  markStepDone("send");
-                  setStepRunning("create", routeLabel);
-                } else if (s.stage === "launching") {
-                  markStepDone("send");
-                  setStepRunning("create", routeLabel);
-                } else if (s.stage === "launched") {
-                  markStepDone("send", false);
-                  if (routeLabel) {
-                    const createStep = progressState.value.steps.find((item) => item.id === "create");
-                    if (createStep) createStep.label = routeLabel;
-                  }
-                  markStepDone("create");
-                  setStepRunning("wait");
+            ? (raw) =>
+                handleRemoteStage(attemptGen, kind, raw, (agentKey) => {
                   if (!remoteAlreadyLaunched) {
                     remoteAlreadyLaunched = true;
                     unansweredCreate = null;
@@ -2089,13 +1424,12 @@ async function launch(): Promise<void> {
                       hostId: launchedHost,
                       projectPath: launchedProject,
                       agentKind: kind,
-                      agentKey: s.agentKey ?? null,
+                      agentKey,
                       opId: submittedOpId,
                       sinceSecs: launchSinceSecs,
                     });
                   }
-                }
-              }
+                })
             : undefined,
         },
       )) as unknown as RemoteTaskStatus;
@@ -2110,14 +1444,7 @@ async function launch(): Promise<void> {
         throw new Error(status.reason || status.stage);
       }
       if (useProgressView && status.stage === "unmatched") {
-        if (attemptGen === launchAttemptGen && progressState.value) {
-          markStepDone("send", false);
-          markStepDone("create", false);
-          const waitStep = progressState.value.steps.find((item) => item.id === "wait");
-          if (waitStep) waitStep.state = "failed";
-          progressState.value.outcome = "unmatched";
-          progressState.value.errorMessage = t("newTask.progress.unmatchedBody");
-        }
+        markProgressUnmatched(attemptGen, true);
         return;
       }
       launchedAgentKey = status.agentKey ?? null;
@@ -2187,47 +1514,29 @@ async function launch(): Promise<void> {
       attachments.reset();
 
       if (useProgressView) {
-        if (disposed || attemptGen !== launchAttemptGen || !progressState.value) return;
-        markStepDone("create");
-        setStepRunning("wait");
-        progressState.value.handoff.opId = submittedOpId;
-        emit("launchTracking", {
-          hostId: "local",
-          projectPath: launchedProject,
-          agentKind: kind,
-          agentKey: null,
-          opId: submittedOpId,
-          sinceSecs: launchSinceSecs,
+        enterLocalMatchWait(attemptGen, submittedOpId, () => {
+          emit("launchTracking", {
+            hostId: "local",
+            projectPath: launchedProject,
+            agentKind: kind,
+            agentKey: null,
+            opId: submittedOpId,
+            sinceSecs: launchSinceSecs,
+          });
         });
-        if (props.launchMatchedKey) {
-          completeProgressAndHandoff(attemptGen);
-          return;
-        }
-        localUnmatchedTimer = window.setTimeout(() => {
-          localUnmatchedTimer = null;
-          if (disposed || attemptGen !== launchAttemptGen || !progressState.value) return;
-          if (progressState.value.outcome !== "running") return;
-          const waitStep = progressState.value.steps.find((item) => item.id === "wait");
-          if (waitStep) waitStep.state = "failed";
-          progressState.value.outcome = "unmatched";
-          progressState.value.errorMessage = t("newTask.progress.unmatchedBody");
-        }, LOCAL_MATCH_TIMEOUT_MS);
         return;
       }
     }
   } catch (err) {
     if (err instanceof RemoteOutcomeUnknown) {
-      if (useProgressView && remoteAlreadyLaunched && attemptGen === launchAttemptGen && progressState.value) {
+      if (useProgressView && remoteAlreadyLaunched && markProgressUnmatched(attemptGen)) {
         // The remote Mac already confirmed `launched`; timing out on `watching` means the session has not reported in.
-        const waitStep = progressState.value.steps.find((item) => item.id === "wait");
-        if (waitStep) waitStep.state = "failed";
-        progressState.value.outcome = "unmatched";
-        progressState.value.errorMessage = t("newTask.progress.unmatchedBody");
         return;
       }
       launchUnknown.value = true;
-      if (useProgressView && attemptGen === launchAttemptGen) {
-        failActiveProgressStep(
+      if (useProgressView) {
+        failAttemptStep(
+          attemptGen,
           t("newTask.progress.remoteConnectionLost", { mac: currentHostLabel.value }),
           !remoteAlreadyLaunched,
           !remoteAlreadyLaunched,
@@ -2240,11 +1549,11 @@ async function launch(): Promise<void> {
     const key = `newTask.optionErrors.${reason}`;
     const cleanDetail = te(key) ? t(key) : reason;
     launchError.value = t("newTask.launchFailed", { e: cleanDetail });
-    if (useProgressView && attemptGen === launchAttemptGen) {
+    if (useProgressView) {
       // `workspaceExpired` triggers an in-place catalog refresh that may change the selected Agent or permission;
       // require returning to Step 2 so the user sees the refreshed state before submitting again.
       const allowDirectRetry = !(isRemoteHost.value && reason === "workspaceExpired");
-      failActiveProgressStep(cleanDetail, allowDirectRetry, true);
+      failAttemptStep(attemptGen, cleanDetail, allowDirectRetry, true);
     }
     if (isRemoteHost.value && reason === "workspaceExpired") {
       // Gateway workspace IDs expire after 30m: refresh the remote catalog in place while preserving the draft.
@@ -2258,9 +1567,7 @@ async function launch(): Promise<void> {
 }
 
 function onInputKeydown(e: KeyboardEvent): void {
-  imeKeydown = e.isComposing || e.keyCode === 229;
-  if (composing || imeKeydown) return;
-  if (slashQuery.value && skillPicker.value?.handleKeydown(e)) return;
+  if (handleSkillInputKeydown(e)) return;
   if (e.key !== "Enter") return;
   const mod = primaryModifierPressed(e);
   const anyMod = e.metaKey || e.ctrlKey || e.shiftKey || e.altKey;
@@ -2285,17 +1592,13 @@ async function applyPreselect(
     paletteBrowseHost.value = nextHost;
   }
   if (project) {
-    paletteBrowseGen += 1;
-    paletteOpen.value = false;
-    paletteIsInitialNeutral.value = false;
-    selectedProject.value = project;
-    if (!changedHost && !localProjectsLoading.value && (!remoteOptionsLoading.value || remoteOptions.value)) {
-      applyProjects(projects.value);
-    }
+    applyPreselectProject(
+      project,
+      changedHost,
+      !localProjectsLoading.value && (!remoteOptionsLoading.value || Boolean(remoteOptions.value)),
+    );
   }
-  clearProgressTimers();
-  launchAttemptGen += 1;
-  progressState.value = null;
+  resetProgress();
   stepDir.value = "";
   selectManual();
   todoToPreselect = todoId;
@@ -2307,9 +1610,7 @@ async function applyPreselect(
   inputText.value = "";
   openMenu.value = null;
   inspectedUnreadyKind.value = null;
-  clearSkills();
-  dismissSkillPicker();
-  dismissedSlashQuery = null;
+  resetSkillsForPreselect();
   resetTaskChoices();
   resetMark();
   attachments.reset();
@@ -2333,57 +1634,6 @@ const { subscribe } = useWindowListeners();
 function onWindowFocus(): void {
   void loadReadiness();
   void loadTaskOptions();
-}
-
-async function connectV7(): Promise<void> {
-  const client = await connectDesktopV7();
-  if (disposed) {
-    client?.close();
-    return;
-  }
-  if (client) {
-    v7Client = client;
-    v7Off = client.onEvent((ev) => {
-      if (ev.event === "consoleState") {
-        discoveredHosts.value = ev.hosts;
-      } else if (ev.event === "targetTaskResult") {
-        const waiter = taskWaiters.get(ev.opId);
-        if (!waiter || ev.generation !== waiter.wireGen || !waiter.isCurrent()) return;
-        const stage = typeof ev.body.stage === "string" ? ev.body.stage : null;
-        if (stage && waiter.onStage) {
-          waiter.onStage(ev.body);
-        }
-        if (stage === "accepted" || stage === "launching") {
-          waiter.extendTimeout?.(45_000);
-          return;
-        }
-        if (stage === "launched" && !ev.body.agentKey) {
-          if (waiter.waitForSessionMatch) {
-            waiter.extendTimeout?.(65_000);
-            return;
-          }
-          // Launched on Origin; wait briefly for matching watching/unmatched event carrying agentKey.
-          window.setTimeout(() => {
-            const still = taskWaiters.get(ev.opId);
-            if (still && still.isCurrent()) {
-              taskWaiters.delete(ev.opId);
-              still.settle({ ok: true, body: ev.body });
-            }
-          }, 2500);
-          return;
-        }
-        taskWaiters.delete(ev.opId);
-        waiter.settle({ ok: true, body: ev.body });
-      } else if (ev.event === "operationError") {
-        const waiter = taskWaiters.get(ev.opId);
-        if (waiter) {
-          taskWaiters.delete(ev.opId);
-          waiter.settle({ ok: false, error: ev.error });
-        }
-      }
-    });
-    client.send({ op: "consoleSubscribeV7" }).catch(() => {});
-  }
 }
 
 onMounted(async () => {
@@ -2410,25 +1660,20 @@ onMounted(async () => {
     if (!isRemoteHost.value) permissionPrompt.value = init.permissionPrompt;
   }).catch(() => {});
   // Only remote operations depend on this form's own control stream.
-  connection = connectV7();
+  void connectV7();
   await loadSelection(true);
 });
 
 onBeforeUnmount(() => {
   disposed = true;
-  clearProgressTimers();
-  cancelAllTaskWaiters();
-  launchAttemptGen += 1;
+  disposeProgress();
   hostGeneration++;
-  paletteBrowseGen++;
+  invalidatePaletteBrowse();
   preselectionGeneration++;
   window.removeEventListener("focus", onWindowFocus);
   document.removeEventListener("pointerdown", onDocumentPointerDown);
   document.removeEventListener("keydown", onDocumentKeydown);
-  v7Off?.();
-  v7Client?.close();
-  v7Client = null;
-  inflightRemoteOptions.clear();
+  disposeRemoteWaiters();
 });
 </script>
 

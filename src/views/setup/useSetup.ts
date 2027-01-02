@@ -7,6 +7,7 @@ import { computed, inject, provide, reactive, ref, type InjectionKey } from "vue
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
   agentModeStatus,
+  agentTaskTerminalStatus,
   saveCollaborationStyle,
   getSettings,
   iosOp,
@@ -20,6 +21,7 @@ import {
 } from "../../lib/ipc";
 import type {
   AgentId,
+  AgentTaskTerminal,
   CollaborationStyle,
   IosPhone,
   SettingsPayload,
@@ -29,7 +31,7 @@ import type {
   SetupEnvReport,
   SetupStatus,
 } from "../../lib/types";
-import { supportsAgentTasks } from "../../lib/platform";
+import { isMac, supportsAgentTasks } from "../../lib/platform";
 import { createCore } from "../settings/context";
 import { useChannels } from "../settings/useChannels";
 import {
@@ -73,7 +75,12 @@ export function stepOf(page: SetupPage): SetupStep {
 export type CapabilityKey = "lifecycle" | "permission" | "stop" | "askQuestion";
 
 export function createSetup(initialPage: SetupPage = "agents") {
-  const core = createCore();
+  /** The channel whose detail form is open; `null` = the list. */
+  const detail = ref<ChannelId | null>(null);
+  const core = createCore(true, () => detail.value
+    ? [`channels.${detail.value}.`]
+    : ["general.menuBarIcon", "general.daemonLifecycle", "agentTasks.enabled", "agentTasks.terminal"],
+  );
   const page = ref<SetupPage>(initialPage);
   // The remote page shows each channel's state, so the channel health is polled while it is showing.
   const channels = useChannels(core, computed(() => page.value === "remote"));
@@ -195,8 +202,8 @@ export function createSetup(initialPage: SetupPage = "agents") {
     try {
       if (styleChanged.value) {
         const saved = await saveCollaborationStyle(null, style.value);
-        cfg.general.collaborationStyle = saved.general.collaborationStyle;
-        cfg.general.collaborationStyleCustomText = saved.general.collaborationStyleCustomText;
+        core.rebaseDedicated("general.collaborationStyle", saved.general.collaborationStyle);
+        core.rebaseDedicated("general.collaborationStyleCustomText", saved.general.collaborationStyleCustomText);
         styleBaseline.value = style.value;
         const errors = saved.results.filter((result) => result.error);
         if (errors.length) throw new Error(errors.map((result) => `${result.agent}: ${result.error}`).join("\n"));
@@ -237,8 +244,6 @@ export function createSetup(initialPage: SetupPage = "agents") {
 
   // ===== Page 2: Remote answering =====
   const channelRows = ref<SetupChannelStatus[]>([]);
-  /** The channel whose detail form is open; `null` = the list. */
-  const detail = ref<ChannelId | null>(null);
   const savingChannel = ref(false);
   const channelSavedId = ref<ChannelId | null>(null);
   const channelSaveError = ref<"missing" | string | null>(null);
@@ -277,10 +282,7 @@ export function createSetup(initialPage: SetupPage = "agents") {
    * gateway's state and phones. Called when the remote page opens and when the window gets focus
    * again (the person comes back from the Settings window); never on a timer.
    *
-   * Only the `channels.ios` part of this window's copy is replaced. The rest of the copy may hold
-   * what the person is typing into an IM form, and every save of this window writes the whole copy
-   * back: a copy that still said "iOS off" would turn off a channel the person has just turned on
-   * in Settings.
+   * Refresh only the iOS tile so an unfinished IM form keeps its draft.
    */
   async function refreshIos() {
     const read = ++iosReads;
@@ -291,9 +293,7 @@ export function createSetup(initialPage: SetupPage = "agents") {
       /* keep what this window has */
     }
     if (read !== iosReads) return;
-    const cfg = core.config.value;
-    if (saved && cfg) {
-      cfg.channels.ios = saved.config.channels.ios;
+    if (saved && core.acceptExternalValue("channels.ios", saved.config.channels.ios)) {
       core.secretsPresent.value = {
         ...core.secretsPresent.value,
         iosBrokerPassword: saved.secretsPresent.iosBrokerPassword,
@@ -336,7 +336,7 @@ export function createSetup(initialPage: SetupPage = "agents") {
     return row?.enabled === true && row.configured;
   }
 
-  /** Save the credentials and turn the channel on; the same `persist()` as the settings page. */
+  /** Save the credentials and turn the selected channel on. */
   async function saveChannel(id: ChannelId) {
     const cfg = config.value;
     const def = channelDef(id);
@@ -352,7 +352,7 @@ export function createSetup(initialPage: SetupPage = "agents") {
     section.enabled = true;
     savingChannel.value = true;
     try {
-      await persist();
+      await core.persistWith({ scope: [`channels.${id}.`] });
       channelSavedId.value = id;
       await refreshChannelStatus();
     } catch (e) {
@@ -392,6 +392,22 @@ export function createSetup(initialPage: SetupPage = "agents") {
   const choiceA = ref<boolean | null>(null);
   const choiceB = ref<boolean | null>(null);
   const choiceTasks = ref<boolean | null>(null);
+  const rexAvailable = ref(false);
+  const choiceTerminal = ref<AgentTaskTerminal | null>(null);
+  const useRexForTasks = ref(true);
+
+  async function loadTerminalStatus() {
+    if (!isMac) {
+      rexAvailable.value = false;
+      return;
+    }
+    try {
+      const result = await agentTaskTerminalStatus();
+      rexAvailable.value = result.rexAvailable === true;
+    } catch {
+      rexAvailable.value = false;
+    }
+  }
   /** A: the menu-bar icon stays and starts at login. */
   const backgroundA = computed({
     get: () => choiceA.value ?? config.value?.general.menuBarIcon === "always",
@@ -430,7 +446,7 @@ export function createSetup(initialPage: SetupPage = "agents") {
           const mode = await agentModeStatus(row.id as AgentId);
           if (mode.lifecycle.supported && mode.lifecycle.enabled) found.add("lifecycle");
           if (mode.permission.supported && mode.permission.enabled) found.add("permission");
-          if (mode.stop.supported && mode.stop.enabled) found.add("stop");
+          if (mode.stop.supported && mode.stop.enabled && mode.stop.installed) found.add("stop");
           if (mode.askQuestion.supported && mode.askQuestion.enabled) found.add("askQuestion");
         } catch {
           /* a row whose status cannot be read adds nothing */
@@ -489,18 +505,42 @@ export function createSetup(initialPage: SetupPage = "agents") {
       backgroundB.value = value;
     },
   });
+  const showRexOption = computed(() => isMac && rexAvailable.value);
+  const effectiveTasksTerminal = computed<AgentTaskTerminal>(
+    () => choiceTerminal.value ?? config.value?.agentTasks?.terminal ?? "system",
+  );
+
+  /**
+   * Sync the Tasks screen's Rex toggle when opening it: preserve an in-wizard choice, else follow
+   * saved config if Agent tasks are already on (so reopening never silently flips System to Rex),
+   * else default to Rex when freshly enabling.
+   */
+  function syncTasksTerminalDraft() {
+    if (choiceTerminal.value !== null) {
+      useRexForTasks.value = choiceTerminal.value === "rex";
+    } else if (tasksSavedOn.value) {
+      useRexForTasks.value = config.value?.agentTasks?.terminal === "rex";
+    } else {
+      useRexForTasks.value = true;
+    }
+  }
+
   /** "Allow": recorded here, saved with the rest of the settings when the wizard finishes. */
   function wantTasks() {
     tasksWanted.value = true;
+    if (showRexOption.value) {
+      choiceTerminal.value = useRexForTasks.value ? "rex" : "system";
+    }
     goto("done");
   }
 
   /**
    * "Not now": the feature stays off, and a rerun of the wizard does not ask again (Settings →
-   * Advanced still has it).
+   * Remote control still has it).
    */
   async function declineTasks() {
     tasksWanted.value = false;
+    choiceTerminal.value = null;
     // Move on first: the screen must not flip back to the question while the answer is stored.
     goto("done");
     try {
@@ -549,7 +589,7 @@ export function createSetup(initialPage: SetupPage = "agents") {
       await adoptSavedConfig();
       const cfg = config.value;
       if (!cfg) return;
-      if (status.value?.trayAvailable) {
+      if (status.value?.trayAvailable && choiceA.value !== null) {
         if (backgroundA.value) cfg.general.menuBarIcon = "always";
         else if (cfg.general.menuBarIcon === "always") cfg.general.menuBarIcon = "active";
       }
@@ -557,7 +597,10 @@ export function createSetup(initialPage: SetupPage = "agents") {
       // person answered on the offer screen is written; otherwise the saved value stays.
       const keepRunning = backgroundBLocked.value || backgroundB.value;
       if (choiceTasks.value !== null) cfg.agentTasks.enabled = choiceTasks.value;
-      if (showBackgroundB.value) {
+      if (choiceTasks.value === true && choiceTerminal.value !== null) {
+        cfg.agentTasks.terminal = choiceTerminal.value;
+      }
+      if (showBackgroundB.value && (choiceB.value !== null || choiceTasks.value === true)) {
         cfg.general.daemonLifecycle = keepRunning ? "keepalive" : "activity";
       }
       await persist();
@@ -588,6 +631,7 @@ export function createSetup(initialPage: SetupPage = "agents") {
     void scanAgents();
     void loadEnv();
     void refreshChannelStatus();
+    void loadTerminalStatus();
     return payload;
   }
 
@@ -654,6 +698,11 @@ export function createSetup(initialPage: SetupPage = "agents") {
     showTasksRow,
     showTasksOffer,
     phoneTasksDeclined,
+    rexAvailable,
+    showRexOption,
+    useRexForTasks,
+    effectiveTasksTerminal,
+    syncTasksTerminalDraft,
     wantTasks,
     declineTasks,
     // Done

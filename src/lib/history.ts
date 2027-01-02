@@ -4,11 +4,11 @@ import type {
   HistoryAnswer,
   HistoryDraft,
   HistoryEntry,
+  HistoryListRemote,
   HistorySessionGroup,
   HistorySessionRef,
   HistorySessionTitleRequest,
   NoteReply,
-  RemoteHistory,
 } from "./types";
 
 /** Default caller source name (backend `models::DEFAULT_SOURCE_NAME`). */
@@ -18,25 +18,30 @@ export const ALL_HISTORY_SESSIONS = "__all_history_sessions__";
 export const ALL_HISTORY_PROJECTS = "__all__";
 
 // History arrives as JSON. Compare nested fields directly to avoid serializing large messages again.
-function sameValue(a: unknown, b: unknown): boolean {
+export function sameHistoryValue(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
   if (Array.isArray(a)) {
-    return Array.isArray(b) && a.length === b.length && a.every((value, i) => sameValue(value, b[i]));
+    return Array.isArray(b) && a.length === b.length && a.every((value, i) => sameHistoryValue(value, b[i]));
   }
   if (Array.isArray(b)) return false;
   const keys = Object.keys(a);
   return keys.length === Object.keys(b).length && keys.every(key =>
-    key in b && sameValue((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]));
+    key in b && sameHistoryValue((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]));
 }
 
 /** Preserve the detail's image URLs and derived row data across unchanged snapshots and insertions. */
-export function reconcileHistoryEntries(previous: HistoryEntry[], next: HistoryEntry[]): HistoryEntry[] {
+export function reconcileHistoryEntries<T extends { id: string }>(previous: T[], next: T[]): T[] {
   if (!previous.length) return next;
   const byId = new Map(previous.map(entry => [entry.id, entry]));
   const entries = next.map(entry => {
     const old = byId.get(entry.id);
-    return old && sameValue(old, entry) ? old : entry;
+    if (old && sameHistoryValue(old, entry)) {
+      // Never alias two duplicate-ID entries onto the same object reference.
+      byId.delete(entry.id);
+      return old;
+    }
+    return entry;
   });
   return entries.length === previous.length && entries.every((entry, i) => entry === previous[i]) ? previous : entries;
 }
@@ -58,13 +63,13 @@ const SOURCE_TO_KIND: Record<string, string> = {
  * Effective agent family of an entry: persisted `agentKind`, falling back to a
  * `source` that matches a known family display name (legacy entries).
  */
-export function agentKindOf(e: HistoryEntry): string {
+export function agentKindOf(e: Pick<HistoryEntry, "agentKind" | "source">): string {
   if (e.agentKind) return e.agentKind;
   return SOURCE_TO_KIND[e.source.trim().toLowerCase()] ?? "";
 }
 
 /** Workspace display name (folder basename of the project root path). */
-export function workspaceNameOf(e: HistoryEntry): string {
+export function workspaceNameOf(e: Pick<HistoryEntry, "project">): string {
   if (!e.project) return "";
   const parts = e.project.replace(/[\\/]+$/, "").split(/[\\/]/);
   return parts[parts.length - 1] || e.project;
@@ -82,7 +87,7 @@ export function customSourceOf(e: HistoryEntry, agentLabel: string): string {
 }
 
 /** The marks of a request another Mac asked, or null for an entry of this Mac's own. */
-export function remoteOf(e: HistoryEntry): RemoteHistory | null {
+export function remoteOf<T extends HistoryListRemote>(e: { remote?: T | null }): T | null {
   return e.remote ?? null;
 }
 
@@ -90,7 +95,7 @@ export function remoteOf(e: HistoryEntry): RemoteHistory | null {
  * Whether the reply to a remote request is a text the window cannot show: another device sent it and this Mac never
  * received a copy. Other endings have no reply at all, and an answer this Mac sent is kept in the entry.
  */
-export function replyIsElsewhere(e: HistoryEntry): boolean {
+export function replyIsElsewhere(e: { remote?: HistoryListRemote | null }): boolean {
   return remoteOf(e)?.outcome === "answeredElsewhere";
 }
 
@@ -116,11 +121,14 @@ function nonempty(value: string | null | undefined): string {
   return value?.trim() ?? "";
 }
 
+type SessionFields = Pick<HistoryEntry, "agentKind" | "agentSessionId" | "project" | "mcpInstanceId">;
+type SessionRecord = SessionFields & { timestampMs: number };
+
 /**
  * Return the strongest trustworthy session partition stored on an entry.
  * Legacy source-name inference is deliberately not used for identity.
  */
-export function historySessionOf(e: HistoryEntry): HistorySessionRef {
+export function historySessionOf(e: SessionFields): HistorySessionRef {
   const agentKind = nonempty(e.agentKind);
   const sessionId = nonempty(e.agentSessionId);
   if (agentKind && sessionId) {
@@ -148,9 +156,9 @@ export function historySessionToken(ref: HistorySessionRef): string {
 
 // History snapshots are immutable. Keep the structured partition and its token together for the
 // lifetime of the entry, including when it appears in several filtered lists.
-const partitions = new WeakMap<HistoryEntry, Readonly<{ ref: HistorySessionRef; token: string }>>();
+const partitions = new WeakMap<SessionFields, Readonly<{ ref: HistorySessionRef; token: string }>>();
 
-export function historyPartitionOf(entry: HistoryEntry) {
+export function historyPartitionOf(entry: SessionFields) {
   let partition = partitions.get(entry);
   if (!partition) {
     const ref = historySessionOf(entry);
@@ -161,7 +169,7 @@ export function historyPartitionOf(entry: HistoryEntry) {
 }
 
 /** Aggregate session options from entries already constrained by the project picker. */
-export function groupHistorySessions(entries: readonly HistoryEntry[]): HistorySessionGroup[] {
+export function groupHistorySessions(entries: readonly SessionRecord[]): HistorySessionGroup[] {
   const groups = new Map<string, HistorySessionGroup>();
   for (const entry of entries) {
     const { ref, token } = historyPartitionOf(entry);
@@ -179,8 +187,8 @@ export function groupHistorySessions(entries: readonly HistoryEntry[]): HistoryS
 }
 
 /** One set of partitions serves the picker, title lookups and title-only search counts. */
-export function indexHistorySessions(entries: HistoryEntry[]) {
-  const byProject = new Map<string, HistoryEntry[]>();
+export function indexHistorySessions<T extends SessionRecord & { remote?: HistoryListRemote | null }>(entries: T[]) {
+  const byProject = new Map<string, T[]>();
   const localCounts = new Map<string, number>();
   for (const entry of entries) {
     let project = byProject.get(entry.project);
@@ -214,7 +222,7 @@ export function indexHistorySessions(entries: HistoryEntry[]) {
   return { entriesFor, groupsFor, localCounts, requests, timelineRequests };
 }
 
-export function matchesHistorySession(entry: HistoryEntry, token: string): boolean {
+export function matchesHistorySession(entry: SessionFields, token: string): boolean {
   return token === ALL_HISTORY_SESSIONS || historyPartitionOf(entry).token === token;
 }
 

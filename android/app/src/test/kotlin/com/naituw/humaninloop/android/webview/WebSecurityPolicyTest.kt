@@ -69,7 +69,8 @@ class WebSecurityPolicyTest {
         for (url in listOf(
             "https://example.invalid", "http://localhost:8080", "https://127.0.0.1", "about:blank",
             "file:///android_asset/WebMarkdown/index.html", "content://images/a", "javascript:alert(1)",
-            "data:text/html,hi", "askhuman://todo/123", "$APP_ORIGIN.evil.invalid/web-markdown/index.html",
+            "data:text/html,hi", "askhuman://todo/123", "askhuman://agent/codex:abcd1234",
+            "$APP_ORIGIN.evil.invalid/web-markdown/index.html",
             "$APP_ORIGIN@evil.invalid/web-markdown/index.html", "$APP_ORIGIN/other/index.html",
             "$APP_ORIGIN/web-markdown/../index.html", "$APP_ORIGIN/web-markdown/%2e%2e%2fsecret",
             HTML_SANDBOX_BASE, "${HTML_SANDBOX_BASE}token/path", "${HTML_SANDBOX_BASE}token?key=x",
@@ -170,6 +171,26 @@ class WebSecurityPolicyTest {
                 assertTrue(href, options.classifyInlineLink(href) is LinkAction.Rejected)
             }
             assertEquals(LinkAction.TodoRef("task"), options.classifyInlineLink("askhuman://todo/task"))
+            assertEquals(
+                LinkAction.AgentRef("codex:0195a1b2-3c4d-7e8f", "codex", "0195a1b2-3c4d-7e8f"),
+                options.classifyInlineLink("askhuman://agent/codex:0195a1b2-3c4d-7e8f"),
+            )
+            assertEquals(
+                LinkAction.AgentRef("antigravity:AbCd_1234", "antigravity", "AbCd_1234"),
+                options.classifyInlineLink("  ASKHUMAN://AGENT/AntiGravity:AbCd_1234  "),
+            )
+            for (badAgent in listOf(
+                "askhuman://agent/",
+                "askhuman://agent/unknown:abcd1234",
+                "askhuman://agent/codex:abc",
+                "askhuman://agent/codex:a..b",
+                "askhuman://agent/codex:abcd/efgh",
+                "askhuman://agent/codex:abcd?x=1",
+                "askhuman://agent/codex:abcd#frag",
+                "askhuman://agent/codex:abcd:efgh",
+            )) {
+                assertTrue(badAgent, options.classifyInlineLink(badAgent) is LinkAction.Rejected)
+            }
         }
     }
 
@@ -255,6 +276,75 @@ class WebSecurityPolicyTest {
         assertTrue("\"viewport\":[50,220]" in script)
         assertTrue("\"todoRefs\":{\"abc\":\"done\"}" in script)
         assertTrue("\"notes\":[{\"id\":3,\"start\":2,\"end\":7,\"quote\":\"hello\"}]" in script)
+    }
+
+    @Test
+    fun renderSerializesAgentRefsAndLocalizedAgentStrings() {
+        val options = WebMarkdownOptions(
+            agentRefs = mapOf(
+                "codex:0195a1b2-3c4d-7e8f" to AgentRefRenderEntry(
+                    agentKind = "codex",
+                    title = "Fix login test",
+                    state = "working",
+                    resolvedId = "codex:0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b",
+                    ambiguous = false,
+                ),
+                "claude:abcd" to AgentRefRenderEntry(
+                    agentKind = "claude",
+                    title = null,
+                    state = "gone",
+                    resolvedId = null,
+                    ambiguous = true,
+                ),
+            ),
+            strings = mapOf(
+                "agentWorking" to "Working",
+                "agentWaiting" to "Waiting for your reply",
+                "agentIdle" to "Idle",
+                "agentEnded" to "Ended",
+                "agentGone" to "Session not found",
+                "agentAmbiguous" to "Ambiguous session reference",
+            ),
+        )
+        val enScript = MarkdownInput("See [Fix](askhuman://agent/codex:0195a1b2-3c4d-7e8f)", options, 360, false, false)
+            .renderScript(RenderId(2, 1), ImageViewport(), MarkdownAnnotations())
+        val expectedAgentRefs = "\"agentRefs\":{" +
+            "\"codex:0195a1b2-3c4d-7e8f\":{" +
+            "\"agentKind\":\"codex\"," +
+            "\"title\":\"Fix login test\"," +
+            "\"state\":\"working\"," +
+            "\"resolvedId\":\"codex:0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b\"," +
+            "\"ambiguous\":false}," +
+            "\"claude:abcd\":{" +
+            "\"agentKind\":\"claude\"," +
+            "\"title\":null," +
+            "\"state\":\"gone\"," +
+            "\"resolvedId\":null," +
+            "\"ambiguous\":true}}"
+        assertTrue(expectedAgentRefs in enScript)
+        for (pair in listOf(
+            "\"agentWorking\":\"Working\"",
+            "\"agentWaiting\":\"Waiting for your reply\"",
+            "\"agentIdle\":\"Idle\"",
+            "\"agentEnded\":\"Ended\"",
+            "\"agentGone\":\"Session not found\"",
+            "\"agentAmbiguous\":\"Ambiguous session reference\"",
+        )) {
+            assertTrue(pair, pair in enScript)
+        }
+
+        val zhScript = MarkdownInput("正文", WebMarkdownOptions(), 360, false, chinese = true)
+            .renderScript(RenderId(3, 1), ImageViewport(), MarkdownAnnotations())
+        for (pair in listOf(
+            "\"agentWorking\":\"工作中\"",
+            "\"agentWaiting\":\"等待你回复\"",
+            "\"agentIdle\":\"空闲\"",
+            "\"agentEnded\":\"已结束\"",
+            "\"agentGone\":\"未找到该会话\"",
+            "\"agentAmbiguous\":\"会话引用有歧义\"",
+        )) {
+            assertTrue(pair, pair in zhScript)
+        }
     }
 
     @Test

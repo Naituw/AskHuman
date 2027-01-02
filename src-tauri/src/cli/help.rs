@@ -69,7 +69,7 @@ const NO_REPLY_OPTION_LINE: &str = "  --no-reply ";
 ///
 /// `notes` is the Agent-notes switch (`experimental.agentNotes`, docs/specs/agent-notes.md D24):
 /// while it is off nothing here mentions `--no-reply`, which is what the text said before notes existed.
-/// `collab` is the Labs Agent-collaboration switch (`agentCollaboration.enabled`): while it is off,
+/// `collab` is the Agent Collaboration switch (`agentCollaboration.enabled`): while it is off,
 /// neither `agents` nor `mcp` mentions Agent collaboration.
 pub fn help_text(lang: Lang, notes: bool, collab: bool) -> String {
     let prog = program_name();
@@ -96,8 +96,8 @@ pub fn help_text(lang: Lang, notes: bool, collab: bool) -> String {
             String::new(),
             "Management:".to_string(),
             "  setup [--text]          Guided setup after install: connect your Agents and, optionally, remote answering (terminal version when there is no graphical session)".to_string(),
-            "  --settings              Open the settings window".to_string(),
-            "  --inbox                 Open the persistent inbox (or Settings in classic mode)".to_string(),
+            "  --settings [<page>]     Open the settings window (optional page, e.g. agents, remote/ios)".to_string(),
+            "  --inbox [<request_id>]  Open the persistent inbox, optionally focusing a request (or Settings in classic mode)".to_string(),
             "  Inbox settings: general.newWindowDesign (default true), experimental.inboxMiniStyle (list/card/line),".to_string(),
             "                  experimental.inboxRaiseOnAsk, experimental.inboxSystemNotifications".to_string(),
             "  --history [--all]       Open the reply history window (current project; --all for every project)".to_string(),
@@ -161,8 +161,8 @@ pub fn help_text(lang: Lang, notes: bool, collab: bool) -> String {
             String::new(),
             "管理:".to_string(),
             "  setup [--text]          安装后的引导设置：接入 Agent，并可选配置远程回答（没有图形会话时使用终端版）".to_string(),
-            "  --settings              启动设置界面".to_string(),
-            "  --inbox                 打开常驻主窗口（经典模式下打开设置）".to_string(),
+            "  --settings [<页面>]     启动设置界面（可选直达页面，如 agents、remote/ios）".to_string(),
+            "  --inbox [<request_id>]  打开常驻主窗口，可选定位到指定请求（经典模式下打开设置）".to_string(),
             "  主窗口设置：general.newWindowDesign（默认开启）、experimental.inboxMiniStyle（list/card/line）、".to_string(),
             "              experimental.inboxRaiseOnAsk、experimental.inboxSystemNotifications".to_string(),
             "  --history [--all]       启动回复历史窗口（默认当前项目；--all 查看全部项目）".to_string(),
@@ -172,6 +172,7 @@ pub fn help_text(lang: Lang, notes: bool, collab: bool) -> String {
             "  daemon <子命令>          管理后台 daemon：status/stop/restart/start/logs（stop/restart 默认等在途请求完结；--force 立即终止）".to_string(),
             "  popup reload [--force]  无损重新加载已更新版本的弹窗进程并保留当前未提交草稿".to_string(),
             "  update prepare          Windows：手动更新前排空并关闭后台进程".to_string(),
+            "  agents mode codex mcp [--env NAME=VALUE]  合并显式 MCP 环境变量覆盖（可重复）".to_string(),
             if collab {
                 "  mcp                     以 MCP server（STDIO）运行，按配置暴露 ask、show_last、todo、agents 与 set_session_title"
             } else {
@@ -276,12 +277,16 @@ fn result_field_lines(lang: Lang) -> Vec<String> {
 fn exit_code_lines(lang: Lang) -> Vec<String> {
     match lang {
         Lang::En => vec![
-            "  0   The user answered, or cancelled (see action/status in the output)".to_string(),
+            "  0   Answered, cancelled, or auto-replied (see action/status in the output)".to_string(),
             "  1   Invalid arguments or a runtime error (details on stderr)".to_string(),
+            "  2   Suppressed in a silent session (ASKHUMAN_SILENT) or delegated child session (details on stderr)".to_string(),
+            "  3   No available channel, daemon unreachable / disconnected, or the request was interrupted (e.g. a supervised session ended; details on stderr)".to_string(),
         ],
         Lang::Zh => vec![
-            "  0   用户已作答或已取消（结果中的 action/status 区分）".to_string(),
+            "  0   用户已作答、已取消，或已自动回复（结果中的 action/status 区分）".to_string(),
             "  1   参数错误或运行时错误（详情见 stderr）".to_string(),
+            "  2   当前会话处于静默（ASKHUMAN_SILENT）或被委派的子会话而被抑制（详情见 stderr）".to_string(),
+            "  3   无可用渠道、daemon 无法连接／中途断开，或请求被中断（如托管会话结束；详情见 stderr）".to_string(),
         ],
     }
 }
@@ -291,7 +296,7 @@ fn exit_code_lines(lang: Lang) -> Vec<String> {
 ///
 /// `notes` is the Agent-notes switch (docs/specs/agent-notes.md D24): the `--no-reply` section is
 /// only written while it is on, so with it off this is the text from before notes existed.
-/// `collab` is the Labs Agent-collaboration switch (`agentCollaboration.enabled`): the collaboration
+/// `collab` is the Agent Collaboration switch (`agentCollaboration.enabled`): the collaboration
 /// line is omitted while it is off.
 pub fn agent_help_text(lang: Lang, notes: bool, collab: bool) -> String {
     let prog = program_name();
@@ -361,7 +366,10 @@ pub fn agent_help_text(lang: Lang, notes: bool, collab: bool) -> String {
 
             if collab {
                 out.push(format!(
-                    "  Agent collaboration: {prog} agents list|read|wait|send|spawn|inbox|reply|adopt|detach|close|history"
+                    "  Agent collaboration: {prog} agents list|read|wait|send|spawn|inbox|reply|adopt|detach|close|history|dock"
+                ));
+                out.push(format!(
+                    "  To mention an Agent session in a message to the user, paste the `ref` that {prog} agents list, spawn, inbox or read prints, a link like [label](askhuman://agent/<kind>:<id>): the user sees a chip that opens the session. A link like that from the user can be passed directly as <target> to {prog} agents read/send/wait/adopt/detach/close/history."
                 ));
             }
             out.push(String::new());
@@ -480,7 +488,10 @@ pub fn agent_help_text(lang: Lang, notes: bool, collab: bool) -> String {
 
             if collab {
                 out.push(format!(
-                    "  Agent 协作：{prog} agents list|read|wait|send|spawn|inbox|reply|adopt|detach|close|history"
+                    "  Agent 协作：{prog} agents list|read|wait|send|spawn|inbox|reply|adopt|detach|close|history|dock"
+                ));
+                out.push(format!(
+                    "  在给用户的消息里提到某个 Agent 会话时，把 {prog} agents list / spawn / inbox / read 打印的 `ref`（形如 [标题](askhuman://agent/<kind>:<id>)）原样贴进去，用户会看到可点开的会话标签；用户发给你的这种链接可直接作为 <target> 传给 {prog} agents read/send/wait/adopt/detach/close/history。"
                 ));
             }
             out.push(String::new());
@@ -626,14 +637,15 @@ pub fn version_text() -> String {
     format!("AskHuman v{}", env!("CARGO_PKG_VERSION"))
 }
 
-/// The subcommands that answer `<subcommand> help` with a usage text of their own, which is what
-/// `AskHuman help <subcommand>` shows (docs/specs/ask-call-shapes.md D19).
+/// `AskHuman help <subcommand>` shows `<subcommand> help` (docs/specs/ask-call-shapes.md D19).
+/// For `cursor` it shows `cursor --help` because `cursor help` forwards to `cursor-agent`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HelpTopic {
     Agents,
     Away,
     Channel,
     Config,
+    Cursor,
     Daemon,
     Dev,
     Doctor,
@@ -651,6 +663,7 @@ impl HelpTopic {
             "away" => Self::Away,
             "channel" => Self::Channel,
             "config" => Self::Config,
+            "cursor" => Self::Cursor,
             "daemon" => Self::Daemon,
             "dev" => Self::Dev,
             "doctor" => Self::Doctor,
@@ -766,6 +779,54 @@ mod tests {
             assert!(h.contains("--output"));
             assert!(h.contains("question_index"));
             assert!(h.contains("selected_indices"));
+        }
+    }
+
+    #[test]
+    fn scripting_help_documents_exit_codes_in_both_languages() {
+        for (lang, auto_reply, delegated, channel, interrupted) in [
+            (
+                Lang::En,
+                "auto-replied",
+                "delegated child session",
+                "No available channel",
+                "interrupted (e.g. a supervised session ended",
+            ),
+            (
+                Lang::Zh,
+                "已自动回复",
+                "被委派的子会话",
+                "无可用渠道",
+                "请求被中断（如托管会话结束",
+            ),
+        ] {
+            let help = scripting_help_text(lang);
+            let exit = |prefix: &str| help.lines().find(|line| line.starts_with(prefix)).unwrap();
+            let ok = exit("  0   ");
+            assert!(ok.contains("action/status") && ok.contains(auto_reply));
+            assert!(exit("  1   ").contains("stderr"));
+            let suppressed = exit("  2   ");
+            assert!(suppressed.contains("ASKHUMAN_SILENT") && suppressed.contains(delegated));
+            assert!(!suppressed.contains("Codex"));
+            let unavailable = exit("  3   ");
+            assert!(
+                unavailable.contains(channel)
+                    && unavailable.contains("daemon")
+                    && unavailable.contains(interrupted)
+            );
+        }
+    }
+
+    #[test]
+    fn help_lists_mcp_overrides_and_optional_window_arguments() {
+        for (lang, page) in [
+            (Lang::En, "--settings [<page>]"),
+            (Lang::Zh, "--settings [<页面>]"),
+        ] {
+            let help = help_text(lang, true, false);
+            assert!(help.contains("agents mode codex mcp [--env NAME=VALUE]"));
+            assert!(help.contains(page));
+            assert!(help.contains("--inbox [<request_id>]"));
         }
     }
 
@@ -1065,7 +1126,7 @@ mod tests {
             assert!(!agent_off.contains("Agent collaboration:"));
             assert!(!agent_off.contains("Agent 协作："));
             assert!(agent_on.contains(
-                "agents list|read|wait|send|spawn|inbox|reply|adopt|detach|close|history"
+                "agents list|read|wait|send|spawn|inbox|reply|adopt|detach|close|history|dock"
             ));
 
             let help_off = help_text(lang, true, false);
@@ -1123,6 +1184,7 @@ mod tests {
             ("away", HelpTopic::Away),
             ("channel", HelpTopic::Channel),
             ("config", HelpTopic::Config),
+            ("cursor", HelpTopic::Cursor),
             ("daemon", HelpTopic::Daemon),
             ("dev", HelpTopic::Dev),
             ("doctor", HelpTopic::Doctor),
@@ -1152,7 +1214,7 @@ mod tests {
     #[test]
     fn help_with_any_other_word_asks_for_how_to_ask() {
         // Subcommands that have no help of their own, and words that are no subcommand at all.
-        for word in ["mcp", "cursor", "nonsense", "How do I ask?", ""] {
+        for word in ["mcp", "nonsense", "How do I ask?", ""] {
             assert_eq!(
                 request(&["help", word]),
                 Some(HelpRequest::Asking),
@@ -1251,6 +1313,22 @@ mod tests {
         ] {
             let args: Vec<String> = words.iter().map(ToString::to_string).collect();
             assert_eq!(help_request(&args, never), None, "{words:?}");
+        }
+    }
+
+    #[test]
+    fn agent_help_mentions_agent_refs_only_when_collab_is_enabled() {
+        for lang in [Lang::En, Lang::Zh] {
+            let with_collab = agent_help_text(lang, true, true);
+            assert!(
+                with_collab.contains("askhuman://agent/<kind>:<id>"),
+                "{lang:?}: {with_collab}"
+            );
+            let without_collab = agent_help_text(lang, true, false);
+            assert!(
+                !without_collab.contains("askhuman://agent/<kind>:<id>"),
+                "{lang:?}: {without_collab}"
+            );
         }
     }
 }

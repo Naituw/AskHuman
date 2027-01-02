@@ -14,7 +14,13 @@ beforeEach(() => {
   api.status.mockReset().mockResolvedValue(status());
   api.persist.mockReset().mockResolvedValue(undefined);
   config.value.codexDesktop.launchPreference = "desktop";
-  api.context.mockReturnValue({config,persist:api.persist,modes:ref({codex:{mode:"mcp"}}),modeBusy:ref({codex:false})});
+  api.context.mockReturnValue({
+    config,
+    acceptExternalValue: (path: string, value: unknown) => Object.assign(config.value.codexDesktop, { [path.split(".")[1]]: value }),
+    persist: api.persist,
+    modes: ref({ codex: { mode: "mcp" } }),
+    modeBusy: ref({ codex: false }),
+  });
   i18n.global.locale.value = "en";
 });
 afterEach(() => wrapper?.unmount());

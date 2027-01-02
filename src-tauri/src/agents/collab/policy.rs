@@ -57,9 +57,11 @@ impl CollabRateLimiter {
 
 /// Registry snapshots retain transient currentTool and turnSteps fields.
 pub fn resolve_target<'a>(records: &'a [Value], target: &str) -> Result<&'a Value, Value> {
-    let (kind, prefix) = target
+    let unwrapped = crate::agent_refs::target_of_reference(target);
+    let effective = unwrapped.as_deref().unwrap_or_else(|| target.trim());
+    let (kind, prefix) = effective
         .split_once(':')
-        .map_or((None, target), |(k, s)| (Some(k), s));
+        .map_or((None, effective), |(k, s)| (Some(k), s));
     let mut matches: Vec<_> = records
         .iter()
         .filter(|r| {
@@ -126,6 +128,26 @@ mod tests {
         assert_eq!(
             resolve_target(&rows, "x").unwrap_err()["code"],
             "sessionNotFound"
+        );
+    }
+
+    #[test]
+    fn resolve_target_accepts_inline_agent_ref_links_and_urls() {
+        let rows = [
+            json!({"kind":"codex","sessionId":"0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b"}),
+            json!({"kind":"claude","sessionId":"a1b2c3d4-0000-4000-8000-000000000001"}),
+        ];
+        assert_eq!(
+            resolve_target(
+                &rows,
+                "[Fix login](askhuman://agent/Codex:0195a1b2-3c4d-7e8f)"
+            )
+            .unwrap(),
+            &rows[0]
+        );
+        assert_eq!(
+            resolve_target(&rows, "askhuman://agent/claude:a1b2c3d4").unwrap(),
+            &rows[1]
         );
     }
 }

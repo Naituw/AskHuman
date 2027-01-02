@@ -73,10 +73,10 @@ fn files_for(target: AgentTarget, mode: Mode) -> Vec<PathBuf> {
             paths::dsh_plugin_file(),
             paths::dsh_patch_file(),
         ],
-        // One plugin carries the rules, the MCP declaration (MCP mode) and the lifecycle hooks
-        // (on by default). Its ownership record lives in AskHuman's own state directory.
+        // The plugin carries the rules and lifecycle hooks (on by default); MCP mode additionally
+        // registers `askhuman_mcp` in Antigravity's global `mcp_config.json`.
         (AgentTarget::Antigravity, Mode::Cli | Mode::Mcp) => {
-            antigravity_plugin::planned_files(antigravity_plugin::Request {
+            let mut files = antigravity_plugin::planned_files(antigravity_plugin::Request {
                 variant: if mode == Mode::Mcp {
                     Variant::Mcp
                 } else {
@@ -84,7 +84,11 @@ fn files_for(target: AgentTarget, mode: Mode) -> Vec<PathBuf> {
                 },
                 lifecycle: true,
                 stop: false,
-            })
+            });
+            if mode == Mode::Mcp {
+                files.push(paths::antigravity_mcp_config_json());
+            }
+            files
         }
     }
 }

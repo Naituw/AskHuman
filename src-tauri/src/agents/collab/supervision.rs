@@ -90,6 +90,30 @@ struct Closed {
     reasons: HashMap<String, ClosedReason>,
 }
 
+const MAX_SEEN_CONFIRMS_PER_SUPERVISOR: usize = 256;
+
+#[derive(Default)]
+struct SeenConfirms {
+    order: VecDeque<String>,
+    ids: HashSet<String>,
+}
+
+impl SeenConfirms {
+    fn insert(&mut self, confirm_id: &str) -> bool {
+        if self.ids.contains(confirm_id) {
+            return false;
+        }
+        if self.order.len() == MAX_SEEN_CONFIRMS_PER_SUPERVISOR {
+            if let Some(oldest) = self.order.pop_front() {
+                self.ids.remove(&oldest);
+            }
+        }
+        self.order.push_back(confirm_id.to_owned());
+        self.ids.insert(confirm_id.to_owned());
+        true
+    }
+}
+
 pub(crate) struct WakeRetry {
     pub attempts: u32,
     pub next_at: Instant,
@@ -183,6 +207,8 @@ pub struct SupervisionStore {
     request_gens: Mutex<HashMap<String, (u64, u64)>>,
     notices: Mutex<HashMap<Session, Vec<ChildNotice>>>,
     closed: Mutex<Closed>,
+    /// Per-supervisor bounded FIFO of seen confirmation IDs for edge-triggered `agents wait`.
+    seen_confirms: Mutex<HashMap<Session, SeenConfirms>>,
 }
 
 impl SupervisionStore {
@@ -396,6 +422,31 @@ impl SupervisionStore {
 
     pub fn clear_notices(&self) {
         self.notices.lock().unwrap().clear();
+    }
+
+    /// Records `confirm_id` as seen by `supervisor` in its independent bounded FIFO (up to 256
+    /// UUIDv4 IDs). Returns `true` only on the first observation so repeated `agents wait` calls
+    /// do not busy-spin on the same pending human approval and supervisors never evict each other.
+    pub fn mark_confirm_seen_if_new(&self, supervisor: &Session, confirm_id: &str) -> bool {
+        self.seen_confirms
+            .lock()
+            .unwrap()
+            .entry(supervisor.clone())
+            .or_default()
+            .insert(confirm_id)
+    }
+
+    /// Clears all seen confirmation IDs tracked for a supervisor that has ended.
+    pub fn clear_supervisor_seen_confirms(&self, sid: &str) {
+        self.seen_confirms
+            .lock()
+            .unwrap()
+            .retain(|(_, id), _| id != sid);
+    }
+
+    /// Clears all seen confirmation IDs (for example when collaboration is disabled).
+    pub fn clear_seen_confirms(&self) {
+        self.seen_confirms.lock().unwrap().clear();
     }
 
     pub fn close(&self, id: &str, reason: ClosedReason) {
@@ -783,5 +834,88 @@ mod tests {
         assert!(text.contains("req_4") && !text.contains("req_5"));
         assert!(text.contains("... and 2 more"));
         assert!(text.len() < 2000);
+    }
+
+    #[test]
+    fn native_question_tools_do_not_reset_stall_progress_guard() {
+        let store = SupervisionStore::default();
+        let timeline = ActivityTimelineStore::new(Default::default());
+        let child = (AgentKind::Claude, "child-native".into());
+        let ask = || store.guard(&child, false, &timeline, AskProgress::Timeline);
+        let tool = |name: &str| {
+            for phase in [ToolPhase::Pre, ToolPhase::Post] {
+                timeline.record(
+                    child.0,
+                    &child.1,
+                    LifecycleEvent::Activity,
+                    Some(&ToolReport {
+                        phase,
+                        name: name.into(),
+                        object: None,
+                    }),
+                    false,
+                    1,
+                );
+            }
+        };
+        for name in [
+            "AskUserQuestion",
+            "askuserquestion",
+            "ask_user_question",
+            "request_user_input",
+            "requestUserInput",
+            "requestuserinput",
+        ] {
+            assert!(
+                !crate::agents::activity::is_progress_tool_name(name),
+                "{name} must not count as progress"
+            );
+        }
+        for name in [
+            "AskUserQuestion",
+            "ask_user_question",
+            "request_user_input",
+            "requestUserInput",
+            "AskUserQuestion",
+        ] {
+            tool(name);
+            assert_eq!(ask(), None);
+        }
+        tool("request_user_input");
+        assert_eq!(ask().as_deref(), Some(STALL_LIMIT));
+    }
+
+    #[test]
+    fn seen_confirms_are_independent_bounded_fifos_per_supervisor() {
+        let store = SupervisionStore::default();
+        let sup_a = (AgentKind::Claude, "sup-a".into());
+        let sup_b = (AgentKind::Codex, "sup-b".into());
+        assert!(store.mark_confirm_seen_if_new(&sup_a, "c1"));
+        assert!(!store.mark_confirm_seen_if_new(&sup_a, "c1"));
+        assert!(store.mark_confirm_seen_if_new(&sup_b, "c1"));
+        assert!(!store.mark_confirm_seen_if_new(&sup_b, "c1"));
+
+        // Filling sup_a past MAX_SEEN_CONFIRMS_PER_SUPERVISOR evicts only sup_a's oldest entries
+        // in FIFO order and never evicts sup_b's seen confirmations.
+        for i in 0..MAX_SEEN_CONFIRMS_PER_SUPERVISOR {
+            assert!(store.mark_confirm_seen_if_new(&sup_a, &format!("a-{i}")));
+        }
+        assert!(
+            !store.mark_confirm_seen_if_new(&sup_b, "c1"),
+            "activity on sup_a must never evict sup_b's seen confirms"
+        );
+        // "c1" was evicted from sup_a after 256 newer IDs, while "a-0" is still retained.
+        assert!(!store.mark_confirm_seen_if_new(&sup_a, "a-0"));
+        assert!(store.mark_confirm_seen_if_new(&sup_a, "c1"));
+        // Inserting "c1" evicted "a-0" from sup_a, while "a-1" remains retained.
+        assert!(!store.mark_confirm_seen_if_new(&sup_a, "a-1"));
+        assert!(store.mark_confirm_seen_if_new(&sup_a, "a-0"));
+
+        store.clear_supervisor_seen_confirms("sup-a");
+        assert!(store.mark_confirm_seen_if_new(&sup_a, "c1"));
+        assert!(!store.mark_confirm_seen_if_new(&sup_b, "c1"));
+
+        store.clear_seen_confirms();
+        assert!(store.mark_confirm_seen_if_new(&sup_b, "c1"));
     }
 }

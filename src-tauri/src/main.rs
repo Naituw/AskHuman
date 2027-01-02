@@ -10,6 +10,7 @@
 // `#[cfg_attr(target_os = "macos", allow(dead_code))]` so macOS does not report it.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
+mod agent_refs;
 mod agents;
 mod annotations;
 mod antigravity_desktop;
@@ -27,6 +28,7 @@ mod client;
 mod codex_desktop;
 mod commands;
 mod config;
+mod config_store;
 mod confirm;
 mod context_binding;
 mod cursor_bg;
@@ -95,6 +97,7 @@ mod preview_line;
 mod project;
 mod project_info;
 mod prompts;
+mod ref_markdown;
 mod secrets;
 mod select;
 mod shell_safety;

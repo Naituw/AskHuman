@@ -69,7 +69,7 @@ extension PhoneEngine {
     private func scheduleTrafficLedgerSave() {
         trafficLedgerDirty = true
         if departing { return }
-        if !foreground && assetExports.isEmpty {
+        if !foreground && !hasBackgroundLeases {
             // Never arm a 30s timer after departure; persist immediately instead.
             flushTrafficLedgerToDisk()
             return

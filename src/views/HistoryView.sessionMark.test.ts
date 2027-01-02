@@ -7,8 +7,8 @@ import type { HistoryEntry, ProjectInfo } from "../lib/types";
 import { resetSessionMarksForTest } from "../lib/sessionMarkStore";
 
 const mocks = vi.hoisted(() => ({
-  entries: [] as unknown[],
-  projects: [] as unknown[],
+  entries: [] as HistoryEntry[],
+  projects: [] as ProjectInfo[],
   marks: {} as Record<string, unknown>,
   remoteMarks: {} as Record<string, Record<string, unknown>>,
   listeners: new Map<string, (event: { payload: unknown }) => void>(),
@@ -27,11 +27,10 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 vi.mock("@tauri-apps/api/webviewWindow", () => ({ getCurrentWebviewWindow: () => ({ close: vi.fn(async () => {}) }) }));
 vi.mock("@crabnebula/tauri-plugin-drag", () => ({ startDrag: vi.fn(async () => {}) }));
-vi.mock("../lib/ipc", () => ({
+vi.mock("../lib/ipc", async () => ({
   clearAllHistory: vi.fn(async () => 0),
   deleteHistoryEntries: vi.fn(async () => 0),
-  getHistory: vi.fn(async () => mocks.entries),
-  getHistoryProjects: vi.fn(async () => mocks.projects),
+  ...(await import("./history/testHistoryAdapter")).createHistoryAdapter(() => mocks.entries, () => mocks.projects),
   historyInit: vi.fn(async () => ({ theme: "light", lang: "en", project: "/work/HumanInLoop", projectName: "HumanInLoop" })),
   resolveHistorySessionTitles: vi.fn(async () => []),
   resolveHistoryTitleTimelines: vi.fn(async () => []),

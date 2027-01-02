@@ -31,12 +31,18 @@ const usingDefaults = computed(() => config.value.general.quickReplies === null)
 
 let nextId = 1;
 const toRows = (texts: readonly string[]): Row[] => texts.map((text) => ({ id: nextId++, text }));
-const rows = ref<Row[]>(toRows(config.value.general.quickReplies ?? []));
+const list = computed(() => config.value.general.quickReplies ?? factoryList.value);
+const rows = ref<Row[]>(toRows(list.value));
 const full = computed(() => rows.value.length >= QUICK_REPLIES_MAX);
+const editing = ref(false);
+const dragId = ref<number | null>(null);
 
-// The factory list arrives from the daemon (and follows the interface language) while nothing was edited.
-watch(factoryList, (list) => {
-  if (usingDefaults.value) rows.value = toRows(list);
+// Keep input and handle identities during local edits. Pick up deferred changes on blur.
+watch([list, editing, dragId], ([texts, typing, dragging]) => {
+  if (typing || dragging !== null) return;
+  if (texts.length !== rows.value.length || texts.some((text, i) => text !== rows.value[i].text)) {
+    rows.value = toRows(texts);
+  }
 });
 onMounted(async () => {
   try {
@@ -45,10 +51,10 @@ onMounted(async () => {
     // Without the factory list the card simply starts empty; editing still works.
   }
 });
-if (usingDefaults.value) rows.value = toRows(factoryList.value);
 
 /** Stores what the rows hold (blank ones are left out) and saves the settings. */
 function commit() {
+  editing.value = false;
   config.value.general.quickReplies = sanitizeQuickReplies(rows.value.map((row) => row.text));
   void persist();
 }
@@ -63,6 +69,7 @@ function onChange(index: number) {
 
 /** Leaving a row blank (a fresh one nobody typed in) drops it; nothing was stored for it. */
 function dropIfBlank(id: number) {
+  editing.value = false;
   const index = rows.value.findIndex((row) => row.id === id);
   if (index !== -1 && !rows.value[index].text.trim()) rows.value.splice(index, 1);
 }
@@ -75,6 +82,7 @@ function remove(index: number) {
 async function add() {
   if (full.value) return;
   const row: Row = { id: nextId++, text: "" };
+  editing.value = true;
   rows.value.push(row);
   await nextTick();
   root.value?.querySelector<HTMLInputElement>(`[data-row-id="${row.id}"] input`)?.focus();
@@ -82,7 +90,7 @@ async function add() {
 
 function restore() {
   config.value.general.quickReplies = null;
-  rows.value = toRows(factoryList.value);
+  editing.value = false;
   void persist();
 }
 
@@ -111,8 +119,6 @@ async function onHandleKey(event: KeyboardEvent, index: number) {
 }
 
 // Dragging: the row under the pointer takes the dragged row's place while the pointer moves; the order is saved on release.
-const dragId = ref<number | null>(null);
-
 function onHandleDown(event: PointerEvent, index: number) {
   if (event.button !== 0) return;
   (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
@@ -186,6 +192,7 @@ function onHandleUp() {
             data-testid="quick-reply-input"
             :maxlength="QUICK_REPLY_MAX_CHARS"
             :placeholder="t('settings.quickReplies.placeholder')"
+            @input="editing = true"
             @change="onChange(i)"
             @blur="dropIfBlank(row.id)"
             @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"

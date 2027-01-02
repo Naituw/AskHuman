@@ -58,7 +58,7 @@ vi.mock("../../lib/desktopV7", async (importOriginal) => {
 });
 
 
-function sampleHosts(): ConsoleHost[] {
+function sampleHosts(extraStudio: Array<[string, string]> = []): ConsoleHost[] {
   const agent = (key: string, title: string) => ({
     key,
     kind: "claude",
@@ -85,7 +85,10 @@ function sampleHosts(): ConsoleHost[] {
   });
   return [
     host("local", "This Mac", true, []),
-    host("mac-a", "Studio Mac", true, [agent("claude:s-a", "Studio work")]),
+    host("mac-a", "Studio Mac", true, [
+      agent("claude:s-a", "Studio work"),
+      ...extraStudio.map(([key, title]) => agent(key, title)),
+    ]),
   ];
 }
 
@@ -139,9 +142,30 @@ describe("Agents Console session location", () => {
     return w;
   }
 
-  async function openDraft() {
+  const storage = "askhuman.console.collapsed";
+  const remoteTarget = { targetHost: "mac-a", session: "s-a" };
+
+  async function chooseHost(w: VueWrapper, host: string) {
+    await w.get('[data-testid="console-filter"]').trigger("click");
+    document.querySelector<HTMLButtonElement>(`[data-host-tab="${host}"]`)!.click();
+    await flushPromises();
+    expect(w.getComponent(SidebarHead).props("hostFilter")).toBe(host);
+  }
+
+  function expectBothSessions(w: VueWrapper) {
+    expect(w.getComponent(SidebarHead).props("hostFilter")).toBe("all");
+    expect(w.get('[data-session-key="s-local"]').isVisible()).toBe(true);
+    expect(w.get('[data-session-key="mac-a::s-a"]').isVisible()).toBe(true);
+  }
+
+  async function openDraft(host = "all") {
     const w = await open();
-    await w.get('[data-testid="new-task-button"]').trigger("click");
+    if (host !== "all") await chooseHost(w, host);
+    if (host === "mac-a") {
+      mocks.emitTauri("agents-goto", { newTask: true });
+    } else {
+      await w.get('[data-testid="new-task-button"]').trigger("click");
+    }
     await vi.dynamicImportSettled();
     await flushPromises();
     await w.get('[data-project-path="/work/app"]').trigger("click");
@@ -173,25 +197,53 @@ describe("Agents Console session location", () => {
 
   it("returns to all Macs when targeting local from a remote Mac", async () => {
     const w = await open();
-    mocks.emitTauri("agents-goto", { targetHost: "mac-a" });
-    await flushPromises();
-    expect(w.getComponent(SidebarHead).props("hostFilter")).toBe("mac-a");
+    expectBothSessions(w);
+    await chooseHost(w, "mac-a");
+    expect(w.findAll(".sess-title").map(row => row.text())).toEqual(["Studio work"]);
     mocks.emitTauri("agents-goto", target);
     await flushPromises();
+    expectBothSessions(w);
+    expect(w.get(".sess.selected.located").text()).toContain("Local work");
+  });
+
+  it("returns to all Macs when targeting a remote session from local", async () => {
+    const w = await open();
+    await chooseHost(w, "local");
+    mocks.emitTauri("agents-goto", remoteTarget);
+    await flushPromises();
+    expectBothSessions(w);
+    expect(w.get(".sess.selected.located").text()).toContain("Studio work");
+  });
+
+  it("keeps a manual Mac filter when locating a session on that Mac", async () => {
+    const w = await open();
+    await chooseHost(w, "mac-a");
+    mocks.emitTauri("agents-goto", remoteTarget);
+    await flushPromises();
+    expect(w.getComponent(SidebarHead).props("hostFilter")).toBe("mac-a");
+    expect(w.get(".sess.selected.located").text()).toContain("Studio work");
+    expect(w.find('[data-session-key="s-local"]').exists()).toBe(false);
+  });
+
+  it("resets the manual Mac filter when the chosen Mac disappears", async () => {
+    const w = await open();
+    await chooseHost(w, "mac-a");
+    expect(w.findAll(".sess-title").map(row => row.text())).toEqual(["Studio work"]);
+    mocks.emitV7({ event: "consoleState", hosts: sampleHosts().filter(host => host.hostId === "local") });
+    await flushPromises();
     expect(w.getComponent(SidebarHead).props("hostFilter")).toBe("all");
-    expect(w.get(".sess.selected").text()).toContain("Local work");
+    expect(w.findAll(".sess-title").map(row => row.text())).toEqual(["Local work"]);
   });
 
   it("unfolds the target Mac and project and persists only those changes", async () => {
-    const storage = "askhuman.console.collapsed";
-    localStorage.setItem(storage, JSON.stringify(["host:mac-a", "mac-a::/work/app", "host:local"]));
+    localStorage.setItem(storage, JSON.stringify(["host:mac-a", "mac-a::/work/app", "/work/other"]));
     const w = await open();
     expect(w.find('[data-session-key="mac-a::s-a"]').exists()).toBe(false);
-    mocks.emitTauri("agents-goto", { targetHost: "mac-a", session: "s-a" });
+    mocks.emitTauri("agents-goto", remoteTarget);
     await flushPromises();
-    expect(w.get(".sess.selected.located").isVisible()).toBe(true);
-    expect(w.get(".sess.selected").text()).toContain("Studio work");
-    expect(JSON.parse(localStorage.getItem(storage)!)).toEqual(["host:local"]);
+    expectBothSessions(w);
+    expect(w.get(".sess.selected.located").text()).toContain("Studio work");
+    expect(JSON.parse(localStorage.getItem(storage)!)).toEqual(["/work/other"]);
   });
 
   it.each([false, true])("centers and restarts the highlight with reduced motion %s", async reduced => {
@@ -220,23 +272,98 @@ describe("Agents Console session location", () => {
     try {
       history.replaceState(null, "", "?targetHost=mac-a&session=s-a");
       const w = await open();
+      expectBothSessions(w);
       expect(w.get(".sess.selected.located").text()).toContain("Studio work");
     } finally {
       history.replaceState(null, "", previous);
     }
   });
 
-  it("keeps a New Task draft on a host-only jump", async () => {
-    const w = await openDraft();
+  function expectOnlyStudioUnfolded(w: VueWrapper) {
+    expect(w.getComponent(SidebarHead).props("hostFilter")).toBe("all");
+    expect(w.get('[data-host-id="local"] .dev-toggle').attributes("aria-expanded")).toBe("false");
+    expect(w.get('[data-host-id="mac-a"] .dev-toggle').attributes("aria-expanded")).toBe("true");
+    expect(JSON.parse(localStorage.getItem(storage)!)).toEqual(["host:local"]);
+  }
+
+  it.each(["all", "local"])("keeps a New Task draft on a host-only jump from %s", async host => {
+    localStorage.setItem(storage, JSON.stringify(["host:mac-a", "host:local"]));
+    const w = await openDraft(host);
+    expect(w.getComponent(SidebarHead).props("hostFilter")).toBe(host);
     mocks.emitTauri("agents-goto", { targetHost: "mac-a" });
     await flushPromises();
-    expect(w.getComponent(SidebarHead).props("hostFilter")).toBe("mac-a");
+    expectOnlyStudioUnfolded(w);
     expect(w.get<HTMLTextAreaElement>("#nt-input").element.value).toBe("Keep this draft");
     expect(w.find(".located").exists()).toBe(false);
   });
 
+  it("reveals the sidebar and locates the first session on a host-only jump in detail mode", async () => {
+    localStorage.setItem(storage, JSON.stringify(["host:mac-a", "host:local"]));
+    const w = await open();
+    await chooseHost(w, "local");
+    await w.get('[data-testid="sidebar-toggle"]').trigger("click");
+    expect(w.classes()).toContain("side-hidden");
+    mocks.emitTauri("agents-goto", { targetHost: "mac-a" });
+    await flushPromises();
+    expect(w.classes()).not.toContain("side-hidden");
+    expectOnlyStudioUnfolded(w);
+    expect(w.get(".sess.selected.located").text()).toContain("Studio work");
+    expect(w.get(".ws-head-title").text()).toBe("Studio work");
+  });
+
+  it.each([false, true])("resets a manual Mac filter on neutral reopen with draft %s", async draft => {
+    const w = draft ? await openDraft("mac-a") : await open();
+    if (!draft) await chooseHost(w, "mac-a");
+    expect(w.getComponent(SidebarHead).props("hostFilter")).toBe("mac-a");
+    mocks.emitTauri("agents-goto", {});
+    await flushPromises();
+    expectBothSessions(w);
+    if (draft) expect(w.get<HTMLTextAreaElement>("#nt-input").element.value).toBe("Keep this draft");
+  });
+
+  it.each(["select", "hostFilter"] as const)(
+    "cancels a pending jump when the user manually triggers %s",
+    async (action) => {
+      const w = await open();
+      mocks.emitTauri("agents-goto", { targetHost: "mac-a", session: "s-late" });
+      await flushPromises();
+      if (action === "select") {
+        await w.get('[data-session-key="s-local"]').trigger("click");
+      } else {
+        await chooseHost(w, "local");
+      }
+      mocks.emitV7({ event: "consoleState", hosts: sampleHosts([["claude:s-late", "Late studio work"]]) });
+      await flushPromises();
+      expect(w.getComponent(SidebarHead).props("hostFilter")).toBe(action === "hostFilter" ? "local" : "all");
+      expect(w.get(".ws-head-title").text()).toBe("Local work");
+    },
+  );
+
+  it("does not replay an expired locate request when Sidebar mounts after a newer pending jump", async () => {
+    localStorage.setItem(storage, JSON.stringify(["host:mac-a", "mac-a::/work/app"]));
+    const previous = window.location.href;
+    try {
+      history.replaceState(null, "", "?targetHost=mac-a&session=s-a");
+      const w = mount(AgentsView, { attachTo: document.body, global: { plugins: [i18n()] } });
+      wrappers.push(w);
+      await flushPromises();
+      // Remote snapshot resolves s-a while loaded is still false (Sidebar not yet mounted).
+      mocks.emitV7({ event: "consoleState", hosts: sampleHosts() });
+      await flushPromises();
+      // A newer pending jump supersedes s-a before the initial local snapshot mounts Sidebar.
+      mocks.emitTauri("agents-goto", { targetHost: "mac-a", session: "s-late" });
+      mocks.emitTauri("agents-updated", [
+        { kind: "claude", sessionId: target.session, title: "Local work", cwd: "/work/app", startedAt: 1, lastActivity: 2, state: "working" },
+      ]);
+      await flushPromises();
+      expect(w.find(".located").exists()).toBe(false);
+      expect(JSON.parse(localStorage.getItem(storage)!)).toEqual(["host:mac-a", "mac-a::/work/app"]);
+    } finally {
+      history.replaceState(null, "", previous);
+    }
+  });
+
   it("clears a persisted host:local collapse even when local arrives before remote hosts", async () => {
-    const storage = "askhuman.console.collapsed";
     localStorage.setItem(storage, JSON.stringify(["host:local"]));
     const previous = window.location.href;
     try {

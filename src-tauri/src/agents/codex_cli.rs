@@ -529,7 +529,7 @@ impl Sender {
                 if params["threadId"] == thread
                     && (response["method"] == "thread/closed"
                         || response["method"] == "thread/status/changed"
-                            && params["status"]["type"] != "idle")
+                            && !hosted::settled_status(&params["status"]))
                 {
                     return None;
                 }
@@ -667,6 +667,36 @@ async fn send_on(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn issue45_interleaved_host_status_keeps_only_settled_loaded_threads() {
+        for status in ["idle", "notLoaded", "active", "systemError"] {
+            let (client, server) = UnixStream::pair().unwrap();
+            let peer = tokio::spawn(async move {
+                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+                ws.next().await.unwrap().unwrap();
+                for event in [
+                    json!({"method":"thread/status/changed","params":{"threadId":"s","status":{"type":status}}}),
+                    json!({"id":3,"result":{"data":[]}}),
+                ] {
+                    ws.send(Message::Text(event.to_string().into()))
+                        .await
+                        .unwrap();
+                }
+            });
+            let mut sender = Sender::open(client).await.unwrap();
+            let reply = sender
+                .request(3, "thread/turns/list", json!({"threadId":"s"}), Some("s"))
+                .await;
+            peer.await.unwrap();
+            assert_eq!(
+                reply.is_some(),
+                matches!(status, "idle" | "systemError"),
+                "{status}"
+            );
+        }
+    }
 
     #[cfg(unix)]
     #[tokio::test]

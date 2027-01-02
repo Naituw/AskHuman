@@ -34,8 +34,8 @@ watch(() => JSON.stringify(saved.value), () => {
   customText.value = saved.value.customText ?? null;
 }, { immediate: true });
 
-const dirty = computed(() => style.value !== (saved.value.style ?? "inherit")
-  || customText.value !== (saved.value.customText ?? null));
+const customTextChanged = computed(() => customText.value !== (saved.value.customText ?? null));
+const dirty = computed(() => style.value !== (saved.value.style ?? "inherit") || customTextChanged.value);
 const effectiveStyle = computed(() => style.value === "inherit" ? props.general.collaborationStyle : style.value);
 const styles: CollaborationStyle[] = ["aligned", "autonomous", "custom"];
 const label = (value: CollaborationStyle) => t(`settings.integration.collab${value[0].toUpperCase()}${value.slice(1)}`);
@@ -57,6 +57,13 @@ const highlighted = useTargetHighlight(() => sectionId.value);
 const failures = computed(() => (props.results ?? []).filter((result) => result.error));
 const emptyCustom = computed(() => style.value === "custom" && !customText.value?.trim());
 
+function save() {
+  const text = customTextChanged.value || (style.value === "custom" && Boolean(customText.value?.trim()))
+    ? customText.value
+    : null;
+  emit("save", style.value === "inherit" ? null : style.value, text);
+}
+
 function selectStyle(value: CollaborationStyle | "inherit") {
   if (value === "custom" && (customText.value === null || (!props.agent && !customText.value.trim()))) {
     const current = effectiveStyle.value;
@@ -66,7 +73,7 @@ function selectStyle(value: CollaborationStyle | "inherit") {
     else customText.value = props.defaults[current];
   }
   style.value = value;
-  if (!props.agent && dirty.value) emit("save", value === "inherit" ? null : value, customText.value);
+  if (!props.agent && dirty.value) save();
 }
 </script>
 
@@ -102,7 +109,7 @@ function selectStyle(value: CollaborationStyle | "inherit") {
         type="button"
         class="btn"
         :disabled="busy || !dirty"
-        @click="emit('save', style === 'inherit' ? null : style, customText)"
+        @click="save"
       >
         {{ t("settings.integration.collabSave") }}
       </button>

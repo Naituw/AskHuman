@@ -631,11 +631,9 @@ impl Actor {
             return reject(self, "invalid");
         }
         // Reply attachments belong to a pending question, interjection files to an Agent.
-        let agent_known = begin
-            .scope
-            .agent_key
-            .as_deref()
-            .map(|key| self.known_agent(key).is_some());
+        let agent_known = begin.scope.agent_key.as_deref().map(|key| {
+            self.known_agent(key).is_some() || self.refresh_and_find_agent(now, key).is_some()
+        });
         if let Some(task_id) = begin.scope.task_id.as_deref() {
             if begin.scope.request_id.is_some() || begin.scope.agent_key.is_some() {
                 return reject(self, "invalid");

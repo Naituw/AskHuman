@@ -26,11 +26,10 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 vi.mock("@tauri-apps/api/webviewWindow", () => ({ getCurrentWebviewWindow: () => ({ close: vi.fn(async () => {}) }) }));
 vi.mock("@crabnebula/tauri-plugin-drag", () => ({ startDrag: vi.fn(async () => {}) }));
-vi.mock("../lib/ipc", () => ({
+vi.mock("../lib/ipc", async () => ({
   clearAllHistory: vi.fn(async () => 0),
   deleteHistoryEntries: vi.fn(async () => 0),
-  getHistory: vi.fn(async () => mocks.entries),
-  getHistoryProjects: vi.fn(async () => mocks.projects),
+  ...(await import("./history/testHistoryAdapter")).createHistoryAdapter(() => mocks.entries, () => mocks.projects),
   historyInit: vi.fn(async () => ({ theme: "light", lang: "en", project: "/work/app", projectName: "app" })),
   openConsoleTarget: (host?: string | null, session?: string | null) => mocks.openConsoleTarget(host, session),
   openTodos: (dir: string | null) => mocks.openTodos(dir),

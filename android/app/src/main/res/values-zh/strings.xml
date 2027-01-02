@@ -128,6 +128,7 @@
     <string name="confirm_dismiss_body">将向 Agent 发送「%1$s」。</string>
     <string name="confirm_expires_in">%1$s 后过期</string>
     <string name="confirm_expired">已过期</string>
+    <string name="confirm_reason_label">理由</string>
     <string name="note_title">留言</string>
     <string name="note_other_count">其他留言 · %1$d</string>
     <string name="note_reply">回复</string>
@@ -199,6 +200,8 @@
     <string name="agent_detail_mode_mute">不再使用 AskHuman</string>
     <string name="agent_detail_live_watch">实时观察</string>
     <string name="agent_detail_watch_paused">观察已暂停</string>
+    <string name="agent_detail_watch_ended">会话已结束。</string>
+    <string name="agent_detail_watch_limit">同时只能实时观察少量会话。</string>
     <string name="agent_detail_watch_update_mac">请更新设备上的 AskHuman 以使用实时观察。</string>
     <string name="agent_detail_continue_title">继续会话</string>
     <string name="agent_detail_cannot_receive">此会话当前无法接收消息。</string>
@@ -208,6 +211,12 @@
     <string name="agent_detail_withdrawn">已撤回</string>
     <string name="agent_detail_already_read">Agent 已读取这条消息。</string>
     <string name="agent_detail_sent_no_notify">消息已发送，结果通知已达关注上限。</string>
+    <string name="agent_ref_working">工作中</string>
+    <string name="agent_ref_waiting">等待你回复</string>
+    <string name="agent_ref_idle">空闲</string>
+    <string name="agent_ref_ended">已结束</string>
+    <string name="agent_ref_gone">未找到该会话</string>
+    <string name="agent_ref_ambiguous">会话引用有歧义</string>
     <string name="mode_title">离开与暂停</string>
     <string name="mode_question">提问模式</string>
     <string name="mode_paused">已暂停接管</string>

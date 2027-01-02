@@ -571,6 +571,7 @@ impl Host for TestHost {
             batch_note_ack: self.batch_note_ack,
             inline_assets: true,
             message_refs: true,
+            agent_refs: true,
             session_marks: self.marks_supported.load(Ordering::SeqCst),
             local_transfer: true,
         }
@@ -1488,6 +1489,8 @@ pub struct TestPhone {
     pub compression: bool,
     /// Whether its `hello` says that it opens the links to todos in a message and renders `refs`.
     pub message_refs: bool,
+    /// Whether its `hello` says that it opens inline agent session links and renders `kind == "agent"` `refs`.
+    pub agent_refs: bool,
     /// Whether its `hello` says that it draws marks on sessions (`marks.state`, `session.edit`).
     pub session_marks: bool,
     /// Whether its `hello` says that it takes full views inline in `inbox.snapshot`.
@@ -1562,6 +1565,7 @@ impl TestPhone {
             lean_agents: false,
             compression: false,
             message_refs: false,
+            agent_refs: false,
             session_marks: false,
             inline_snapshot: false,
             binary: false,
@@ -1915,6 +1919,7 @@ impl TestPhone {
             inline_snapshot: self.inline_snapshot,
             inline_assets: true,
             message_refs: self.message_refs,
+            agent_refs: self.agent_refs,
             session_marks: self.session_marks,
         };
         configure(&mut hello);

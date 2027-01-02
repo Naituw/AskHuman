@@ -326,6 +326,8 @@ fn integration(invoke: Invoke<Wry>) -> bool {
         crate::commands::agent_lifecycle_uninstall,
         crate::commands::focus_agent_terminal,
         crate::commands::agent_force_idle,
+        crate::commands::agent_ref_states,
+        crate::commands::agent_mention_list,
     ];
     handler(invoke)
 }
@@ -378,6 +380,9 @@ fn history(invoke: Invoke<Wry>) -> bool {
         crate::commands::console_stage,
         crate::commands::get_history,
         crate::commands::get_history_projects,
+        crate::commands::history_list,
+        crate::commands::history_search,
+        crate::commands::history_entry,
         crate::commands::history_count,
         crate::commands::trim_history,
         crate::commands::delete_history_entries,

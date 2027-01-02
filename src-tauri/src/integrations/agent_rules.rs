@@ -534,7 +534,7 @@ fn installed_antigravity_variant() -> Variant {
     // Only the earlier global MCP entry counts here: this resolves the variant of the earlier
     // standalone rule, and the plugin-aware accessors build on top of it.
     if crate::integrations::mcp_config::antigravity_config_status()
-        .is_ok_and(|(installed, _)| installed)
+        .is_ok_and(|status| status.installed || status.legacy_present)
     {
         Variant::Mcp
     } else {

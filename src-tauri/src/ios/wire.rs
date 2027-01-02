@@ -412,6 +412,11 @@ pub struct Caps {
     /// (docs/specs/todo-collaboration.md 6.3). Older Macs do not send it. Left out when false.
     #[serde(default, skip_serializing_if = "is_false")]
     pub message_refs: bool,
+    /// The Mac keeps inline agent session links (`askhuman://agent/<kind>:<id>`) in messages of a
+    /// peer that said `Hello::agent_refs` and resolves them into `kind == "agent"` `refs` sidecars
+    /// (docs/specs/agent-refs.md). Older Macs do not send it. Left out when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub agent_refs: bool,
     /// The Mac sends the marks on its sessions (`marks.state`) to a device that said `Hello::session_marks`, and takes
     /// `session.edit` for the mark and the title of a session (docs/specs/session-marks.md). Older Macs do not send
     /// it, and the device then shows no marks and offers no way to edit one. Left out when false.
@@ -567,6 +572,11 @@ pub struct Hello {
     /// it the Mac writes each such link as plain text (`📌 label (#id)`), as before.
     #[serde(default, skip_serializing_if = "is_false")]
     pub message_refs: bool,
+    /// The peer opens inline agent session links (`askhuman://agent/<kind>:<id>`) and renders
+    /// `kind == "agent"` `refs` sidecars. Without it the Mac writes each such link as plain text
+    /// (`[<AgentLabel>] <title>`). Left out when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub agent_refs: bool,
     /// The device draws marks on sessions: the Mac sends it `marks.state`, on `hello` and on every change. Without it
     /// the Mac sends none, so a device that predates marks hears nothing new.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -938,20 +948,51 @@ pub struct InlineAssetRef {
     pub name: Option<String>,
 }
 
-/// A todo that a message refers to with a link (`askhuman://todo/<id>`), as it stands now: what the chip standing for
-/// it shows (docs/specs/todo-collaboration.md D7, D8). Sidecar of the text, like `InlineAssetRef`, but keyed by the
-/// id the link carries.
+/// A todo (`askhuman://todo/<id>`) or Agent session (`askhuman://agent/<kind>:<id>`) that a message
+/// refers to with an inline link, as it stands now: what the chip standing for it shows
+/// (`docs/specs/todo-collaboration.md` D7/D8, `docs/specs/agent-refs.md`). Sidecar of the text, like
+/// `InlineAssetRef`, keyed by the target the link carries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RefView {
-    /// What is referred to. `todo` is the only kind so far; a phone skips a kind it does not know.
+    /// What is referred to (`"todo"` or `"agent"`); a client skips a kind it does not know.
     pub kind: String,
     pub id: String,
-    /// `pending`, `claimed`, `waiting`, `done` or `gone` (not on this Mac).
+    /// Todo: `pending`, `claimed`, `waiting`, `done`, or `gone`.
+    /// Agent: `working`, `waiting`, `idle`, `ended`, or `gone`.
     pub state: String,
-    /// The project the todo sits under, as `todo.list.get` names it. Absent when `gone`.
+    /// Todo only: the project the todo sits under, as `todo.list.get` names it. Absent when `gone`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    /// Agent only: canonical `"<kind>:<full_session_id>"` pinned on ingest when uniquely resolved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_id: Option<String>,
+    /// Agent only: normalized lowercase Agent kind (`claude`, `codex`, `cursor`, `grok`, `pi`,
+    /// `antigravity`, `dsh`), always present even when `gone` or `ambiguous`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_kind: Option<String>,
+    /// Agent only: live latest session title clipped to `SESSION_TITLE_MAX_CHARS`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Agent only: `true` when a prefix matched 2+ distinct sessions of that kind (fail-closed).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ambiguous: bool,
+}
+
+impl RefView {
+    /// Construct a `todo` reference sidecar with all agent-only fields omitted.
+    pub fn todo(id: impl Into<String>, state: impl Into<String>, project: Option<String>) -> Self {
+        Self {
+            kind: "todo".into(),
+            id: id.into(),
+            state: state.into(),
+            project,
+            resolved_id: None,
+            agent_kind: None,
+            title: None,
+            ambiguous: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2404,6 +2445,10 @@ pub struct SessionHistoryGet {
     /// The phone opens the links to todos: the exchanges keep them and carry `SessionExchange::refs`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub refs: bool,
+    /// The peer opens inline agent session links: exchanges keep them and carry `kind == "agent"`
+    /// entries in `SessionExchange::refs`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub agent_refs: bool,
 }
 msg!(SessionHistoryGet, t::HISTORY_SESSION_GET);
 
@@ -2567,6 +2612,9 @@ impl SessionExchange {
                 cut |= halve_text(input);
             }
         }
+        if cut {
+            super::message_refs::prune_exchange_refs(self);
+        }
         cut
     }
 }
@@ -2650,6 +2698,10 @@ pub struct HistoryExchangeGet {
     /// The phone opens the links to todos: the exchange keeps them and carries `SessionExchange::refs`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub refs: bool,
+    /// The peer opens inline agent session links: the exchange keeps them and carries
+    /// `kind == "agent"` entries in `SessionExchange::refs`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub agent_refs: bool,
 }
 msg!(HistoryExchangeGet, t::HISTORY_EXCHANGE_GET);
 
@@ -2686,7 +2738,8 @@ impl HistoryExchange {
     }
 }
 
-/// Cuts a text to half its characters (it then ends in `…`). Texts of a few characters stay.
+/// Cuts a text to half its characters (it then ends in `…`), never landing inside a `todo-ref` or
+/// `agent-ref` link. Texts of a few characters stay.
 fn halve_text(text: &mut String) -> bool {
     const FLOOR: usize = 32;
     let chars = text.chars().count();
@@ -2694,7 +2747,8 @@ fn halve_text(text: &mut String) -> bool {
         return false;
     }
     let keep = (chars / 2).max(FLOOR - 1);
-    *text = text.chars().take(keep).collect::<String>() + "…";
+    let cut = super::message_refs::prefix_whole(text, keep);
+    *text = format!("{cut}…");
     true
 }
 
@@ -3284,6 +3338,7 @@ mod tests {
             inline_snapshot: false,
             inline_assets: false,
             message_refs: false,
+            agent_refs: false,
             session_marks: false,
         };
         assert!(serde_json::to_value(hello(false))
@@ -3428,6 +3483,7 @@ mod tests {
             inline_snapshot: false,
             inline_assets: false,
             message_refs: false,
+            agent_refs: false,
             session_marks: false,
         };
         let plain = serde_json::to_value(hello(false, false)).unwrap();
@@ -3474,6 +3530,7 @@ mod tests {
             batch_note_ack: false,
             inline_assets: false,
             message_refs: false,
+            agent_refs: false,
             session_marks: false,
             local_transfer: false,
         };
@@ -3605,6 +3662,7 @@ mod tests {
             batch_note_ack: false,
             inline_assets: false,
             message_refs: false,
+            agent_refs: false,
             session_marks: false,
             local_transfer: false,
         };
@@ -3777,6 +3835,7 @@ mod tests {
             batch_note_ack: false,
             inline_assets: false,
             message_refs: false,
+            agent_refs: false,
             session_marks: false,
             local_transfer: false,
         };
@@ -3920,6 +3979,7 @@ mod tests {
             pictures: false,
             inline_assets: false,
             refs: false,
+            agent_refs: false,
         };
         assert_eq!(
             get.to_value(),
@@ -4054,6 +4114,7 @@ mod tests {
             batch_note_ack: false,
             inline_assets: false,
             message_refs: false,
+            agent_refs: false,
             session_marks: false,
             local_transfer: false,
         };
@@ -4081,6 +4142,7 @@ mod tests {
             pictures,
             inline_assets: false,
             refs: false,
+            agent_refs: false,
         };
         assert!(get(false).to_value().get("pictures").is_none());
         assert_eq!(get(true).to_value()["pictures"], true);
@@ -4216,6 +4278,7 @@ mod tests {
             batch_note_ack: false,
             inline_assets: false,
             message_refs: false,
+            agent_refs: false,
             session_marks: false,
             local_transfer: false,
         };
@@ -4245,6 +4308,7 @@ mod tests {
             id: "request".into(),
             inline_assets: false,
             refs: false,
+            agent_refs: false,
         };
         assert_eq!(
             get.to_value(),
@@ -4313,6 +4377,112 @@ mod tests {
         while answer.shrink() {}
         assert!(!answer.shrink());
         assert!(!HistoryExchange::empty("x", "y").shrink());
+    }
+
+    #[test]
+    fn agent_refs_capabilities_and_ref_view_are_additive_in_both_directions() {
+        let old_hello: Hello = serde_json::from_value(serde_json::json!({
+            "nonce": "n", "proto": PROTO, "appVer": "1", "deviceName": "phone", "lifecycleResults": true
+        }))
+        .unwrap();
+        assert!(!old_hello.agent_refs);
+        assert!(serde_json::to_value(&old_hello)
+            .unwrap()
+            .get("agentRefs")
+            .is_none());
+        let new_hello = Hello {
+            agent_refs: true,
+            ..old_hello
+        };
+        let encoded_hello = serde_json::to_value(&new_hello).unwrap();
+        assert_eq!(encoded_hello["agentRefs"], true);
+        assert_eq!(
+            serde_json::from_value::<Hello>(encoded_hello).unwrap(),
+            new_hello
+        );
+
+        let old_caps: Caps = serde_json::from_value(serde_json::json!({
+            "newTask": true, "interject": true, "watch": true
+        }))
+        .unwrap();
+        assert!(!old_caps.agent_refs);
+        assert!(serde_json::to_value(&old_caps)
+            .unwrap()
+            .get("agentRefs")
+            .is_none());
+        let new_caps = Caps {
+            agent_refs: true,
+            ..old_caps
+        };
+        let encoded_caps = serde_json::to_value(&new_caps).unwrap();
+        assert_eq!(encoded_caps["agentRefs"], true);
+        assert_eq!(
+            serde_json::from_value::<Caps>(encoded_caps).unwrap(),
+            new_caps
+        );
+
+        // Todo RefView omits every agent-only field on the wire.
+        let todo = RefView::todo("t1", "pending", Some("p1".into()));
+        let todo_json = serde_json::to_value(&todo).unwrap();
+        assert_eq!(
+            todo_json,
+            serde_json::json!({"kind": "todo", "id": "t1", "state": "pending", "project": "p1"})
+        );
+        assert_eq!(serde_json::from_value::<RefView>(todo_json).unwrap(), todo);
+
+        // Agent RefView round-trips additive fields and omits `ambiguous` when false.
+        let agent = RefView {
+            kind: "agent".into(),
+            id: "codex:0195a1b2-3c4d-7e8f".into(),
+            state: "working".into(),
+            project: None,
+            resolved_id: Some("codex:0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b".into()),
+            agent_kind: Some("codex".into()),
+            title: Some("Fix login test".into()),
+            ambiguous: false,
+        };
+        let agent_json = serde_json::to_value(&agent).unwrap();
+        assert_eq!(
+            agent_json,
+            serde_json::json!({
+                "kind": "agent",
+                "id": "codex:0195a1b2-3c4d-7e8f",
+                "state": "working",
+                "resolvedId": "codex:0195a1b2-3c4d-7e8f-8a1b-2c3d4e5f6a7b",
+                "agentKind": "codex",
+                "title": "Fix login test"
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<RefView>(agent_json).unwrap(),
+            agent
+        );
+
+        let ambiguous = RefView {
+            kind: "agent".into(),
+            id: "claude:abcd".into(),
+            state: "gone".into(),
+            project: None,
+            resolved_id: None,
+            agent_kind: Some("claude".into()),
+            title: None,
+            ambiguous: true,
+        };
+        let amb_json = serde_json::to_value(&ambiguous).unwrap();
+        assert_eq!(
+            amb_json,
+            serde_json::json!({
+                "kind": "agent",
+                "id": "claude:abcd",
+                "state": "gone",
+                "agentKind": "claude",
+                "ambiguous": true
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<RefView>(amb_json).unwrap(),
+            ambiguous
+        );
     }
 }
 

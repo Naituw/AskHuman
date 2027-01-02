@@ -42,6 +42,7 @@ import type {
   HistoryEntry,
   ImageAttachment,
   InlineAssetRef,
+  RemoteAgentRef,
   RemoteAttachmentRef,
   RemoteSessionExchange,
   TodoRefState,
@@ -186,6 +187,7 @@ export function usePopupSessionHistory(deps: {
   requestId: ComputedRef<string>;
   createdAtMs: Readonly<Ref<number>>;
   isRemote: Readonly<Ref<boolean>>;
+  remoteHostId?: Readonly<Ref<string>>;
   popupActive: Readonly<Ref<boolean>>;
   projectPath: Readonly<Ref<string>>;
   layout?: PreviewDelegate;
@@ -289,6 +291,17 @@ export function usePopupSessionHistory(deps: {
     if (src && (src.kind === "remoteAsset" || src.kind === "remoteBlock")) {
       for (const item of src.exchange.refs ?? []) {
         if (item.kind === "todo") map.set(item.id, item.state);
+      }
+    }
+    return map;
+  });
+
+  const previewRemoteAgentRefs = computed<ReadonlyMap<string, RemoteAgentRef>>(() => {
+    const map = new Map<string, RemoteAgentRef>();
+    const src = previewSource.value;
+    if (src && (src.kind === "remoteAsset" || src.kind === "remoteBlock")) {
+      for (const item of src.exchange.refs ?? []) {
+        if (item.kind === "agent" && item.id) map.set(item.id, item);
       }
     }
     return map;
@@ -1083,8 +1096,10 @@ export function usePopupSessionHistory(deps: {
       previewSource.value?.kind === "local" ? previewSource.value.entry.project : deps.projectPath.value,
     ),
     remote: previewIsRemote,
+    remoteHostId: deps.remoteHostId,
     remoteInlineAssets: previewRemoteInlineAssets,
     remoteTodoRefs: previewRemoteTodoRefs,
+    remoteAgentRefs: previewRemoteAgentRefs,
     popupActive: deps.popupActive,
     nativePreviewBlocked: deps.nativePreviewBlocked,
     submitWithBareEnter: deps.submitWithBareEnter,

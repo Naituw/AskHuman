@@ -12,12 +12,16 @@ final class LinkPresenter {
     /// Called to open the page of a todo a message links to: the Mac it is on, and its id. (Set by `RootView`, which has
     /// the store the page is made of.)
     @ObservationIgnored var onTodo: ((_ macId: String, _ todoId: String) -> Void)?
+    /// Called to open the native `AgentDetailScreen` for a referenced Agent session (`macId`, canonical `agentKey`).
+    @ObservationIgnored var onAgent: ((_ macId: String, _ agentKey: String) -> Void)?
+    /// Called when an unavailable (`gone` or `ambiguous`) inline Agent reference is tapped.
+    @ObservationIgnored var onAgentUnavailable: ((_ ambiguous: Bool) -> Void)?
 
     @ObservationIgnored var onLocalPreview: ((URL, String?) -> Void)?
 
-    /// Called by the native renderer: SwiftUI asks what to do with a link of its text. `todoRefs` is what the message
-    /// being drawn knows of the todos it links to.
-    func request(_ url: URL, todoRefs: TodoRefs? = nil) -> OpenURLAction.Result {
+    /// Called by the native renderer: SwiftUI asks what to do with a link of its text. `todoRefs` and `agentRefs` are
+    /// what the message being drawn knows of the todos and Agent sessions it links to.
+    func request(_ url: URL, todoRefs: TodoRefs? = nil, agentRefs: AgentRefs? = nil) -> OpenURLAction.Result {
         switch LinkPolicy.action(for: url) {
         case .system:
             return .systemAction
@@ -26,6 +30,9 @@ final class LinkPresenter {
         case .todo(let id):
             openTodo(id, in: todoRefs)
             return .handled
+        case .agent(let target):
+            openAgent(target, in: agentRefs)
+            return .handled
         case .browser, .app:
             ask(url, in: todoRefs)
             return .handled
@@ -33,10 +40,11 @@ final class LinkPresenter {
     }
 
     /// Called by the web page's coordinator: a link was tapped on a body it drew.
-    func tapped(_ url: URL, todoRefs: TodoRefs? = nil) {
+    func tapped(_ url: URL, todoRefs: TodoRefs? = nil, agentRefs: AgentRefs? = nil) {
         switch LinkPolicy.action(for: url) {
         case .system: UIApplication.shared.open(url)
         case .todo(let id): openTodo(id, in: todoRefs)
+        case .agent(let target): openAgent(target, in: agentRefs)
         case .browser, .app: ask(url, in: todoRefs)
         case .ignore: break
         }
@@ -47,6 +55,18 @@ final class LinkPresenter {
     private func openTodo(_ id: String, in refs: TodoRefs?) {
         guard let refs else { return }
         onTodo?(refs.macId, id)
+    }
+
+    /// An inline Agent reference navigates inside the app when it uniquely resolves to a live or retained session;
+    /// `gone` and `ambiguous` references never leave the app and never jump to an unintended session.
+    private func openAgent(_ target: AgentRefLink.Target, in refs: AgentRefs?) {
+        guard let refs else { return }
+        let entry = refs.resolve(target)
+        if entry.isTappable, let resolvedId = entry.resolvedId {
+            onAgent?(refs.macId, resolvedId)
+        } else {
+            onAgentUnavailable?(entry.ambiguous)
+        }
     }
 
     /// Shows what the link is, and where it goes, before it is followed.

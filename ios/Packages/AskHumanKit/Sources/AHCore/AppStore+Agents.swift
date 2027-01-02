@@ -200,6 +200,29 @@ public struct AgentSection: Identifiable, Equatable, Sendable {
     }
 }
 
+/// Deferred New Task prefill request when a foreground AppIntent opens before Macs finish connecting.
+public struct PendingNewTaskPrefill: Equatable, Sendable {
+    public var macId: String?
+    public var prompt: String?
+
+    public init(macId: String? = nil, prompt: String? = nil) {
+        self.macId = macId
+        self.prompt = prompt
+    }
+}
+
+/// Immediate outcome of `AppStore.openNewTask(macId:prompt:)` for foreground AppIntents.
+public enum NewTaskOpenOutcome: Equatable, Sendable {
+    case opened
+    case deferred
+    case preservedExistingDraft
+    case noPairedDevices
+    case deviceNotFound(String)
+    case deviceOffline(String)
+    case deviceUnsupported(String)
+    case noEligibleDevices
+}
+
 extension AppStore {
     // MARK: list
 
@@ -472,18 +495,169 @@ extension AppStore {
     private static let taskMacKey = "ah.task.mac"
 
     /// Opens on an explicit Mac, else the last manually picked Mac that can start tasks, else the first available.
-    public func presentNewTask(macId: String? = nil) {
+    /// Optional `prompt` prefills the text editor without skipping workspace/permission review or Face ID confirmation.
+    public func presentNewTask(macId: String? = nil, prompt: String? = nil) {
+        pendingNewTaskPrefill = nil
         let available = taskMacs
         let remembered = defaults.string(forKey: Self.taskMacKey)
         guard let target = macId ?? available.first(where: { $0.id == remembered })?.id ?? available.first?.id else { return }
+        // Clear any task-progress view so NewTaskSheet displays the new prefilled form.
+        viewingTask = nil
         let composer = TaskComposer(macId: target)
+        if let cleaned = Self.cleanTaskPrompt(prompt) {
+            composer.text = cleaned
+        }
         taskComposer = composer
         let backend = backend
         Task { await backend.loadTaskOptions(macId: target) }
     }
 
+    /// Foreground intent entry point: switches to `.agents` and opens `NewTaskSheet` with optional
+    /// device/prompt prefill. Preserves any already-open non-empty composer draft, never truncates
+    /// oversized prompts (so the user can edit them in-app), and reports unavailable targets instead
+    /// of silently dropping prompts.
+    @discardableResult
+    public func openNewTask(macId: String? = nil, prompt: String? = nil) -> NewTaskOpenOutcome {
+        tab = .agents
+        let cleaned = Self.cleanTaskPrompt(prompt)
+        if let existing = taskComposer, existing.hasContent {
+            show(Banner(
+                kind: .warning,
+                title: String(localized: "New task"),
+                subtitle: String(localized: "Finish or discard your open task before starting another one.")
+            ))
+            return .preservedExistingDraft
+        }
+        guard hasState, state.foreground else {
+            pendingNewTaskPrefill = PendingNewTaskPrefill(macId: macId, prompt: cleaned)
+            return .deferred
+        }
+        if let macId {
+            guard let mac = state.macs.first(where: { $0.id == macId }) else {
+                pendingNewTaskPrefill = nil
+                show(Banner(kind: .warning, title: String(localized: "Device is no longer paired.")))
+                return .deviceNotFound(macId)
+            }
+            if mac.link == .connecting {
+                pendingNewTaskPrefill = PendingNewTaskPrefill(macId: macId, prompt: cleaned)
+                return .deferred
+            }
+            if mac.link != .online {
+                pendingNewTaskPrefill = nil
+                show(Banner(kind: .warning, title: String(localized: "\(mac.name) is not reachable right now.")))
+                return .deviceOffline(mac.name)
+            }
+            if !mac.caps.newTask {
+                pendingNewTaskPrefill = nil
+                show(Banner(kind: .warning, title: String(localized: "Update AskHuman on \(mac.name) to use this action.")))
+                return .deviceUnsupported(mac.name)
+            }
+            presentNewTask(macId: macId, prompt: cleaned)
+            return .opened
+        }
+        if !taskMacs.isEmpty {
+            presentNewTask(macId: nil, prompt: cleaned)
+            return .opened
+        }
+        if state.macs.isEmpty {
+            pendingNewTaskPrefill = nil
+            show(Banner(kind: .warning, title: String(localized: "No paired devices yet.")))
+            return .noPairedDevices
+        }
+        if state.macs.contains(where: { $0.link == .connecting }) {
+            pendingNewTaskPrefill = PendingNewTaskPrefill(macId: nil, prompt: cleaned)
+            return .deferred
+        }
+        pendingNewTaskPrefill = nil
+        show(Banner(kind: .warning, title: String(localized: "No device is ready to start a new task right now.")))
+        return .noEligibleDevices
+    }
+
+    /// Opens the first visible top Inbox item (matching Inbox projection), or switches to the Inbox
+    /// tab when empty. If cold launch has not delivered initial state or foreground sync is still
+    /// running, holds the request until the first inbox snapshot arrives or sync settles.
+    public func openTopPendingRequest() {
+        tab = .inbox
+        if let top = topVisibleInboxItem {
+            pendingOpenTopRequest = false
+            open(macId: top.macId, requestId: top.requestId)
+            return
+        }
+        if !hasState || !state.foreground || state.macs.contains(where: { $0.link == .connecting }) {
+            pendingOpenTopRequest = true
+        } else {
+            pendingOpenTopRequest = false
+        }
+    }
+
+    func consumePendingOpenTopRequestIfReady() {
+        guard pendingOpenTopRequest else { return }
+        guard tab == .inbox, inboxPath.isEmpty else {
+            pendingOpenTopRequest = false
+            return
+        }
+        if let top = topVisibleInboxItem {
+            pendingOpenTopRequest = false
+            open(macId: top.macId, requestId: top.requestId)
+            return
+        }
+        guard hasState, state.foreground else { return }
+        if !state.macs.contains(where: { $0.link == .connecting }) {
+            pendingOpenTopRequest = false
+        }
+    }
+
+    func consumePendingNewTaskPrefillIfReady() {
+        guard let prefill = pendingNewTaskPrefill else { return }
+        if taskComposer?.hasContent == true {
+            pendingNewTaskPrefill = nil
+            show(Banner(
+                kind: .warning,
+                title: String(localized: "New task"),
+                subtitle: String(localized: "Finish or discard your open task before starting another one.")
+            ))
+            return
+        }
+        // Wait until foreground transport begins before judging Direct or Broker Macs offline.
+        guard hasState, state.foreground else { return }
+        if let macId = prefill.macId {
+            guard let mac = state.macs.first(where: { $0.id == macId }) else {
+                pendingNewTaskPrefill = nil
+                show(Banner(kind: .warning, title: String(localized: "Device is no longer paired.")))
+                return
+            }
+            if mac.link == .online && mac.caps.newTask {
+                presentNewTask(macId: macId, prompt: prefill.prompt)
+            } else if mac.link != .connecting {
+                pendingNewTaskPrefill = nil
+                if mac.link != .online {
+                    show(Banner(kind: .warning, title: String(localized: "\(mac.name) is not reachable right now.")))
+                } else {
+                    show(Banner(kind: .warning, title: String(localized: "Update AskHuman on \(mac.name) to use this action.")))
+                }
+            }
+            return
+        }
+        if !taskMacs.isEmpty {
+            presentNewTask(macId: nil, prompt: prefill.prompt)
+        } else if !state.macs.contains(where: { $0.link == .connecting }) {
+            pendingNewTaskPrefill = nil
+            let title = state.macs.isEmpty
+                ? String(localized: "No paired devices yet.")
+                : String(localized: "No device is ready to start a new task right now.")
+            show(Banner(kind: .warning, title: title))
+        }
+    }
+
+    private static func cleanTaskPrompt(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     /// Closes the new task sheet. A task that was sent keeps going.
     public func dismissNewTask() {
+        pendingNewTaskPrefill = nil
         taskComposer?.discard()
         taskComposer = nil
         viewingTask = nil

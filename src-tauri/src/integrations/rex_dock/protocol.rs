@@ -24,10 +24,13 @@ pub struct DockCheckIn {
 pub enum Up {
     #[serde(rename_all = "camelCase")]
     CheckIn(DockCheckIn),
-    /// User clicked or selected a child row. If already active while expanded, daemon collapses the
-    /// detail slot and widens Master; otherwise daemon expands/swaps this block into the detail slot.
+    /// User clicked or selected a child row. Idempotent when already active and expanded (never
+    /// collapses); otherwise daemon expands or atomically swaps this block into the detail slot.
     #[serde(rename_all = "camelCase")]
     Select { block_id: String },
+    /// Explicit user collapse (header button, Esc, or Space/Enter while expanded): detaches the
+    /// detail slot and widens Master to 72%.
+    Collapse,
     /// Ask the daemon to reconcile live Rex state and push a fresh snapshot.
     Reconcile,
 }
@@ -87,4 +90,7 @@ pub struct DockSnapshot {
     pub detail_open: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub toast: Option<String>,
+    /// Final state from a committed replacement. Older panes ignore this field and exit on EOF.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub handoff: bool,
 }

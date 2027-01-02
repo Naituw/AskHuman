@@ -609,11 +609,11 @@ impl Host for DaemonHost {
     }
 
     async fn session_history(&self, get: &wire::SessionHistoryGet) -> wire::SessionHistory {
-        ios_history::session_history(get).await
+        ios_history::session_history(self.state.upgrade(), get).await
     }
 
     async fn history_exchange(&self, get: &wire::HistoryExchangeGet) -> wire::HistoryExchange {
-        ios_history::history_exchange(get).await
+        ios_history::history_exchange(self.state.upgrade(), get).await
     }
 
     async fn history_picture(&self, asset_id: &str) -> Option<AssetSource> {
@@ -715,6 +715,7 @@ pub(super) fn desktop_caps() -> Caps {
         batch_note_ack: true,
         inline_assets: true,
         message_refs: true,
+        agent_refs: true,
         session_marks: true,
         local_transfer: true,
     }
@@ -1074,22 +1075,45 @@ pub(super) async fn handle_ios_op(
     }
 }
 
+/// Build a live local [`crate::agent_refs::ResolutionIndex`] from the daemon's `AgentRegistry`,
+/// in-flight human requests (`waiting`), `session-titles.json`, and recent own `history.jsonl`.
+pub(super) fn live_agent_ref_index(state: &ServerState) -> crate::agent_refs::ResolutionIndex {
+    let records = state.agents.records_snapshot();
+    let waiting: std::collections::HashSet<String> = state
+        .registry
+        .in_flight_human_agent_requests()
+        .into_iter()
+        .map(|(sid, _, _)| sid)
+        .collect();
+    let explicit = crate::agents::session_titles::entries_snapshot();
+    let history = crate::history::own_session_summaries();
+    crate::agent_refs::ResolutionIndex::from_local(&records, &waiting, &explicit, &history)
+}
+
 /// The surface to attach to a request. Only used for delivery candidates, which exist only while
 /// the gateway runs, so this never has to (re)start it: that keeps the async call graph acyclic
 /// (`ensure_ios_gateway` re-delivers in-flight requests through the attach functions).
 ///
 /// `session` is the Agent session that asks, for the title the phone shows.
 pub(super) fn ios_channel_for(
-    state: &ServerState,
+    state: &Arc<ServerState>,
     entry: &RequestEntry,
     session: Option<crate::channels::ios::SessionRef>,
 ) -> Option<Arc<dyn Channel>> {
     let gateway = ios_gateway(state)?;
+    let weak = Arc::downgrade(state);
+    let resolver = Arc::new(move |texts: &[&str]| {
+        crate::ios::message_refs::resolve_with_agent_index(texts, || match weak.upgrade() {
+            Some(live) => live_agent_ref_index(&live),
+            None => crate::agent_refs::ResolutionIndex::load_local_from_disk(),
+        })
+    });
     Some(Arc::new(
         crate::channels::ios::IosChannel::new(gateway, &entry.request_id, entry.seq)
             .with_session(session)
             .with_stop_kind(entry.show.kind == crate::ipc::PopupRequestKind::Stop)
-            .with_quiet_feedback(entry.quiet_feedback),
+            .with_quiet_feedback(entry.quiet_feedback)
+            .with_refs_resolver(resolver),
     ))
 }
 

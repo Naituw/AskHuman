@@ -1033,6 +1033,9 @@ pub(crate) struct PhoneRt {
     /// (`wire::Hello::message_refs`), and this Mac agreed (`Caps::message_refs`). Without it the links are written
     /// out as plain words.
     pub message_refs: bool,
+    /// The phone or Mac said in its last `hello` that it opens inline agent session links and renders
+    /// `kind == "agent"` `refs` (`wire::Hello::agent_refs`), and this Mac agreed (`Caps::agent_refs`).
+    pub agent_refs: bool,
     /// The phone or Mac said in its last `hello` that it draws marks on sessions (`wire::Hello::session_marks`), and this
     /// Mac agreed (`Caps::session_marks`): it is sent the `marks` stream and may send `session.edit`.
     pub session_marks: bool,
@@ -2513,6 +2516,7 @@ impl Actor {
             rt.inline_snapshot = hello.inline_snapshot;
             rt.inline_assets = hello.inline_assets && caps.inline_assets;
             rt.message_refs = hello.message_refs && caps.message_refs;
+            rt.agent_refs = hello.agent_refs && caps.agent_refs;
             rt.session_marks = hello.session_marks && caps.session_marks;
             rt.device_name = sanitize_name(
                 &hello.device_name,

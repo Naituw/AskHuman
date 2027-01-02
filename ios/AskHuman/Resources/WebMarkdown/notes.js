@@ -123,6 +123,10 @@
     return 1;
   };
 
+  page._syncNotes = function () {
+    if (drawn && (notes.length || pending)) draw(true);
+  };
+
   page.setPending = function (anchor) {
     pending = anchor && typeof anchor.start === 'number' && typeof anchor.end === 'number'
       ? { start: anchor.start, end: anchor.end, quote: '' }

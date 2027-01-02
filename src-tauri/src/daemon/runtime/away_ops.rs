@@ -177,7 +177,7 @@ fn record_auto_reply(
     request_id: &str,
 ) {
     let config = state.config_snapshot();
-    let limit = config.general.history_limit;
+    let limit = config.general.history_limit();
     if limit == 0 || !task.record_history {
         return;
     }

@@ -1,6 +1,6 @@
 //! The export boundary. Never serialize AppConfig into a device file.
 use super::*;
-use crate::agents::AgentKind;
+use crate::{agents::AgentKind, config_store::ConfigPatchOp};
 
 pub const STANDARD: &[&str] = &[
     "general.theme",
@@ -42,10 +42,9 @@ pub const STANDARD: &[&str] = &[
 ];
 pub const OPTIONAL: &[&str] = &[
     "general.quickReplies",
-    "general.collaborationStyle",
-    "general.collaborationStyleCustomText",
+    STYLE,
+    STYLE_TEXT,
     "general.agentCollaborationStyles",
-    "experimental.enabled",
     "experimental.agentNotes",
     "experimental.noteAlert",
     "general.menuBarIcon",
@@ -59,7 +58,10 @@ pub const OPTIONAL: &[&str] = &[
 ];
 pub const STYLES: &str = "general.agentCollaborationStyles";
 pub const STYLE: &str = "general.collaborationStyle";
+const STYLE_TEXT: &str = "general.collaborationStyleCustomText";
 pub const TITLE: &str = "sessionTitle.enabled";
+pub const HISTORY_LIMIT: &str = "general.historyLimit";
+pub const AUTO_ACTIVATION: &str = "channels.autoActivation";
 pub const REPLIES: &str = "general.quickReplies";
 
 #[test]
@@ -93,7 +95,7 @@ fn launch_commands_stay_local_even_with_all_optional_fields_enabled() {
 pub fn keys(optional: &BTreeSet<String>) -> Vec<String> {
     let mut keys: Vec<_> = STANDARD.iter().map(|s| s.to_string()).collect();
     for &key in OPTIONAL {
-        if !optional.contains(key) || key == "general.collaborationStyleCustomText" {
+        if !optional.contains(key) || key == STYLE_TEXT {
             continue;
         }
         if key == STYLES {
@@ -112,37 +114,118 @@ pub fn get(config: &Value, key: &str) -> Value {
     key.split('.').fold(config, |v, part| &v[part]).clone()
 }
 
-pub fn put(config: &mut Value, key: &str, value: &Value) {
+pub fn sync_key(path: &str) -> &str {
+    if path == STYLE_TEXT {
+        STYLE
+    } else {
+        path
+    }
+}
+
+pub fn style_agent(key: &str) -> Option<&str> {
+    key.strip_prefix(STYLES)?.strip_prefix('.')
+}
+
+/// Presence comes from disk, while the typed config canonicalizes aliases and partial styles.
+pub fn raw_override(raw: &Value, cfg: &AppConfig, key: &str) -> Value {
+    let present = |path| config_store::get_path(raw, path).is_some_and(|v| !v.is_null());
+    if !(present(key) || key == STYLE && present(STYLE_TEXT)) {
+        return Value::Null;
+    }
+    match key {
+        STYLE => json!({
+            "style": cfg.general.collaboration_style,
+            "customText": cfg.general.collaboration_style_custom_text,
+        }),
+        REPLIES => json!(cfg.general.quick_replies),
+        _ => match style_agent(key) {
+            Some(agent) => json!(cfg
+                .general
+                .agent_collaboration_styles
+                .get(agent)
+                .filter(|entry| entry.style.is_some() || entry.custom_text.is_some())),
+            None => get(&cfg.to_complete_value(), key),
+        },
+    }
+}
+
+pub fn effective_default(defaults_complete: &Value, key: &str) -> Value {
+    if key == REPLIES || style_agent(key).is_some() {
+        Value::Null
+    } else {
+        get(defaults_complete, key)
+    }
+}
+
+pub fn effective_value(override_val: &Value, eff_default: &Value) -> Value {
+    if override_val.is_null() {
+        eff_default.clone()
+    } else {
+        override_val.clone()
+    }
+}
+
+pub fn apply_to_raw(raw: &mut Value, key: &str, value: &Value) {
+    let mut patch = |path: &str, value: &Value| {
+        let op = if value.is_null() {
+            ConfigPatchOp::Remove { path: path.into() }
+        } else {
+            ConfigPatchOp::Set {
+                path: path.into(),
+                value: value.clone(),
+            }
+        };
+        config_store::apply_patch_op(raw, &op);
+    };
     if key == STYLE {
-        config["general"]["collaborationStyle"] = value["style"].clone();
-        config["general"]["collaborationStyleCustomText"] = value["customText"].clone();
-        return;
-    }
-    let (prefix, name) = key.rsplit_once('.').unwrap();
-    if value.is_null() && (key == TITLE || prefix == STYLES) {
-        if let Some(map) = config
-            .pointer_mut(&format!("/{}", prefix.replace('.', "/")))
-            .and_then(Value::as_object_mut)
-        {
-            map.remove(name);
+        patch(STYLE, &value["style"]);
+        let text = &value["customText"];
+        if text.as_str().is_some_and(|s| !s.is_empty()) {
+            patch(STYLE_TEXT, text);
+        } else {
+            patch(STYLE_TEXT, &Value::Null);
         }
-        return;
+    } else if style_agent(key).is_some() {
+        // Leave fields owned by newer clients intact, including on reset.
+        for field in ["style", "customText"] {
+            patch(&format!("{key}.{field}"), &value[field]);
+        }
+    } else {
+        patch(key, value);
     }
-    let parent = prefix.split('.').fold(config, |v, part| &mut v[part]);
-    parent[name] = value.clone();
+}
+
+/// Older clients published `{"style":null,"customText":null}` when selecting Inherit for an agent.
+pub fn is_legacy_inherited_style(key: &str, v: &Value) -> bool {
+    style_agent(key).is_some()
+        && v.as_object().is_some_and(|map| {
+            map.iter()
+                .all(|(k, val)| matches!(k.as_str(), "style" | "customText") && val.is_null())
+        })
+}
+
+pub fn canonical_override_value(key: &str, v: &Value) -> Value {
+    if is_legacy_inherited_style(key, v) {
+        Value::Null
+    } else {
+        v.clone()
+    }
 }
 
 // Decode through the same enum/number types as Settings. Round-trip to reject unknown
 // object members, aliases that change meaning, and invalid combinations before writing.
 pub fn supported(key: &str, v: &Value) -> bool {
-    if v.is_null() {
+    if v.is_null() || is_legacy_inherited_style(key, v) {
         return true;
     }
     let mut sample = json!({});
-    put(&mut sample, key, v);
+    apply_to_raw(&mut sample, key, v);
     let Ok(typed) = serde_json::from_value::<AppConfig>(sample) else {
         return false;
     };
+    if get(&typed.to_complete_value(), key) != *v {
+        return false;
+    }
     match key {
         "general.language" => matches!(v.as_str(), Some("zh" | "en" | "auto")),
         "general.speechLanguage" => matches!(
@@ -163,7 +246,7 @@ pub fn supported(key: &str, v: &Value) -> bool {
             .general
             .quick_replies
             .is_some_and(|list| crate::config::sanitize_quick_replies(&list) == list),
-        _ => get(&json!(typed), key) == *v,
+        _ => true,
     }
 }
 
@@ -221,8 +304,14 @@ pub fn impact(key: &str, old: &Value, new: &Value, cfg: &AppConfig) -> Result<Im
             risk.blocked = Some("tasks")
         }
         "general.historyLimit" | "general.todoHistoryLimit" => {
-            let limit = new.as_u64().unwrap() as usize;
-            if limit > 0 {
+            let default_limit = if key == "general.historyLimit" {
+                crate::config::DEFAULT_HISTORY_LIMIT as u64
+            } else {
+                100
+            };
+            let old_limit = old.as_u64().unwrap_or(default_limit) as usize;
+            let limit = new.as_u64().unwrap_or(default_limit) as usize;
+            if limit > 0 && limit != old_limit {
                 risk.count = if key == "general.historyLimit" {
                     crate::history::count().saturating_sub(limit)
                 } else {

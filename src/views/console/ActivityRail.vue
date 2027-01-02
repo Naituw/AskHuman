@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, ref, watchEffect } from "vue";
+import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { relativeTimeLabel } from "../../lib/relativeTime";
+import { useVisibleClock } from "../../lib/windowVisibility";
 import type { ActivityTimelineItem } from "../../lib/types";
 
 const props = withDefaults(defineProps<{
@@ -17,13 +18,7 @@ const expanded = computed(() => manual.value ?? props.defaultExpanded ?? (!!acti
 const showAll = ref(false);
 const visible = computed(() => showAll.value ? recent.value : recent.value.slice(-5));
 
-const now = ref(Date.now());
-watchEffect((onCleanup) => {
-  if (!expanded.value || !visible.value.some((entry) => entry.durationMs == null)) return;
-  now.value = Date.now();
-  const timer = window.setInterval(() => { now.value = Date.now(); }, 1000);
-  onCleanup(() => window.clearInterval(timer));
-});
+const now = useVisibleClock(() => expanded.value && visible.value.some(entry => entry.durationMs == null));
 
 function hasTarget(entry: ActivityTimelineItem): boolean {
   return !!entry.target && (!entry.brief || entry.brief === entry.name);

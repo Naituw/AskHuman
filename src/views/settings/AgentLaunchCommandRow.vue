@@ -155,29 +155,27 @@ watch(
 async function writeLaunchCommand(agent: AgentKind, value: string | null) {
   const cfg = config.value;
   if (!cfg) return;
-  const previous = cfg.agentTasks.launchCommands
-    ? { ...cfg.agentTasks.launchCommands }
-    : undefined;
-  const next = { ...(cfg.agentTasks.launchCommands ?? {}) };
-  if (value) {
-    next[agent] = value;
-  } else {
-    delete next[agent];
+  const { agentTasks } = cfg;
+  const previous = agentTasks.launchCommands?.[agent];
+  function updateCommand(command: string | null | undefined) {
+    writingLocal = true;
+    if (command != null) {
+      agentTasks.launchCommands ??= {};
+      agentTasks.launchCommands[agent] = command;
+    } else if (agentTasks.launchCommands) {
+      delete agentTasks.launchCommands[agent];
+      if (!Object.keys(agentTasks.launchCommands).length) agentTasks.launchCommands = undefined;
+    }
+    writingLocal = false;
   }
-  writingLocal = true;
-  cfg.agentTasks.launchCommands = Object.keys(next).length > 0 ? next : undefined;
-  writingLocal = false;
+  updateCommand(value);
   saving.value = true;
   try {
     await ctx.persist();
   } catch (e) {
     // Only roll back if a newer edit has not already superseded this agent's entry.
-    const current = cfg.agentTasks.launchCommands?.[agent];
-    if (current === (value ?? undefined)) {
-      writingLocal = true;
-      cfg.agentTasks.launchCommands = previous;
-      writingLocal = false;
-    }
+    const current = agentTasks.launchCommands?.[agent];
+    if (current === (value ?? undefined)) updateCommand(previous);
     throw e;
   } finally {
     saving.value = false;

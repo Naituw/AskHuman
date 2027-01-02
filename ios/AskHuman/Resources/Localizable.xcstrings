@@ -1,6 +1,43 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "${action} Away Mode on ${devices}" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "${action} Away Mode on ${devices}"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 ${devices} 上${action}离开模式"
+          }
+        }
+      }
+    },
+    "${action} urgent notifications" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "${action} urgent notifications"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "${action}紧急通知"
+          }
+        }
+      }
+    },
+    "%@" : {
+      "shouldTranslate" : false
+    },
     "%@ %@" : {
       "shouldTranslate" : false
     },
@@ -97,6 +134,16 @@
         }
       }
     },
+    "%@ is offline." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 已离线。"
+          }
+        }
+      }
+    },
     "%@ is offline. Its requests cannot be answered until it is back." : {
       "localizations" : {
         "zh-Hans" : {
@@ -157,6 +204,16 @@
         }
       }
     },
+    "%@: %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@：%2$@。"
+          }
+        }
+      }
+    },
     "%@ %lld" : {
       "shouldTranslate" : false
     },
@@ -168,6 +225,34 @@
     },
     "%lld / %lld" : {
       "shouldTranslate" : false
+    },
+    "%lld agent sessions" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld agent session"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld agent sessions"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 个 Agent 会话"
+          }
+        }
+      }
     },
     "%lld annotations" : {
       "localizations" : {
@@ -281,6 +366,54 @@
         }
       }
     },
+    "%lld automatic replies." : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld automatic reply."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld automatic replies."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已自动回复 %lld 次。"
+          }
+        }
+      }
+    },
+    "%lld away" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 台离开"
+          }
+        }
+      }
+    },
+    "%lld completed." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "另有 %lld 条已完成。"
+          }
+        }
+      }
+    },
     "%lld devices" : {
       "localizations" : {
         "en" : {
@@ -389,6 +522,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld 个已结束子会话"
+          }
+        }
+      }
+    },
+    "%lld escalated." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 条已升级等待处理。"
           }
         }
       }
@@ -571,6 +714,90 @@
         }
       }
     },
+    "%lld items are still loading and were not included." : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld item is still loading and was not included."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld items are still loading and were not included."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "另有 %lld 项仍在加载，暂未计入。"
+          }
+        }
+      }
+    },
+    "%lld items are still loading and were skipped." : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld item is still loading and was skipped."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld items are still loading and were skipped."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "另有 %lld 项仍在加载，已跳过。"
+          }
+        }
+      }
+    },
+    "%lld matching agent sessions." : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld matching agent session."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld matching agent sessions."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "找到 %lld 个匹配的 Agent 会话。"
+          }
+        }
+      }
+    },
     "%lld more questions" : {
       "localizations" : {
         "en" : {
@@ -595,6 +822,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "还有 %lld 题"
+          }
+        }
+      }
+    },
+    "%lld normal" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 台正常"
           }
         }
       }
@@ -655,6 +892,90 @@
         }
       }
     },
+    "%lld notes could not be acknowledged." : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld note could not be acknowledged."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld notes could not be acknowledged."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 条留言未能标记为已收到。"
+          }
+        }
+      }
+    },
+    "%lld notes could not be confirmed yet." : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld note could not be confirmed yet."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld notes could not be confirmed yet."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 条留言尚未收到设备确认。"
+          }
+        }
+      }
+    },
+    "%lld notes were already resolved." : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld note was already resolved."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld notes were already resolved."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 条留言已在别处处理。"
+          }
+        }
+      }
+    },
     "%lld notes will be marked as received." : {
       "localizations" : {
         "en" : {
@@ -683,12 +1004,98 @@
         }
       }
     },
+    "%lld of %lld devices online: %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%2$lld 台设备中有 %1$lld 台在线：%3$@。"
+          }
+        }
+      }
+    },
+    "%lld open" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 项未完成"
+          }
+        }
+      }
+    },
+    "%lld paired devices" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld paired device"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld paired devices"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 台已配对设备"
+          }
+        }
+      }
+    },
+    "%lld paused" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 台暂停"
+          }
+        }
+      }
+    },
     "%lld paused · %lld away" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "%1$lld 台暂停 · %2$lld 台离开"
+          }
+        }
+      }
+    },
+    "%lld pending questions." : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld pending question."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld pending questions."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "共有 %lld 条待处理提问。"
           }
         }
       }
@@ -745,6 +1152,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "当前筛选隐藏了 %lld 条待处理请求。"
+          }
+        }
+      }
+    },
+    "%lld pending requests." : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld pending request."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld pending requests."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "共有 %lld 条待处理请求。"
           }
         }
       }
@@ -993,6 +1428,62 @@
         }
       }
     },
+    "%lld todo projects" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld todo project"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld todo projects"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 个待办项目"
+          }
+        }
+      }
+    },
+    "%lld todos" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld todo"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld todos"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 条待办"
+          }
+        }
+      }
+    },
     "%lld unread notes above" : {
       "localizations" : {
         "en" : {
@@ -1017,6 +1508,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "上方有 %lld 条未读留言"
+          }
+        }
+      }
+    },
+    "%lld working agents." : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld working agent."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld working agents."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 个 Agent 正在工作。"
           }
         }
       }
@@ -1102,6 +1621,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%llu 个附件"
+          }
+        }
+      }
+    },
+    "%llu open todos in %@." : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%llu open todo in %@."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%llu open todos in %@."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%2$@ 有 %1$llu 条未完成待办。"
           }
         }
       }
@@ -1276,12 +1823,86 @@
         }
       }
     },
+    "Acknowledge All Notes" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "确认全部留言"
+          }
+        }
+      }
+    },
+    "Acknowledge all notes on ${devices}" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Acknowledge all notes on ${devices}"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "确认 ${devices} 上的全部留言"
+          }
+        }
+      }
+    },
+    "Action" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "操作"
+          }
+        }
+      }
+    },
+    "Active" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "活跃"
+          }
+        }
+      }
+    },
+    "Active Agents" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "活跃 Agent"
+          }
+        }
+      }
+    },
     "Add" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "添加"
+          }
+        }
+      }
+    },
+    "Add ${text} to ${project}" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add ${text} to ${project}"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将 ${text} 添加到 ${project}"
           }
         }
       }
@@ -1298,6 +1919,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "添加技能"
+          }
+        }
+      }
+    },
+    "Add Todo" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "添加待办"
           }
         }
       }
@@ -1328,6 +1959,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "补充说明（可选）"
+          }
+        }
+      }
+    },
+    "Add a todo to a project or your default Quick Todo project. Fails cleanly if unreachable." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将待办添加到指定项目或默认的快速待办项目。设备不可达时会直接失败而不排队。"
           }
         }
       }
@@ -1372,12 +2013,32 @@
         }
       }
     },
+    "Added to %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已添加到 %@。"
+          }
+        }
+      }
+    },
     "Adds each device's own sent and received messages. Earlier usage may be incomplete. Other clients, MQTT control packets and TCP/TLS overhead are not counted, so the usage in your broker's console may be higher. Unpairing keeps recorded usage." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "相加各设备自身发送和接收的消息。早期记录可能不完整，不含其他客户端、MQTT 控制报文和 TCP/TLS 开销，所以 Broker 控制台里的用量可能更大。解除配对后，已记录的用量仍会保留。"
+          }
+        }
+      }
+    },
+    "Adjusts this device’s AskHuman urgent notifications preference while Focus is active." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在专注模式开启期间调整此设备上 AskHuman 的紧急通知偏好设置。"
           }
         }
       }
@@ -1398,6 +2059,46 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Agent"
+          }
+        }
+      }
+    },
+    "Agent Session" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agent 会话"
+          }
+        }
+      }
+    },
+    "Agent Session State" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agent 会话状态"
+          }
+        }
+      }
+    },
+    "Agent State" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agent 状态"
+          }
+        }
+      }
+    },
+    "Agent Type" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agent 类型"
           }
         }
       }
@@ -1492,6 +2193,16 @@
         }
       }
     },
+    "All %lld selected devices are offline." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "所选的 %lld 台设备均离线。"
+          }
+        }
+      }
+    },
     "All Agents" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1518,6 +2229,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "全部设备"
+          }
+        }
+      }
+    },
+    "All paired devices" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "所有已配对设备"
+          }
+        }
+      }
+    },
+    "All paired devices are offline." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "所有已配对设备均离线。"
           }
         }
       }
@@ -1592,12 +2323,32 @@
         }
       }
     },
+    "Always Return to Normal When Focus Ends" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "专注模式结束时始终恢复正常"
+          }
+        }
+      }
+    },
     "Always ask normally" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "始终正常提问"
+          }
+        }
+      }
+    },
+    "Ambiguous session reference" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会话引用不明确"
           }
         }
       }
@@ -1752,6 +2503,16 @@
         }
       }
     },
+    "Antigravity" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Antigravity"
+          }
+        }
+      }
+    },
     "Anything to add? (optional)" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1792,6 +2553,16 @@
         }
       }
     },
+    "Ask Normally During Away" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "离开期间正常提问"
+          }
+        }
+      }
+    },
     "Ask before acting" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1804,6 +2575,16 @@
     },
     "AskHuman" : {
       "shouldTranslate" : false
+    },
+    "AskHuman Focus Filter" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AskHuman 专注模式过滤条件"
+          }
+        }
+      }
     },
     "AskHuman in this session" : {
       "localizations" : {
@@ -1821,6 +2602,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已暂停接管"
+          }
+        }
+      }
+    },
+    "AskHuman paused on %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已在 %@ 上暂停 AskHuman 接管。"
           }
         }
       }
@@ -1875,6 +2666,16 @@
         }
       }
     },
+    "Auto-Replies" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动回复次数"
+          }
+        }
+      }
+    },
     "Auto-preview limit reached; tap Preview to render" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1905,6 +2706,16 @@
         }
       }
     },
+    "Automatically adjust AskHuman computer mode and urgent notifications while a Focus is active." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在专注模式开启期间自动调整 AskHuman 电脑模式与紧急通知设置。"
+          }
+        }
+      }
+    },
     "Away" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1915,12 +2726,52 @@
         }
       }
     },
+    "Away & Focus" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "离开与专注"
+          }
+        }
+      }
+    },
     "Away & pause" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "离开与暂停"
+          }
+        }
+      }
+    },
+    "Away Action" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "离开模式操作"
+          }
+        }
+      }
+    },
+    "Away Mode" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "离开模式"
+          }
+        }
+      }
+    },
+    "Away Note" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "离开备注"
           }
         }
       }
@@ -1951,6 +2802,46 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "离开模式开启中"
+          }
+        }
+      }
+    },
+    "Away mode on for %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已为 %@ 开启离开模式。"
+          }
+        }
+      }
+    },
+    "Away on %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 进入离开模式"
+          }
+        }
+      }
+    },
+    "Away on %lld devices" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 台设备进入离开模式"
+          }
+        }
+      }
+    },
+    "Away on all devices" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "所有设备进入离开模式"
           }
         }
       }
@@ -2281,6 +3172,16 @@
         }
       }
     },
+    "Check online state, Away or Pause mode, pending questions, escalations, and working agents." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查询设备在线状态、离开或暂停模式、待处理提问、升级提问以及正在工作的 Agent。"
+          }
+        }
+      }
+    },
     "Check the mark" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2297,6 +3198,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "核对这个数字"
+          }
+        }
+      }
+    },
+    "Check whether AskHuman’s urgent notifications preference is enabled on this device." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查看此设备上是否已开启 AskHuman 的紧急通知偏好设置。"
           }
         }
       }
@@ -2347,6 +3258,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "请先选择项目。"
+          }
+        }
+      }
+    },
+    "Choose a todo project in this action, or pick a default project in AskHuman Quick Todo." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在此操作中选择待办项目，或在 AskHuman 快速待办中设置默认项目。"
           }
         }
       }
@@ -2407,6 +3328,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "点“配对新手机”，显示二维码和配对码。"
+          }
+        }
+      }
+    },
+    "Claude Code" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Code"
           }
         }
       }
@@ -2501,6 +3432,16 @@
         }
       }
     },
+    "Codex" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codex"
+          }
+        }
+      }
+    },
     "Codex Desktop could not accept the message. Your draft is kept; try again." : {
       "localizations" : {
         "zh-Hans" : {
@@ -2571,6 +3512,33 @@
         }
       }
     },
+    "Complete ${todo}" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Complete ${todo}"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "完成 ${todo}"
+          }
+        }
+      }
+    },
+    "Complete Todo" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "完成待办"
+          }
+        }
+      }
+    },
     "Completed" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2601,12 +3569,52 @@
         }
       }
     },
+    "Completed “%@”." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已完成「%@」。"
+          }
+        }
+      }
+    },
     "Compressing video…" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在压缩视频…"
+          }
+        }
+      }
+    },
+    "Computer Mode" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑模式"
+          }
+        }
+      }
+    },
+    "Computer Status" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑状态"
+          }
+        }
+      }
+    },
+    "Computer Status Mode" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑状态模式"
           }
         }
       }
@@ -2801,6 +3809,16 @@
         }
       }
     },
+    "Could not check %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法检查 %@。"
+          }
+        }
+      }
+    },
     "Could not do that" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2927,6 +3945,16 @@
         }
       }
     },
+    "Couldn’t confirm whether the todo was added. Check the project before trying again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法确认待办是否已添加。请先检查项目列表，再决定是否重试。"
+          }
+        }
+      }
+    },
     "Created by %@" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3007,12 +4035,32 @@
         }
       }
     },
+    "Cursor" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cursor"
+          }
+        }
+      }
+    },
     "Data use reminders" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "流量提醒"
+          }
+        }
+      }
+    },
+    "DeepSeek Harness" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DeepSeek Harness"
           }
         }
       }
@@ -3033,6 +4081,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "默认（%@）"
+          }
+        }
+      }
+    },
+    "Default Project" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "默认项目"
           }
         }
       }
@@ -3203,6 +4261,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "设备离线"
+          }
+        }
+      }
+    },
+    "Device “%@” is no longer paired." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设备「%@」已不再配对。"
+          }
+        }
+      }
+    },
+    "Devices" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设备"
           }
         }
       }
@@ -3637,6 +4715,26 @@
         }
       }
     },
+    "Escalated" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已升级"
+          }
+        }
+      }
+    },
+    "Escalated Waiting" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "升级待处理"
+          }
+        }
+      }
+    },
     "Escalated while away" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3767,6 +4865,16 @@
         }
       }
     },
+    "Failed on: %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "以下设备执行失败：%@。"
+          }
+        }
+      }
+    },
     "Failed: %@" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3837,6 +4945,16 @@
         }
       }
     },
+    "Fetch open todos from a project or your default Quick Todo project." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "获取指定项目或默认快速待办项目中的未完成待办。"
+          }
+        }
+      }
+    },
     "File not found on the device." : {
       "localizations" : {
         "zh-Hans" : {
@@ -3883,6 +5001,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "查找选项"
+          }
+        }
+      }
+    },
+    "Finish or discard your open task before starting another one." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先完成或放弃当前打开的新建任务草稿，再启动新任务。"
           }
         }
       }
@@ -3967,6 +5095,16 @@
         }
       }
     },
+    "Follow Global Mode" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "跟随全局模式"
+          }
+        }
+      }
+    },
     "Follow away mode" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4047,12 +5185,140 @@
         }
       }
     },
+    "Get Active Agents" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "获取活跃 Agent"
+          }
+        }
+      }
+    },
+    "Get Computer Status" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "获取电脑状态"
+          }
+        }
+      }
+    },
+    "Get Pending Requests" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "获取待处理请求"
+          }
+        }
+      }
+    },
+    "Get Todos" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "获取待办"
+          }
+        }
+      }
+    },
+    "Get Urgent Notifications" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "获取紧急通知状态"
+          }
+        }
+      }
+    },
+    "Get agent sessions" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Get agent sessions"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "获取 Agent 会话"
+          }
+        }
+      }
+    },
     "Get notified" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "接收通知"
+          }
+        }
+      }
+    },
+    "Get pending requests from ${device}" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Get pending requests from ${device}"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "获取 ${device} 的待处理请求"
+          }
+        }
+      }
+    },
+    "Get status of ${devices}" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Get status of ${devices}"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "获取 ${devices} 的状态"
+          }
+        }
+      }
+    },
+    "Get todos from ${project}" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Get todos from ${project}"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "获取 ${project} 的待办"
+          }
+        }
+      }
+    },
+    "Global Away mode is off, so %@ is already asking normally." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全局离开模式未开启，%@ 当前已处于正常提问状态。"
           }
         }
       }
@@ -4093,6 +5359,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "绿色"
+          }
+        }
+      }
+    },
+    "Grok" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Grok"
           }
         }
       }
@@ -4266,6 +5542,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "收件箱"
+          }
+        }
+      }
+    },
+    "Include Completed" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "包含已完成"
+          }
+        }
+      }
+    },
+    "Include Notes" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "包含留言"
           }
         }
       }
@@ -4460,6 +5756,16 @@
         }
       }
     },
+    "Kept %@ paused." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已保持 %@ 处于暂停状态。"
+          }
+        }
+      }
+    },
     "Label, e.g. Frontend / iOS release" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4520,12 +5826,102 @@
         }
       }
     },
+    "Leave empty to acknowledge notes across all paired devices." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "留空则确认所有已配对设备上的留言。"
+          }
+        }
+      }
+    },
+    "Leave empty to apply to all paired devices." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "留空则应用于所有已配对设备。"
+          }
+        }
+      }
+    },
+    "Leave empty to check all paired devices." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "留空则查询所有已配对设备。"
+          }
+        }
+      }
+    },
+    "Leave empty to open the top visible item in Inbox." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "留空则打开收件箱最顶部的待处理项目。"
+          }
+        }
+      }
+    },
+    "Leave empty to use your default Quick Todo project." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "留空则使用默认的快速待办项目。"
+          }
+        }
+      }
+    },
+    "Leave empty to use your last used eligible device." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "留空则使用上次可用的设备。"
+          }
+        }
+      }
+    },
     "Leave it empty to use the device’s own name." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "留空则使用设备本身的名称。"
+          }
+        }
+      }
+    },
+    "Leave unchanged to keep current modes. Explicitly selecting Normal or Paused can replace a manual mode." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保持不变则不更改当前模式；显式选择正常或暂停会覆盖手动设置的模式。"
+          }
+        }
+      }
+    },
+    "List Agent sessions with optional device, agent type, and state filters. Active means waiting or working." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "列出 Agent 会话，可按设备、Agent 类型与状态筛选。「活跃」表示等你处理或工作中。"
+          }
+        }
+      }
+    },
+    "List pending questions, confirmations, and notes waiting in your inbox." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "列出收件箱中等待处理的提问、确认和留言。"
           }
         }
       }
@@ -4646,6 +6042,54 @@
         }
       }
     },
+    "Mark a todo as completed on its paired device or via iCloud sync." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在已配对设备上或通过 iCloud 同步将一条待办标记为已完成。"
+          }
+        }
+      }
+    },
+    "Mark non-blocking notes and away reports as received without affecting interactive questions or running agents." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将非阻塞留言和离开汇报批量标为已收到，不影响交互式提问和运行中的 Agent。"
+          }
+        }
+      }
+    },
+    "Marked %lld notes as received." : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Marked %lld note as received."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Marked %lld notes as received."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已将 %lld 条留言标为已收到。"
+          }
+        }
+      }
+    },
     "Marks can’t be edited while the device is offline" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4756,12 +6200,32 @@
         }
       }
     },
+    "Mixed" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "混合状态"
+          }
+        }
+      }
+    },
     "Mobile device" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "移动设备"
+          }
+        }
+      }
+    },
+    "Mode" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "模式"
           }
         }
       }
@@ -4822,6 +6286,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "名称"
+          }
+        }
+      }
+    },
+    "Navigation" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导航"
           }
         }
       }
@@ -5036,6 +6510,26 @@
         }
       }
     },
+    "No changes" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不更改"
+          }
+        }
+      }
+    },
+    "No device changes were made." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未更改任何设备状态。"
+          }
+        }
+      }
+    },
     "No device is online with away mode right now." : {
       "localizations" : {
         "zh-Hans" : {
@@ -5052,6 +6546,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "还没有配对的设备。"
+          }
+        }
+      }
+    },
+    "No device is ready to start a new task right now." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前没有可新建任务的在线设备。"
           }
         }
       }
@@ -5106,6 +6610,16 @@
         }
       }
     },
+    "No matching agent sessions." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有匹配的 Agent 会话。"
+          }
+        }
+      }
+    },
     "No matching requests" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5148,6 +6662,86 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "仅在图片上标注，未填写附注"
+          }
+        }
+      }
+    },
+    "No open todos in %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 中没有未完成待办。"
+          }
+        }
+      }
+    },
+    "No open todos in %@; %lld completed." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ 中没有未完成待办，另有 %2$lld 条已完成。"
+          }
+        }
+      }
+    },
+    "No open todos in %@; showing %lld of %llu completed." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ 中没有未完成待办；已显示 %2$lld / %3$llu 条已完成。"
+          }
+        }
+      }
+    },
+    "No paired devices yet." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "还没有已配对的设备。"
+          }
+        }
+      }
+    },
+    "No paired devices yet. Open AskHuman to pair a computer first." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "还没有已配对的设备。请先打开 AskHuman 配对一台电脑。"
+          }
+        }
+      }
+    },
+    "No pending notes to acknowledge." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有待确认的留言。"
+          }
+        }
+      }
+    },
+    "No pending questions." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有待处理提问。"
+          }
+        }
+      }
+    },
+    "No pending requests." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有待处理请求。"
           }
         }
       }
@@ -5288,6 +6882,16 @@
         }
       }
     },
+    "No todos in %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 中没有待办。"
+          }
+        }
+      }
+    },
     "No todos yet" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5334,6 +6938,46 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正常"
+          }
+        }
+      }
+    },
+    "Normal mode set for %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已将 %@ 设为正常模式。"
+          }
+        }
+      }
+    },
+    "Normal on %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 恢复正常模式"
+          }
+        }
+      }
+    },
+    "Normal on %lld devices" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 台设备恢复正常模式"
+          }
+        }
+      }
+    },
+    "Normal on all devices" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "所有设备恢复正常模式"
           }
         }
       }
@@ -5474,6 +7118,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "备注（可选）"
+          }
+        }
+      }
+    },
+    "Note Only" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅留言"
           }
         }
       }
@@ -5728,6 +7382,16 @@
         }
       }
     },
+    "Online Devices" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在线设备数"
+          }
+        }
+      }
+    },
     "Online · iCloud sync on" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5744,6 +7408,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "同时只能实时查看少数几个会话。关闭另一个后才能查看这个。"
+          }
+        }
+      }
+    },
+    "Only applies when a Computer Mode is selected. By default, Focus exit only reverts modes turned on by this Focus Filter and preserves manual Away or Pause." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅在选择了电脑模式时生效。默认情况下，退出专注模式只会恢复由本专注过滤条件开启的模式，不会覆盖你手动开启的离开或暂停。"
           }
         }
       }
@@ -5828,6 +7502,57 @@
         }
       }
     },
+    "Open ${request}" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open ${request}"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开 ${request}"
+          }
+        }
+      }
+    },
+    "Open ${section} in AskHuman" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open ${section} in AskHuman"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 AskHuman 中打开 ${section}"
+          }
+        }
+      }
+    },
+    "Open ${session}" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open ${session}"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开 ${session}"
+          }
+        }
+      }
+    },
     "Open %@" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5848,12 +7573,109 @@
         }
       }
     },
+    "Open Agent Session" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开 Agent 会话"
+          }
+        }
+      }
+    },
+    "Open AskHuman Section" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开 AskHuman 页面"
+          }
+        }
+      }
+    },
+    "Open AskHuman directly to Inbox, Agents, Todos, History, or Connect." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "直接打开 AskHuman 的收件箱、Agents、待办、历史或互联页面。"
+          }
+        }
+      }
+    },
+    "Open New Task" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开新建任务"
+          }
+        }
+      }
+    },
+    "Open New Task on ${device}" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open New Task on ${device}"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 ${device} 上打开新建任务表单"
+          }
+        }
+      }
+    },
+    "Open Pending Question" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开待处理提问"
+          }
+        }
+      }
+    },
     "Open Settings" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "打开设置"
+          }
+        }
+      }
+    },
+    "Open Todos" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未完成待办"
+          }
+        }
+      }
+    },
+    "Open a specific pending request in AskHuman, or jump to the top visible item in Inbox." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 AskHuman 中打开指定待处理请求，或跳转到收件箱最顶部的待处理项目。"
+          }
+        }
+      }
+    },
+    "Open an Agent session's live view in AskHuman." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 AskHuman 中打开指定 Agent 会话的实时视图。"
           }
         }
       }
@@ -5898,6 +7720,16 @@
         }
       }
     },
+    "Open the New Task form with an optional device and prompt prefilled. Workspace, permissions, and Face ID confirmation stay manual." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开新建任务表单并预填可选设备与提示词。工作目录、权限和面容 ID 确认仍需手动完成。"
+          }
+        }
+      }
+    },
     "Open the next request automatically" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5924,6 +7756,56 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "发送回答后会自动打开；你正在看的请求在别处结束时，几秒后也会自动打开。"
+          }
+        }
+      }
+    },
+    "Optional note included in automatic replies (up to 500 characters). Leave empty to keep an existing note." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动回复中附带的可选备注（最多 500 个字符）。留空则保留现有备注。"
+          }
+        }
+      }
+    },
+    "Optional note included when Focus turns on Away mode." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "专注模式开启离开模式时附带的可选备注。"
+          }
+        }
+      }
+    },
+    "Optional note used when setting Away mode (up to 500 characters). Leave empty to keep an existing note." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设为离开模式时附带的可选备注（最多 500 个字符）。留空则保留现有备注。"
+          }
+        }
+      }
+    },
+    "Optional note used when setting this session to Away." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将此会话设为离开模式时附带的可选备注。"
+          }
+        }
+      }
+    },
+    "Optional project used when manually browsing todos to complete." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "手动浏览待办时用于筛选的可选项目。"
           }
         }
       }
@@ -5974,6 +7856,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "原图 · %@"
+          }
+        }
+      }
+    },
+    "Override Away Mode for a single live Agent session." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "单独设置某个在线 Agent 会话的离开模式。"
           }
         }
       }
@@ -6127,6 +8019,16 @@
         }
       }
     },
+    "Paired Device" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已配对设备"
+          }
+        }
+      }
+    },
     "Paired device" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6197,6 +8099,76 @@
         }
       }
     },
+    "Paused" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已暂停"
+          }
+        }
+      }
+    },
+    "Paused on %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 进入暂停模式"
+          }
+        }
+      }
+    },
+    "Paused on %lld devices" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 台设备进入暂停模式"
+          }
+        }
+      }
+    },
+    "Paused on all devices" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "所有设备进入暂停模式"
+          }
+        }
+      }
+    },
+    "Pending Questions" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "待处理提问"
+          }
+        }
+      }
+    },
+    "Pending Request" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "待处理请求"
+          }
+        }
+      }
+    },
+    "Pending Requests" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "待处理请求"
+          }
+        }
+      }
+    },
     "Permissions" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6223,6 +8195,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "照片图库"
+          }
+        }
+      }
+    },
+    "Pi" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pi"
           }
         }
       }
@@ -6435,6 +8417,16 @@
         }
       }
     },
+    "Prompt" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "提示词"
+          }
+        }
+      }
+    },
     "Pull down to load earlier records" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6615,6 +8607,16 @@
         }
       }
     },
+    "Reason" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "理由"
+          }
+        }
+      }
+    },
     "Reasoning" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6651,6 +8653,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "最近的项目"
+          }
+        }
+      }
+    },
+    "Recent projects · %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最近项目 · %@"
           }
         }
       }
@@ -6779,6 +8791,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "登记失败"
+          }
+        }
+      }
+    },
+    "Relay" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "中继"
           }
         }
       }
@@ -6967,6 +8989,16 @@
         }
       }
     },
+    "Replace the current mode on paired devices with Normal, Away, or Paused (including overriding Pause)." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将已配对设备切换为正常、离开或暂停模式（可覆盖当前暂停状态）。"
+          }
+        }
+      }
+    },
     "Reply to this note" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6993,6 +9025,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "上报于 %@"
+          }
+        }
+      }
+    },
+    "Request" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请求"
           }
         }
       }
@@ -7043,6 +9085,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "恢复"
+          }
+        }
+      }
+    },
+    "Restore previous mode" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "结束后恢复原模式"
           }
         }
       }
@@ -7103,6 +9155,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "重试加载草稿"
+          }
+        }
+      }
+    },
+    "Return to Normal on exit" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "结束后恢复正常"
           }
         }
       }
@@ -7229,6 +9291,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "搜索技能"
+          }
+        }
+      }
+    },
+    "Section" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "页面"
           }
         }
       }
@@ -7433,6 +9505,16 @@
         }
       }
     },
+    "Session" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会话"
+          }
+        }
+      }
+    },
     "Session ID" : {
       "localizations" : {
         "zh-Hans" : {
@@ -7449,6 +9531,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "会话信息"
+          }
+        }
+      }
+    },
+    "Session Mode" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会话模式"
           }
         }
       }
@@ -7489,6 +9581,100 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "会话标题"
+          }
+        }
+      }
+    },
+    "Set ${devices} to ${mode}" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Set ${devices} to ${mode}"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将 ${devices} 设为${mode}模式"
+          }
+        }
+      }
+    },
+    "Set ${session} to ${mode}" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Set ${session} to ${mode}"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将 ${session} 设为 ${mode}"
+          }
+        }
+      }
+    },
+    "Set %@ to Away." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已将 %@ 设为离开模式。"
+          }
+        }
+      }
+    },
+    "Set %@ to ask normally during Away mode." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已将 %@ 设为离开期间正常提问。"
+          }
+        }
+      }
+    },
+    "Set Away Mode" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设置离开模式"
+          }
+        }
+      }
+    },
+    "Set Computer Mode" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设置电脑模式"
+          }
+        }
+      }
+    },
+    "Set Session Away Mode" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设置会话离开模式"
+          }
+        }
+      }
+    },
+    "Set Urgent Notifications" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设置紧急通知"
           }
         }
       }
@@ -7639,6 +9825,26 @@
         }
       }
     },
+    "Showing %lld of %llu completed." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已显示 %lld / %llu 条已完成。"
+          }
+        }
+      }
+    },
+    "Showing %lld of %llu open todos in %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已显示 %3$@ 中 %1$lld / %2$llu 条未完成待办。"
+          }
+        }
+      }
+    },
     "Showing %lld of %llu." : {
       "localizations" : {
         "zh-Hans" : {
@@ -7691,6 +9897,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "跳过权限确认"
+          }
+        }
+      }
+    },
+    "Skipped %lld notes with reply drafts." : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Skipped %lld note with a reply draft."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Skipped %lld notes with reply drafts."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已跳过 %lld 条包含回复草稿的留言。"
           }
         }
       }
@@ -7825,6 +10059,16 @@
         }
       }
     },
+    "State" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "状态"
+          }
+        }
+      }
+    },
     "Status" : {
       "localizations" : {
         "zh-Hans" : {
@@ -7855,6 +10099,16 @@
         }
       }
     },
+    "Stop Using AskHuman" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不再使用 AskHuman"
+          }
+        }
+      }
+    },
     "Stop using AskHuman" : {
       "localizations" : {
         "zh-Hans" : {
@@ -7871,6 +10125,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已停用"
+          }
+        }
+      }
+    },
+    "Stopped using AskHuman for %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已对 %@ 停用 AskHuman。"
+          }
+        }
+      }
+    },
+    "Stopped using AskHuman for %@. It will stay off when the device resumes." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已对 %@ 停用 AskHuman；设备恢复后此会话仍将保持停用。"
           }
         }
       }
@@ -7971,6 +10245,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "同步于 %@"
+          }
+        }
+      }
+    },
+    "Synced via iCloud" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通过 iCloud 同步"
           }
         }
       }
@@ -8115,6 +10399,16 @@
         }
       }
     },
+    "Text" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "内容"
+          }
+        }
+      }
+    },
     "That TODO is gone from the device." : {
       "localizations" : {
         "zh-Hans" : {
@@ -8231,6 +10525,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "设备已不支持所选速度，请重新打开表单选择。"
+          }
+        }
+      }
+    },
+    "That todo is too long (limit %lld characters)." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这条待办太长了（上限 %lld 个字符）。"
           }
         }
       }
@@ -8607,6 +10911,16 @@
         }
       }
     },
+    "The device could not complete the request." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设备未能完成此请求。"
+          }
+        }
+      }
+    },
     "The device could not confirm whether your last message was delivered. Check the original chat before sending again." : {
       "localizations" : {
         "zh-Hans" : {
@@ -8759,6 +11073,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "设备没有回应你的上一条消息。你可以重试，消息不会重复发送。也可以检查原聊天，解锁草稿。"
+          }
+        }
+      }
+    },
+    "The device is busy. Try again in a moment." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设备正忙，请稍后重试。"
+          }
+        }
+      }
+    },
+    "The device is offline." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设备已离线。"
           }
         }
       }
@@ -9407,6 +11741,26 @@
         }
       }
     },
+    "This project is no longer available." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个项目已不可用。"
+          }
+        }
+      }
+    },
+    "This project is no longer on %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个项目已不在 %@ 上。"
+          }
+        }
+      }
+    },
     "This project is no longer on %@. Choose another." : {
       "localizations" : {
         "zh-Hans" : {
@@ -9527,6 +11881,16 @@
         }
       }
     },
+    "This todo is no longer open." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这条待办已不再处于未完成状态。"
+          }
+        }
+      }
+    },
     "This video could not be read or prepared. Choose another video." : {
       "localizations" : {
         "zh-Hans" : {
@@ -9627,6 +11991,26 @@
         }
       }
     },
+    "Todo Item" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "待办条目"
+          }
+        }
+      }
+    },
+    "Todo Project" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "待办项目"
+          }
+        }
+      }
+    },
     "Todo details" : {
       "localizations" : {
         "zh-Hans" : {
@@ -9643,6 +12027,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "待办项目"
+          }
+        }
+      }
+    },
+    "Todo projects · %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "待办项目 · %@"
           }
         }
       }
@@ -9677,6 +12071,26 @@
         }
       }
     },
+    "Toggle" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换"
+          }
+        }
+      }
+    },
+    "Toggle Away Mode" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换离开模式"
+          }
+        }
+      }
+    },
     "Too large" : {
       "localizations" : {
         "zh-Hans" : {
@@ -9703,6 +12117,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "文件较大，未做渲染，已完整显示源码。"
+          }
+        }
+      }
+    },
+    "Total Devices" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设备总数"
           }
         }
       }
@@ -9737,6 +12161,46 @@
         }
       }
     },
+    "Turn AskHuman’s urgent notifications preference on, off, or toggle it on this device. Delivery during Focus also requires iOS Time Sensitive Notifications permission." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在此设备上开启、关闭或切换紧急通知。专注模式期间送达还需在 iOS 系统中允许时效性通知。"
+          }
+        }
+      }
+    },
+    "Turn Away Mode on, off, or toggle it on paired devices without clearing Pause. Toggle turns Away off if any target device is currently Away." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开启、关闭或切换已配对设备的离开模式，不会清除手动开启的暂停状态。若任意目标设备处于离开模式，切换会将其关闭。"
+          }
+        }
+      }
+    },
+    "Turn Off" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭"
+          }
+        }
+      }
+    },
+    "Turn On" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开启"
+          }
+        }
+      }
+    },
     "Turn on away mode" : {
       "localizations" : {
         "zh-Hans" : {
@@ -9763,6 +12227,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "开启通知后，即使 AskHuman 已关闭，新提问也能送达你。"
+          }
+        }
+      }
+    },
+    "Unchanged" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保持不变"
           }
         }
       }
@@ -9817,6 +12291,16 @@
         }
       }
     },
+    "Unreachable: %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法连接：%@。"
+          }
+        }
+      }
+    },
     "Unread" : {
       "localizations" : {
         "zh-Hans" : {
@@ -9867,12 +12351,32 @@
         }
       }
     },
+    "Update AskHuman on %@ to use this action." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先更新 %@ 上的 AskHuman 再使用此操作。"
+          }
+        }
+      }
+    },
     "Update AskHuman on that device first" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "请先更新该设备上的 AskHuman"
+          }
+        }
+      }
+    },
+    "Update AskHuman on that device first." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先更新该设备上的 AskHuman。"
           }
         }
       }
@@ -9927,6 +12431,16 @@
         }
       }
     },
+    "Update required: %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要更新：%@。"
+          }
+        }
+      }
+    },
     "Updated" : {
       "localizations" : {
         "zh-Hans" : {
@@ -9943,6 +12457,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "更新于 %@"
+          }
+        }
+      }
+    },
+    "Updated %@ to follow global Away mode." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已将 %@ 设为跟随全局离开模式。"
+          }
+        }
+      }
+    },
+    "Updated %@ to follow global mode." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已将 %@ 设为跟随全局模式。"
+          }
+        }
+      }
+    },
+    "Updated %@. The device is currently paused, so this applies when it resumes." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已更新 %@。该设备当前处于暂停状态，恢复后将生效。"
           }
         }
       }
@@ -9977,12 +12521,92 @@
         }
       }
     },
+    "Urgent Notifications" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "紧急通知"
+          }
+        }
+      }
+    },
+    "Urgent Notifications Action" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "紧急通知操作"
+          }
+        }
+      }
+    },
     "Urgent notifications" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "紧急通知（即时通知）"
+          }
+        }
+      }
+    },
+    "Urgent notifications off" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭紧急通知"
+          }
+        }
+      }
+    },
+    "Urgent notifications on" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开启紧急通知"
+          }
+        }
+      }
+    },
+    "Urgent notifications preference is off." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "紧急通知偏好当前已关闭。"
+          }
+        }
+      }
+    },
+    "Urgent notifications preference is on." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "紧急通知偏好当前已开启。"
+          }
+        }
+      }
+    },
+    "Urgent notifications preference turned on. Delivery during Focus requires iOS Time Sensitive permission." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已开启紧急通知偏好。专注模式期间送达需在系统中允许时效性通知。"
+          }
+        }
+      }
+    },
+    "Urgent notifications turned off." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已关闭紧急通知。"
           }
         }
       }
@@ -10079,6 +12703,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "等待 Apple"
+          }
+        }
+      }
+    },
+    "Waiting for You" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等你处理"
           }
         }
       }
@@ -10263,6 +12897,26 @@
         }
       }
     },
+    "Which project should this todo go to?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要把这条待办添加到哪个项目？"
+          }
+        }
+      }
+    },
+    "Which project’s todos would you like to get?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要获取哪个项目的待办？"
+          }
+        }
+      }
+    },
     "Will notify you" : {
       "localizations" : {
         "zh-Hans" : {
@@ -10319,6 +12973,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "工作中"
+          }
+        }
+      }
+    },
+    "Working Agents" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "工作中的 Agent"
           }
         }
       }
@@ -10956,6 +13620,54 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "撤销"
+          }
+        }
+      }
+    },
+    "intent.mode.away" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Away"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "离开"
+          }
+        }
+      }
+    },
+    "intent.mode.normal" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Normal"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正常"
+          }
+        }
+      }
+    },
+    "intent.mode.paused" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Paused"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂停"
           }
         }
       }

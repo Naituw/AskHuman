@@ -5,7 +5,12 @@ import AHCore
 struct AskHumanApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @Environment(\.scenePhase) private var scenePhase
-    @State private var environment = AppEnvironment()
+    @State private var environment: AppEnvironment
+
+    init() {
+        let env = AppEnvironment.shared
+        _environment = State(initialValue: env)
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -26,7 +31,7 @@ struct AskHumanApp: App {
                         // leave the app on screen: the connection stays for a grace period.
                         await environment.store.setInactive()
                     default:
-                        // Only a file actively requested by a drag receiver can briefly keep the transport alive.
+                        // Active background leases (asset exports or headless AppIntent commands) can keep transport alive with fg: 0.
                         await environment.store.setForeground(false)
                     }
                 }

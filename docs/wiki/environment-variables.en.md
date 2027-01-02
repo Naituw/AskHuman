@@ -27,4 +27,4 @@ codex app-server --stdio \
 
 - Passing `{command="false",enabled=false}` instead of only `enabled=false` passes Codex config validation even when `[mcp_servers.askhuman]` is absent from `config.toml`, and avoids spawning the AskHuman MCP process.
 - To hide the session from lifecycle reporting and the sidebar completely as well, add `--disable hooks`.
-- External orchestrators can probe `AskHuman --capabilities` (in-memory JSON; older builds exit 1 without popping up) and check `features.silentSession` before enabling hybrid mode, falling back to `--disable hooks` otherwise.
+- External orchestrators can probe `AskHuman --capabilities` (in-memory JSON; older builds exit 1 without popping up) and check `features.silentSession` before enabling hybrid mode, falling back to `--disable hooks` otherwise. See [silent-sessions.en.md](./silent-sessions.en.md) for full details.

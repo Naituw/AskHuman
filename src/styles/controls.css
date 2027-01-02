@@ -1,12 +1,6 @@
 /* Markdown renderers bring their own markdown-link-icons.css. */
 /* 通用控件：按钮、文本框、复选项、缩略图、Markdown 正文 */
 
-/* macOS 透明标题栏（毛玻璃统一外观）：tab 直接放进标题栏行，
-   红绿灯在左侧、tab 居中互不遮挡；空白处经 data-tauri-drag-region 拖拽。 */
-.macos .tabbar {
-  padding-top: 12px;
-}
-
 .btn {
   font-family: inherit;
   font-size: 13px;
@@ -56,12 +50,6 @@
 }
 .btn-primary .sc {
   opacity: 0.85;
-}
-.btn-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
 }
 
 .textarea {
@@ -404,13 +392,13 @@
   color: var(--md-link);
   text-decoration: none;
 }
-.markdown-body a[href]:not(.md-todo-ref):hover {
+.markdown-body a[href]:not(.md-todo-ref):not(.md-agent-ref):hover {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
 /* The file this link (or image) names is open in the attachment panel: selected like the attachment's own chip.
    A link that wraps draws the ring on every line it spans. */
-.markdown-body a.is-active:not(.md-todo-ref) {
+.markdown-body a.is-active:not(.md-todo-ref):not(.md-agent-ref) {
   border-radius: 3px;
   background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
@@ -1479,26 +1467,4 @@ a.md-inline-unavailable {
   background: var(--bg-elevated);
   color: var(--text-primary);
   margin: 0;
-}
-
-/* 设置页布局 */
-.tabbar {
-  display: flex;
-  justify-content: center;
-  gap: 2px;
-  padding: var(--space-3) var(--space-4) var(--space-3);
-}
-.tabbar button {
-  font-family: inherit;
-  font-size: 13px;
-  padding: 6px 16px;
-  border: none;
-  background: transparent;
-  color: var(--text-secondary);
-  border-radius: var(--radius-sm);
-  cursor: default;
-}
-.tabbar button.active {
-  background: var(--bg-elevated);
-  color: var(--text-primary);
 }

@@ -4,7 +4,8 @@ pub(crate) mod actions;
 mod launch;
 pub use launch::{
     available, catalog_home, catalog_runtime, integration_enabled, launch_status,
-    queue_send_available, resolve_launch, select_target, LaunchStatus, UnavailableReason,
+    queue_send_available, queue_sendable, resolve_launch, select_target, LaunchStatus,
+    UnavailableReason,
 };
 pub(crate) mod models;
 pub use models::list_models;
@@ -201,6 +202,33 @@ fn native_text_parts(value: &Value) -> Option<String> {
         .filter(|text| !text.trim().is_empty())
         .collect();
     (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
+#[cfg(all(test, unix))]
+tokio::task_local! {
+    static TEST_QUEUE: runtime::Installation;
+}
+
+#[cfg(all(test, unix))]
+pub(crate) async fn with_test_queue<T>(sid: &str, send: impl std::future::Future<Output = T>) -> T {
+    let (dir, installation) = runtime::tests::fake_runtime("success");
+    let db = rusqlite::Connection::open(dir.path().join("state_5.sqlite")).unwrap();
+    db.execute_batch("CREATE TABLE threads (id TEXT, archived INTEGER, originator TEXT, source TEXT, rollout_path TEXT)").unwrap();
+    db.execute(
+        "INSERT INTO threads VALUES (?1,0,'Codex Desktop','vscode',NULL)",
+        [sid],
+    )
+    .unwrap();
+    let locks = dir.path().join("thread-writer-locks");
+    std::fs::create_dir(&locks).unwrap();
+    let lock = std::fs::File::create(locks.join(format!("{sid}.lock"))).unwrap();
+    lock.lock().unwrap();
+    let result = TEST_QUEUE.scope(installation, send).await;
+    let calls = runtime::tests::trace(&dir);
+    let mut queued = calls.iter().filter(|c| c["method"] == "thread/queue/add");
+    assert_eq!(queued.next().unwrap()["params"]["threadId"], sid);
+    assert!(queued.next().is_none());
+    result
 }
 
 pub struct Bridge {
@@ -564,6 +592,11 @@ impl Bridge {
     }
 
     pub async fn execute_idle(self: &Arc<Self>, op: Operation) -> Result<Value, String> {
+        #[cfg(all(test, unix))]
+        if let Ok(installation) = TEST_QUEUE.try_with(Clone::clone) {
+            let action = actions::Action::load(installation.home.join("action.json"), json!(op))?;
+            return self.execute_queue_send(action, installation, op).await;
+        }
         self.execute_with_turn_guard(op, TurnGuard::IdleOnly).await
     }
 

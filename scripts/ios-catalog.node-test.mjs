@@ -26,8 +26,9 @@ function fixture(t) {
       source: "Labels.swift", tables: { Localizable: keys.map(key => ({ key })) },
     }));
   }
-  const keys = Object.keys(JSON.parse(catalog("Localizable")).strings)
-    .filter(key => !key.startsWith("PUSH_") && key !== "image.annotate.deleteMark" && !notes.includes(key));
+  const entries = JSON.parse(catalog("Localizable")).strings;
+  const keys = Object.keys(entries)
+    .filter(key => entries[key]?.extractionState !== "manual" && key !== "image.annotate.deleteMark" && !notes.includes(key));
   emit("AskHuman", "AskHumanNotification", [keys.pop()]);
   emit("AskHuman", "AskHuman", keys);
   const run = (...args) => spawnSync(process.platform === "win32" ? "python" : "python3",
@@ -39,7 +40,7 @@ test("the iOS generator reproduces both catalogs with and without Swift package 
   const { emit, run, output } = fixture(t);
   const built = run();
   assert.equal(built.status, 0, built.stderr || built.stdout);
-  for (const name of ["Localizable", "InfoPlist"]) {
+  for (const name of ["Localizable", "InfoPlist", "AppShortcuts"]) {
     assert.deepEqual(JSON.parse(readFileSync(output(name))), JSON.parse(catalog(name)));
   }
   emit("AskHumanKit", "AHCore-t", notes);

@@ -50,6 +50,15 @@ public struct AgentItem: Identifiable, Sendable, Equatable {
     public var lastTurnFellShort: Bool {
         view.lastTurnResult.map { ["failed", "incomplete"].contains($0.outcome) } ?? view.lastTurnFailed
     }
+
+    /// Refusal code displayed in the disabled composer bar; maps ended sessions reporting
+    /// `"idleUnsupported"` to `"ended"` without altering the wire protocol.
+    public var unavailableInterjectReason: String {
+        if isEnded && view.canInterject.reason == "idleUnsupported" {
+            return "ended"
+        }
+        return view.canInterject.reason ?? (isEnded ? "ended" : "notWorking")
+    }
 }
 
 // MARK: watching

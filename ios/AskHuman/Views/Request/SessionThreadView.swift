@@ -200,6 +200,7 @@ private struct SessionExchangeCard: View {
         // takes part in the search of the page, so that no hit is counted where it cannot be seen.
         .environment(\.findSession, expanded ? findSession : nil)
         .todoLinks(macId: macId, refs: exchange.refs)
+        .agentLinks(macId: macId, refs: exchange.refs)
         .card()
         // An answer the Mac gave by itself (away or mute) is there to explain what the Agent did, not to be weighed.
         .opacity(automatic ? 0.6 : 1)

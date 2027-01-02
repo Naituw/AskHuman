@@ -22,7 +22,7 @@ import {
   type AttachmentFacts,
   type AttachmentFilter,
 } from "../../lib/historyAttachments";
-import type { HistoryEntry } from "../../lib/types";
+import type { HistoryListEntry } from "../../lib/types";
 
 export interface AttachmentChipItem {
   key: string;
@@ -34,7 +34,7 @@ export function useAttachmentFilter(deps: {
   /** Shared with row badges, one set of facts per snapshot. */
   index: Readonly<Ref<ReadonlyMap<string, AttachmentFacts>>>;
   /** The entries that passed the project, session and keyword filters. */
-  searched: Readonly<Ref<HistoryEntry[]>>;
+  searched: Readonly<Ref<HistoryListEntry[]>>;
 }) {
   const { t } = useI18n();
   const filter = ref<AttachmentFilter>(emptyAttachmentFilter());

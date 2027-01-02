@@ -18,7 +18,7 @@ if (hasGoogleServicesJson) {
     apply(plugin = "com.google.gms.google-services")
 }
 
-val defaultVersionName = "0.23.0"
+val defaultVersionName = "0.24.0"
 
 fun computeAndroidVersionCode(versionName: String): Int {
     val match = Regex("""^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\.([1-9]\d*))?(?:-[0-9A-Za-z.]+)?$""")

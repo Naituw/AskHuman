@@ -42,7 +42,7 @@ import type {
   SessionTitleConfig,
 } from "../../lib/types";
 import { isMac, isWindows } from "../../lib/platform";
-import type { SettingsCore } from "./context";
+import type { createCore } from "./context";
 
 const PI_MINIMUM_VERSION = "0.82.0";
 
@@ -109,7 +109,7 @@ export function emptyAgentMode(): AgentModeStatus {
 }
 
 export function useIntegration(
-  core: SettingsCore,
+  core: Pick<ReturnType<typeof createCore>, "config" | "rebaseDedicated">,
   tasks: {
     invalidateAgentReadiness: (agent: AgentId) => void;
     ensurePiReadiness: () => Promise<AgentTaskReadiness | undefined>;
@@ -641,14 +641,14 @@ export function useIntegration(
     collabError.value[key] = null;
     collabMessage.value[key] = "";
     try {
-      const saved = await saveCollaborationStyle(agent, style, text, retry);
-      const general = config.value.general;
+      const saved = retry
+        ? await saveCollaborationStyle(agent, style, text ?? undefined, true)
+        : await saveCollaborationStyle(agent, style, text ?? undefined);
       if (agent) {
-        general.agentCollaborationStyles ??= {};
-        general.agentCollaborationStyles[agent] = saved.general.agentCollaborationStyles?.[agent] ?? {};
+        core.rebaseDedicated(`general.agentCollaborationStyles.${agent}`, saved.general.agentCollaborationStyles?.[agent]);
       } else {
-        general.collaborationStyle = saved.general.collaborationStyle;
-        general.collaborationStyleCustomText = saved.general.collaborationStyleCustomText;
+        core.rebaseDedicated("general.collaborationStyle", saved.general.collaborationStyle);
+        core.rebaseDedicated("general.collaborationStyleCustomText", saved.general.collaborationStyleCustomText);
       }
       collabResults.value[key] = saved.results;
       // Clear a retry's earlier error wherever the default-scope save displayed it.
@@ -711,10 +711,11 @@ export function useIntegration(
     sessionTitleMessage.value = "";
     try {
       // A copy: the computed value is what the switches show, and it must not change before the save did.
-      const draft: SessionTitleConfig = { ...sessionTitle.value, perAgent: { ...sessionTitle.value.perAgent } };
+      const previous = sessionTitle.value;
+      const draft = { ...previous, perAgent: { ...previous.perAgent } };
       change(draft);
-      const saved = await saveSessionTitleSettings(draft, retry);
-      config.value.sessionTitle = saved.sessionTitle;
+      const saved = await saveSessionTitleSettings(draft, previous, retry);
+      core.rebaseDedicated("sessionTitle", saved.sessionTitle);
       sessionTitleResults.value = saved.results;
       sessionTitleMessage.value = t("settings.sessionTitle.saved");
       await Promise.all([

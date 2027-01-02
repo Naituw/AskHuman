@@ -8,7 +8,9 @@ import AgentCollaborationCard from "./AgentCollaborationCard.vue";
 
 const useSettingsContext = vi.hoisted(() => vi.fn());
 vi.mock("./context", () => ({ useSettingsContext }));
-vi.mock("./TodoSyncCard.vue", () => ({ default: { template: "<div data-testid='todo-sync' />" } }));
+vi.mock("./CollaborationStyleEditor.vue", () => ({ default: { template: "<div data-testid='collab-style' />" } }));
+vi.mock("./AgentNotesCard.vue", () => ({ default: { template: "<div data-testid='agent-notes' />" } }));
+vi.mock("./SessionTitleCard.vue", () => ({ default: { template: "<div data-testid='session-title' />" } }));
 vi.mock("../../lib/ipc", () => ({ saveAgentCollaborationSettings: vi.fn() }));
 
 const save = vi.mocked(saveAgentCollaborationSettings);
@@ -34,7 +36,10 @@ function makeConfig(overrides: Partial<AgentCollaborationConfig> = {}): AgentCol
 function mountCard(overrides: Partial<AgentCollaborationConfig> = {}, isMac = true) {
   const agentCollaboration = makeConfig(overrides);
   const config = ref({ agentCollaboration });
-  useSettingsContext.mockReturnValue({ config, isMac });
+  useSettingsContext.mockReturnValue({
+    config, isMac,
+    rebaseDedicated: (key: "agentCollaboration", value: AgentCollaborationConfig) => { config.value[key] = value; },
+  });
   const wrapper = mount(AgentCollaborationCard, { global: { plugins: [i18n] } });
   return { wrapper, config };
 }
@@ -44,14 +49,14 @@ beforeEach(() => {
   save.mockReset().mockImplementation(async (settings) => settings);
 });
 
-it.each(["en", "zh"] as const)("renders a compact Labs card without selects, numeric limits, or emoji in %s", (locale) => {
+it.each(["en", "zh"] as const)("renders a compact graduated card without experimental badge, selects, numeric limits, or emoji in %s", (locale) => {
   i18n.global.locale.value = locale;
   const { wrapper } = mountCard();
   expect(wrapper.get("h2").text()).toContain(locale === "en" ? "Agent Collaboration" : "Agent 协作");
-  expect(wrapper.get("h2 .sx-badge").text()).toBe(i18n.global.t("settings.ui.common.experimental"));
+  expect(wrapper.find("h2 .sx-badge").exists()).toBe(false);
   expect(wrapper.text()).not.toMatch(/\p{Extended_Pictographic}|\p{Regional_Indicator}|\uFE0F|\u20E3/u);
   expect(wrapper.text()).not.toContain("settings.agentCollaboration.");
-  // No raw selects, numeric guardrail inputs, target dump, or manual pair builder in Labs.
+  // No raw selects, numeric guardrail inputs, target dump, or manual pair builder.
   expect(wrapper.findAll("select")).toHaveLength(0);
   expect(wrapper.findAll('input[type="number"]')).toHaveLength(0);
   expect(wrapper.find('[data-testid="pairs-manage"]').exists()).toBe(false);
@@ -97,19 +102,27 @@ it("hides all collaboration controls when disabled by default", () => {
   expect(wrapper.find('[data-testid="advanced-toggle"]').exists()).toBe(false);
 });
 
-it("lives in Labs and appears when experimental features are listed", async () => {
-  const { default: LabsPage } = await import("./pages/LabsPage.vue");
+it("lives on Agents → Behavior below SessionTitleCard without gating on Labs", async () => {
+  const { default: AgentBehaviorPage } = await import("./pages/AgentBehaviorPage.vue");
   const config = ref({
+    general: {},
     experimental: { enabled: false },
     agentCollaboration: makeConfig({ enabled: false }),
   });
-  useSettingsContext.mockReturnValue({ config, isMac: true, persist: vi.fn(), jumpElement: ref("") });
-  const hidden = mount(LabsPage, { global: { plugins: [i18n] } });
-  expect(hidden.find("#agent-collaboration").exists()).toBe(false);
-  config.value.experimental.enabled = true;
-  const shown = mount(LabsPage, { global: { plugins: [i18n] } });
-  expect(shown.find("#agent-collaboration").exists()).toBe(true);
-  expect(shown.get<HTMLInputElement>('[data-testid="collaboration-enabled"]').element.checked).toBe(false);
+  useSettingsContext.mockReturnValue({
+    config,
+    isMac: true,
+    collabBusy: ref({ default: false }),
+    collabError: ref({ default: "" }),
+    collabDefaults: ref({}),
+    collabMessage: ref({ default: "" }),
+    collabResults: ref({ default: [] }),
+    saveAgentCollaborationStyle: vi.fn(),
+    retryCollaborationStyle: vi.fn(),
+  });
+  const wrapper = mount(AgentBehaviorPage, { global: { plugins: [i18n] } });
+  expect(wrapper.find("#agent-collaboration").exists()).toBe(true);
+  expect(wrapper.get<HTMLInputElement>('[data-testid="collaboration-enabled"]').element.checked).toBe(false);
 });
 
 it("hides controls immediately and rolls back a failed save inline", async () => {

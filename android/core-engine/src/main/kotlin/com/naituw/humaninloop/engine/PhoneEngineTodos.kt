@@ -90,7 +90,7 @@ internal suspend fun PhoneEngine.readHistory(key: AgentKey, beforeId: String?, t
     val get = SessionHistoryGet(
         randomMsgId(), key.agentKey, cursor ?: active?.summary?.createdAt ?: nowMs(), if (titlesOnly) 1 else SESSION_HISTORY_PAGE,
         beforeId = beforeId, pictures = !titlesOnly && caps.historyPictures, inlineAssets = !titlesOnly && caps.inlineAssets,
-        refs = !titlesOnly && caps.messageRefs,
+        refs = !titlesOnly && caps.messageRefs, agentRefs = !titlesOnly && caps.agentRefs,
     )
     check(send(key.macId, get) != null) { COMPUTER_OFFLINE }
     historyReads[get.reqId] = HistoryRead(key, titlesOnly, beforeId != null)

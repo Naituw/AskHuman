@@ -8,7 +8,7 @@ import type { IconName } from "./shell/icons";
 
 export type Translate = (key: string, params?: Record<string, unknown>) => string;
 
-export type TileTone = "slate" | "gray" | "blue" | "indigo" | "purple" | "green" | "pink";
+export type TileTone = "slate" | "gray" | "blue" | "indigo" | "purple" | "green";
 
 export const AGENT_TITLES: Readonly<Record<AgentId, string>> = {
   cursor: "Cursor",
@@ -28,7 +28,6 @@ export const PAGE_TILES: Readonly<Record<Page, { icon: IconName; tone: TileTone 
   away: { icon: "away", tone: "indigo" },
   agents: { icon: "agents", tone: "purple" },
   remote: { icon: "remote", tone: "green" },
-  labs: { icon: "labs", tone: "pink" },
   about: { icon: "about", tone: "indigo" },
 };
 
@@ -41,6 +40,7 @@ export function pageLabelKey(page: Page): string {
 
 const CHILD_LABEL_KEYS: Readonly<Record<string, string>> = {
   "preference-sync": "settings.preferenceSync",
+  "todo-sync": "settings.experimental.todoSync.title",
   behavior: "settings.ui.nav.behavior",
   ios: "settings.ui.nav.ios",
   feishu: "settings.channels.feishuTitle",

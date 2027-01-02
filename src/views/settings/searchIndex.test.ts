@@ -140,6 +140,8 @@ describe("what an Agent's page offers", () => {
       "session-title-terminal",
       "session-title-native",
       "session-title-history",
+      "agent-collaboration",
+      "agent-collaboration-autoclose",
     ]) {
       expect(entries.filter((entry) => entry.element === element)).toEqual([
         expect.objectContaining({ route, crumb: `Agents › ${title}` }),
@@ -192,13 +194,24 @@ describe("what an Agent's page offers", () => {
 });
 
 describe("wording", () => {
-  it.each(["zh", "en"] as const)("finds the child auto-close row in Labs in %s", locale => {
+  it.each(["zh", "en"] as const)("finds the child auto-close row under Agents › Behavior in %s", locale => {
     const entries = build(locale);
     for (const query of ["auto-close", "自动关闭"]) {
       expect(find(entries, query)).toContainEqual(expect.objectContaining({
-        route: { page: "labs", child: "" }, element: "agent-collaboration-autoclose",
+        route: { page: "agents", child: "behavior" }, element: "agent-collaboration-autoclose",
       }));
     }
+  });
+
+  it("lists Todo storage under General › Todo Sync only when supported", () => {
+    const mac = build("en", { isMac: true });
+    expect(mac).toContainEqual(expect.objectContaining({
+      route: { page: "general", child: "todo-sync" }, element: "todo-sync-card",
+    }));
+    const nonMac = build("en", { isMac: false });
+    expect(nonMac.some((entry) => routeAddress(entry.route) === "general/todo-sync")).toBe(false);
+    const dev = build("en", { isMac: true, limits: { everydayIntegrationsReadOnly: true } });
+    expect(dev.some((entry) => routeAddress(entry.route) === "general/todo-sync")).toBe(false);
   });
 
   it.each(["zh", "en"] as const)("finds the window design without Labs in %s", (locale) => {

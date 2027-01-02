@@ -5,6 +5,8 @@
 //! Inspecting a candidate PID's open files and the target lock prevents cross-process DB loading
 //! in `ls_rpc` and prevents stray headless events from corrupting `AgentRegistry` PID ownership.
 
+use std::cell::{OnceCell, RefCell};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -55,40 +57,88 @@ pub(crate) fn inspect(pid: u32, session_id: &str) -> Ownership {
 
 /// Inspect foreground presence ownership for `(pid, session_id)` under `gemini_root`.
 pub(crate) fn inspect_in(gemini_root: &Path, pid: u32, session_id: &str) -> Ownership {
-    if !valid_session_id(session_id) {
-        return Ownership::Unknown;
-    }
-    let presence_dir = gemini_root.join("antigravity-cli/presence");
-    if !presence_dir.is_dir() {
-        return Ownership::Unknown;
-    }
-    let canonical_dir = fs::canonicalize(&presence_dir).unwrap_or(presence_dir);
-    let open_sessions = open_presence_sessions(pid, &canonical_dir);
-    if open_sessions.iter().any(|id| id == session_id) {
-        return Ownership::OwnedByPid;
-    }
-    let locked_elsewhere =
-        is_file_exclusively_locked(&canonical_dir.join(format!("{session_id}.lock")));
-    if !open_sessions.is_empty() {
-        return Ownership::PidOwnsOther {
-            others: open_sessions,
-            session_locked_elsewhere: locked_elsewhere,
-        };
-    }
-    if locked_elsewhere {
-        if let Some(server_pid) = shared_server_pid_in(gemini_root) {
-            if open_presence_sessions(server_pid, &canonical_dir)
-                .iter()
-                .any(|id| id == session_id)
-                && (pid == server_pid
-                    || !pid_holds_conversation_db_in(gemini_root, pid, session_id))
-            {
-                return Ownership::OwnedBySharedServer(server_pid);
-            }
+    PresenceProbe::new(gemini_root).inspect(pid, session_id)
+}
+
+/// A list may need the same process's open files for Rex, embedded LS and the shared server.
+/// Keep those observations local to that list. The registry and delivery take fresh observations.
+pub(crate) struct PresenceProbe {
+    root: PathBuf,
+    dir: OnceCell<Option<PathBuf>>,
+    server: OnceCell<Option<u32>>,
+    paths: RefCell<HashMap<u32, Vec<PathBuf>>>,
+}
+
+impl PresenceProbe {
+    pub(crate) fn new(root: &Path) -> Self {
+        Self {
+            root: root.to_owned(),
+            dir: OnceCell::new(),
+            server: OnceCell::new(),
+            paths: RefCell::default(),
         }
-        Ownership::LockedByOther
-    } else {
-        Ownership::Unknown
+    }
+
+    fn with_paths<T>(&self, pid: u32, f: impl FnOnce(&[PathBuf]) -> T) -> T {
+        let mut paths = self.paths.borrow_mut();
+        f(paths.entry(pid).or_insert_with(|| open_vnode_paths(pid)))
+    }
+
+    pub(crate) fn inspect(&self, pid: u32, session_id: &str) -> Ownership {
+        if !valid_session_id(session_id) {
+            return Ownership::Unknown;
+        }
+        let Some(canonical_dir) = self.dir.get_or_init(|| {
+            let dir = self.root.join("antigravity-cli/presence");
+            dir.is_dir().then(|| fs::canonicalize(&dir).unwrap_or(dir))
+        }) else {
+            return Ownership::Unknown;
+        };
+        let open_sessions =
+            self.with_paths(pid, |paths| open_presence_sessions(paths, canonical_dir));
+        if open_sessions.iter().any(|id| id == session_id) {
+            return Ownership::OwnedByPid;
+        }
+        let locked_elsewhere =
+            is_file_exclusively_locked(&canonical_dir.join(format!("{session_id}.lock")));
+        if !open_sessions.is_empty() {
+            return Ownership::PidOwnsOther {
+                others: open_sessions,
+                session_locked_elsewhere: locked_elsewhere,
+            };
+        }
+        if locked_elsewhere {
+            if let Some(server_pid) = *self.server.get_or_init(|| shared_server_pid_in(&self.root))
+            {
+                if self
+                    .with_paths(server_pid, |paths| {
+                        open_presence_sessions(paths, canonical_dir)
+                    })
+                    .iter()
+                    .any(|id| id == session_id)
+                    && (pid == server_pid || !self.holds_db(pid, session_id))
+                {
+                    return Ownership::OwnedBySharedServer(server_pid);
+                }
+            }
+            Ownership::LockedByOther
+        } else {
+            Ownership::Unknown
+        }
+    }
+
+    pub(crate) fn holds_db(&self, pid: u32, session_id: &str) -> bool {
+        if !valid_session_id(session_id) {
+            return false;
+        }
+        let db_path = self
+            .root
+            .join("antigravity-cli/conversations")
+            .join(format!("{session_id}.db"));
+        let Ok(canonical_db) = fs::canonicalize(&db_path) else {
+            return false;
+        };
+        self.with_paths(pid, |paths| paths.contains(&canonical_db))
     }
 }
 
@@ -117,23 +167,12 @@ fn shared_server_pid_in(gemini_root: &Path) -> Option<u32> {
 /// An embedded `agy` process opens the SQLite conversation DB itself, whereas a thin CLI client
 /// attached to `agy server` (`cli-server.json`) does not.
 pub(crate) fn pid_holds_conversation_db_in(gemini_root: &Path, pid: u32, session_id: &str) -> bool {
-    if !valid_session_id(session_id) {
-        return false;
-    }
-    let db_path = gemini_root
-        .join("antigravity-cli/conversations")
-        .join(format!("{session_id}.db"));
-    let Ok(canonical_db) = fs::canonicalize(&db_path) else {
-        return false;
-    };
-    open_vnode_paths(pid)
-        .into_iter()
-        .any(|path| path == canonical_db)
+    PresenceProbe::new(gemini_root).holds_db(pid, session_id)
 }
 
-fn open_presence_sessions(pid: u32, canonical_presence_dir: &Path) -> Vec<String> {
+fn open_presence_sessions(paths: &[PathBuf], canonical_presence_dir: &Path) -> Vec<String> {
     let mut sessions = Vec::new();
-    for path in open_vnode_paths(pid) {
+    for path in paths {
         if path.parent() != Some(canonical_presence_dir) {
             continue;
         }
