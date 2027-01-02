@@ -354,8 +354,8 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "whatsNext.endOption" => pick(lang, "End this turn", "结束本轮"),
         "whatsNext.handoffLaunched" => pick(
             lang,
-            "Approved and handed off: a fresh session has been started in Rex ({target}). End this turn cleanly now without starting more work.",
-            "已批准并交接：已在 Rex（{target}）拉起新会话。现在请干净结束本轮，不要再继续执行新工作。",
+            "Approved and handed off: a fresh session has been started in {target}. End this turn cleanly now without starting more work.",
+            "已批准并交接：已在 {target} 拉起新会话。现在请干净结束本轮，不要再继续执行新工作。",
         ),
         "whatsNext.handoffFailed" => pick(
             lang,

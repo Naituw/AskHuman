@@ -5809,7 +5809,7 @@ async fn maybe_launch_whats_next_handoff(
         .and_then(|slot| slot.as_ref().and_then(|a| a.pid))
         .or(entry.show.agent_pid);
     let agent_kind = entry.agent_family();
-    let req = crate::integrations::rex_handoff::HandoffExecutionRequest {
+    let req = crate::integrations::handoff::HandoffExecutionRequest {
         request_id: entry.request_id.clone(),
         handoff,
         cwd,
@@ -5819,20 +5819,18 @@ async fn maybe_launch_whats_next_handoff(
         rex_server: entry.rex_server.clone(),
     };
     let result =
-        tokio::task::spawn_blocking(move || crate::integrations::rex_handoff::launch_handoff(req))
+        tokio::task::spawn_blocking(move || crate::integrations::handoff::launch_handoff(req))
             .await;
     let status = match result {
         Ok(Ok(launched)) => {
             log(&format!(
-                "request {} whats_next handoff launched (same_tab={}, session={}, window={:?}, block={:?})",
+                "request {} whats_next handoff launched (same_tab={}, target={})",
                 entry.request_id,
                 launched.same_tab,
-                launched.session_id,
-                launched.window_id,
-                launched.block_id
+                launched.display_target()
             ));
             crate::i18n::tr(lang, "whatsNext.handoffLaunched")
-                .replace("{target}", launched.display_target())
+                .replace("{target}", &launched.display_target())
         }
         Ok(Err(err)) => {
             log(&format!(

@@ -1,20 +1,24 @@
-//! Launch a clean follow-up session inside Rex when the human chooses "Approve & Hand Off" on a
+//! Launch a clean follow-up session when the human chooses "Approve & Hand Off" on a
 //! `whats_next` card.
 //!
-//! When the calling session's `REX_BLOCK` can be resolved via `rex block inspect`, the new session
-//! is opened as a split inside the same Rex tab (`rex split -s <session> -w <window> -b <block>`).
-//! Otherwise it falls back to a new window in a matching session or a new session.
+//! Routing prefers a Rex split in the same tab when the caller lives inside Rex (or when Rex is
+//! configured as the task terminal and the `rex` binary is available). Otherwise it falls back to
+//! `terminal_placement::open_spawn_terminal`, covering tmux, Terminal.app, iTerm2, Linux desktop
+//! terminals, Windows Terminal, and Windows Console for both `handoff_prompt` and `handoff_cmd`.
 //!
-//! Prompts are never passed via `rex --env` (which Rex persists with the terminal metadata). When
+//! Both paths execute through a private one-time `LaunchRecord` (`__agent-launch`). When
 //! `handoff_cmd` is provided alongside `handoff_prompt`, the prompt is written to a private `0600`
-//! file and exported to the command solely as `ASKHUMAN_HANDOFF_PROMPT_FILE`.
+//! file and passed solely via `ASKHUMAN_HANDOFF_PROMPT_FILE` (never via `rex --env`).
 
 use crate::agents::AgentKind;
+use crate::config::AgentTaskTerminal;
+use crate::integrations::agent_launch::{self, LaunchRecord};
 use crate::models::WhatsNextHandoff;
 use anyhow::{anyhow, Context, Result};
 use std::path::{Path, PathBuf};
 
 /// Where Rex should place the new handoff terminal block.
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum HandoffTarget {
     SameTab {
@@ -33,7 +37,9 @@ pub(crate) enum HandoffTarget {
     },
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 impl HandoffTarget {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(crate) fn server(&self) -> Option<&str> {
         match self {
             Self::SameTab { server, .. }
@@ -48,6 +54,7 @@ impl HandoffTarget {
 }
 
 /// Pure representation of the `rex` invocation for launching a handoff session.
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HandoffLaunchPlan {
     pub action: &'static str,
@@ -56,6 +63,7 @@ pub(crate) struct HandoffLaunchPlan {
 }
 
 /// Build the `rex` CLI argument vector (excluding the `rex` binary name and any `-S` server flag).
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 pub(crate) fn build_rex_launch_plan(
     target: HandoffTarget,
     cwd: &Path,
@@ -134,46 +142,6 @@ pub(crate) fn build_rex_launch_plan(
     })
 }
 
-/// Build the argv executed inside the new Rex block.
-///
-/// - When `cmd` is `None`, launches via an AskHuman one-time launch record (`__agent-launch`).
-/// - When `cmd` is `Some(c)` and `prompt_file` is `None`, executes `/bin/sh -c <c>`.
-/// - When `cmd` is `Some(c)` and `prompt_file` is `Some(p)`, exports
-///   `ASKHUMAN_HANDOFF_PROMPT_FILE` via positional shell arguments so neither `c` nor `p` is ever
-///   interpolated into a shell string or persisted in `rex --env`.
-pub(crate) fn build_handoff_command_argv(
-    cmd: Option<&str>,
-    prompt_file: Option<&Path>,
-    agent_launch_argv: Option<(&str, &str)>,
-) -> Result<Vec<String>> {
-    if let Some(raw_cmd) = cmd.map(str::trim).filter(|s| !s.is_empty()) {
-        if raw_cmd.contains('\0') {
-            return Err(anyhow!("handoff_cmd contains unsupported NUL byte"));
-        }
-        return match prompt_file {
-            Some(path) => Ok(vec![
-                "/bin/sh".into(),
-                "-c".into(),
-                "export ASKHUMAN_HANDOFF_PROMPT_FILE=\"$1\"; exec /bin/sh -c \"$2\"".into(),
-                "askhuman-handoff".into(),
-                path.to_string_lossy().into_owned(),
-                raw_cmd.to_string(),
-            ]),
-            None => Ok(vec!["/bin/sh".into(), "-c".into(), raw_cmd.to_string()]),
-        };
-    }
-    if let Some((exe, record_id)) = agent_launch_argv {
-        return Ok(vec![
-            exe.to_string(),
-            "__agent-launch".into(),
-            record_id.to_string(),
-        ]);
-    }
-    Err(anyhow!(
-        "handoff requires either handoff_cmd or a supported agent_kind with handoff_prompt"
-    ))
-}
-
 /// Write a handoff prompt to a private (`0700` dir / `0600` file on Unix) file atomically.
 pub(crate) fn write_handoff_prompt_file(
     dir: &Path,
@@ -247,27 +215,37 @@ pub(crate) struct HandoffExecutionRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HandoffLaunched {
-    pub session_id: String,
-    pub window_id: Option<String>,
-    pub block_id: Option<String>,
+    pub terminal: String,
+    pub detail: Option<String>,
     pub same_tab: bool,
 }
 
 impl HandoffLaunched {
-    pub(crate) fn display_target(&self) -> &str {
-        self.block_id
+    pub(crate) fn display_target(&self) -> String {
+        match self
+            .detail
             .as_deref()
-            .or(self.window_id.as_deref())
-            .unwrap_or(&self.session_id)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(detail) => format!("{} ({detail})", self.terminal),
+            None => self.terminal.clone(),
+        }
     }
 }
 
+/// Decide whether the Rex fast path should be attempted for a handoff request.
+pub(crate) fn should_prefer_rex(
+    has_rex_block: bool,
+    parent_terminal: Option<&str>,
+    configured_terminal: AgentTaskTerminal,
+) -> bool {
+    has_rex_block || parent_terminal == Some("rex") || configured_terminal == AgentTaskTerminal::Rex
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn resolve_rex_bin() -> Result<PathBuf> {
-    if let Some(found) = crate::integrations::rex::resolve_binary() {
-        return Ok(found);
-    }
-    Err(anyhow!("Rex CLI is unavailable"))
+fn resolve_rex_bin() -> Option<PathBuf> {
+    crate::integrations::rex::resolve_binary()
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -293,16 +271,14 @@ fn run_rex_stdout(mut cmd: std::process::Command, action: &str) -> Result<Vec<u8
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn resolve_handoff_target(
-    rex_bin: &Path,
-    cwd: &Path,
+fn resolve_rex_context(
     rex_block: Option<&str>,
     rex_server: Option<&str>,
     agent_pid: Option<u32>,
-) -> HandoffTarget {
-    use crate::integrations::terminal_focus::{parse_rex_block_inspect, validate_rex_arg};
+) -> (Option<String>, Option<String>) {
+    use crate::integrations::terminal_focus::validate_rex_arg;
 
-    let (candidate_block, candidate_server) = match rex_block
+    match rex_block
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .and_then(|b| validate_rex_arg(b, "REX_BLOCK").ok())
@@ -330,7 +306,17 @@ fn resolve_handoff_target(
                 .map(str::to_owned);
             (block, server)
         }
-    };
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn resolve_rex_handoff_target(
+    rex_bin: &Path,
+    cwd: &Path,
+    candidate_block: Option<String>,
+    candidate_server: Option<String>,
+) -> HandoffTarget {
+    use crate::integrations::terminal_focus::parse_rex_block_inspect;
 
     if let Some(block_id) = candidate_block {
         let mut inspect = rex_cmd(rex_bin, candidate_server.as_deref());
@@ -379,10 +365,75 @@ fn resolve_handoff_target(
     }
 }
 
-/// Launch the follow-up handoff session inside Rex.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+fn try_launch_in_rex(
+    req: &HandoffExecutionRequest,
+    cwd: &Path,
+    parent_terminal: Option<&str>,
+    record: &LaunchRecord,
+) -> Result<Option<HandoffLaunched>> {
+    let (candidate_block, candidate_server) = resolve_rex_context(
+        req.rex_block.as_deref(),
+        req.rex_server.as_deref(),
+        req.agent_pid,
+    );
+    let configured = crate::config::AppConfig::load_without_secrets()
+        .agent_tasks
+        .terminal;
+    if !should_prefer_rex(candidate_block.is_some(), parent_terminal, configured) {
+        return Ok(None);
+    }
+    let Some(rex_bin) = resolve_rex_bin() else {
+        return Ok(None);
+    };
+    let target = resolve_rex_handoff_target(&rex_bin, cwd, candidate_block, candidate_server);
+    let same_tab = target.is_same_tab();
+    let command_argv = vec![
+        record.askhuman_executable.clone(),
+        "__agent-launch".into(),
+        record.id.clone(),
+    ];
+    let plan = build_rex_launch_plan(target, cwd, "Handoff", &command_argv)?;
+    let mut proc = rex_cmd(&rex_bin, plan.target.server());
+    proc.args(&plan.args);
+    let out = run_rex_stdout(proc, plan.action)?;
+    let created = crate::integrations::rex::parse_created_target(&out);
+    let session_id = match &plan.target {
+        HandoffTarget::SameTab { session_id, .. }
+        | HandoffTarget::NewWindowInSession { session_id, .. } => session_id.clone(),
+        HandoffTarget::NewSession { .. } => created
+            .session_id
+            .context("rex session new succeeded without returning session_id")?,
+    };
+    let detail = created.block_id.or(created.window_id).unwrap_or(session_id);
+    Ok(Some(HandoffLaunched {
+        terminal: "Rex".into(),
+        detail: Some(detail),
+        same_tab,
+    }))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn try_launch_in_rex(
+    req: &HandoffExecutionRequest,
+    _cwd: &Path,
+    parent_terminal: Option<&str>,
+    record: &LaunchRecord,
+) -> Result<Option<HandoffLaunched>> {
+    let _ = (req, parent_terminal, record);
+    Ok(None)
+}
+
+fn cleanup_failed_launch(record_id: &str, prompt_file: Option<&Path>) {
+    agent_launch::discard_record(record_id);
+    if let Some(path) = prompt_file {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Launch the follow-up handoff session in Rex when appropriate, or fall back to the platform's
+/// native terminal launcher across macOS, Linux, and Windows.
 pub(crate) fn launch_handoff(req: HandoffExecutionRequest) -> Result<HandoffLaunched> {
-    let rex_bin = resolve_rex_bin()?;
     let cwd = std::fs::canonicalize(&req.cwd).unwrap_or_else(|_| req.cwd.clone());
     if !cwd.is_dir() {
         return Err(anyhow!(
@@ -404,73 +455,89 @@ pub(crate) fn launch_handoff(req: HandoffExecutionRequest) -> Result<HandoffLaun
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    let command_argv = if cmd.is_some() {
-        let prompt_file = match prompt {
-            Some(text) => Some(write_handoff_prompt_file(
+    let mut prompt_file: Option<PathBuf> = None;
+    let record = if let Some(raw_cmd) = cmd {
+        if let Some(text) = prompt {
+            prompt_file = Some(write_handoff_prompt_file(
                 &crate::paths::config_dir().join("handoff"),
                 &req.request_id,
                 text,
-            )?),
-            None => None,
-        };
-        build_handoff_command_argv(cmd, prompt_file.as_deref(), None)?
+            )?);
+        }
+        match agent_launch::create_handoff_command_record(
+            &req.request_id,
+            &cwd,
+            req.agent_kind,
+            raw_cmd,
+            prompt_file.as_deref(),
+        ) {
+            Ok(record) => record,
+            Err(err) => {
+                if let Some(path) = prompt_file.as_deref() {
+                    let _ = std::fs::remove_file(path);
+                }
+                return Err(err);
+            }
+        }
     } else if let Some(text) = prompt {
         let kind = req.agent_kind.ok_or_else(|| {
             anyhow!("handoff_prompt without handoff_cmd requires a known calling agent")
         })?;
-        let record = crate::integrations::agent_launch::create_record_with_workspace_trust(
-            crate::integrations::agent_launch::LaunchSource {
-                channel: "whats_next_handoff".into(),
+        agent_launch::create_record_with_workspace_trust(
+            agent_launch::LaunchSource {
+                channel: agent_launch::HANDOFF_SOURCE_CHANNEL.into(),
                 target: req.request_id.clone(),
             },
             &cwd,
             kind,
-            crate::integrations::agent_launch::LaunchPermission::AgentDefault,
+            agent_launch::LaunchPermission::AgentDefault,
             text,
             &[],
             &[],
             &crate::agents::model_catalog::ModelChoice::default(),
             false,
             false,
-        )?;
-        build_handoff_command_argv(None, None, Some((&record.askhuman_executable, &record.id)))?
+        )?
     } else {
         return Err(anyhow!("handoff payload is empty"));
     };
 
-    let target = resolve_handoff_target(
-        &rex_bin,
-        &cwd,
-        req.rex_block.as_deref(),
-        req.rex_server.as_deref(),
-        req.agent_pid,
-    );
-    let same_tab = target.is_same_tab();
-    let plan = build_rex_launch_plan(target, &cwd, "Handoff", &command_argv)?;
-    let mut proc = rex_cmd(&rex_bin, plan.target.server());
-    proc.args(&plan.args);
-    let out = run_rex_stdout(proc, plan.action)?;
-    let created = crate::integrations::rex::parse_created_target(&out);
-    let session_id = match &plan.target {
-        HandoffTarget::SameTab { session_id, .. }
-        | HandoffTarget::NewWindowInSession { session_id, .. } => session_id.clone(),
-        HandoffTarget::NewSession { .. } => created
-            .session_id
-            .context("rex session new succeeded without returning session_id")?,
-    };
-    Ok(HandoffLaunched {
-        session_id,
-        window_id: created.window_id,
-        block_id: created.block_id,
-        same_tab,
-    })
-}
+    let parent_terminal = req
+        .agent_pid
+        .and_then(crate::agents::detect::terminal_kind)
+        .map(str::to_owned);
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub(crate) fn launch_handoff(_req: HandoffExecutionRequest) -> Result<HandoffLaunched> {
-    Err(anyhow!(
-        "Rex handoff launch is only supported on macOS and Linux"
-    ))
+    match try_launch_in_rex(&req, &cwd, parent_terminal.as_deref(), &record) {
+        Ok(Some(launched)) => return Ok(launched),
+        Ok(None) => {}
+        Err(err) => {
+            cleanup_failed_launch(&record.id, prompt_file.as_deref());
+            return Err(err);
+        }
+    }
+
+    let placement_req = crate::integrations::terminal_placement::SpawnPlacementRequest {
+        parent_pid: req.agent_pid,
+        parent_terminal: parent_terminal.filter(|k| k != "rex"),
+        mode: crate::config::RexPlacementMode::Split,
+        keep_open: false,
+        label: Some("Handoff".into()),
+    };
+    match crate::integrations::terminal_placement::open_spawn_terminal(&record, &placement_req) {
+        Ok(placement) => {
+            let same_tab = placement.placement_label.contains("· split")
+                || placement.placement_label.contains("· tab");
+            Ok(HandoffLaunched {
+                terminal: placement.placement_label,
+                detail: None,
+                same_tab,
+            })
+        }
+        Err(err) => {
+            cleanup_failed_launch(&record.id, prompt_file.as_deref());
+            Err(err)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -478,8 +545,103 @@ mod tests {
     use super::*;
 
     #[test]
+    fn should_prefer_rex_routing_matrix() {
+        assert!(should_prefer_rex(true, None, AgentTaskTerminal::System));
+        assert!(should_prefer_rex(
+            false,
+            Some("rex"),
+            AgentTaskTerminal::System
+        ));
+        assert!(should_prefer_rex(
+            false,
+            Some("tmux"),
+            AgentTaskTerminal::Rex
+        ));
+        assert!(should_prefer_rex(false, None, AgentTaskTerminal::Rex));
+
+        assert!(!should_prefer_rex(
+            false,
+            Some("tmux"),
+            AgentTaskTerminal::System
+        ));
+        assert!(!should_prefer_rex(
+            false,
+            Some("apple-terminal"),
+            AgentTaskTerminal::System
+        ));
+        assert!(!should_prefer_rex(
+            false,
+            Some("iterm2"),
+            AgentTaskTerminal::System
+        ));
+        assert!(!should_prefer_rex(false, None, AgentTaskTerminal::System));
+    }
+
+    #[test]
+    fn display_target_formats_terminal_with_optional_detail() {
+        assert_eq!(
+            HandoffLaunched {
+                terminal: "Rex".into(),
+                detail: Some("block:b1".into()),
+                same_tab: true,
+            }
+            .display_target(),
+            "Rex (block:b1)"
+        );
+        assert_eq!(
+            HandoffLaunched {
+                terminal: "Rex".into(),
+                detail: Some("   ".into()),
+                same_tab: false,
+            }
+            .display_target(),
+            "Rex"
+        );
+        assert_eq!(
+            HandoffLaunched {
+                terminal: "Terminal.app · tab".into(),
+                detail: None,
+                same_tab: true,
+            }
+            .display_target(),
+            "Terminal.app · tab"
+        );
+        assert_eq!(
+            HandoffLaunched {
+                terminal: "tmux · split".into(),
+                detail: None,
+                same_tab: true,
+            }
+            .display_target(),
+            "tmux · split"
+        );
+        assert_eq!(
+            HandoffLaunched {
+                terminal: "Windows Terminal".into(),
+                detail: None,
+                same_tab: false,
+            }
+            .display_target(),
+            "Windows Terminal"
+        );
+    }
+
+    #[test]
+    fn handoff_launched_i18n_is_terminal_agnostic() {
+        for lang in [crate::i18n::Lang::En, crate::i18n::Lang::Zh] {
+            let text = crate::i18n::tr(lang, "whatsNext.handoffLaunched");
+            assert!(text.contains("{target}"), "missing placeholder in {text}");
+            assert!(!text.contains("Rex"), "unexpected Rex coupling in {text}");
+        }
+    }
+
+    #[test]
     fn same_tab_plan_uses_rex_split_with_anchor_window_and_block() {
-        let cmd = vec!["/bin/sh".into(), "-c".into(), "echo next".into()];
+        let cmd = vec![
+            "/usr/bin/AskHuman".into(),
+            "__agent-launch".into(),
+            "launch-1".into(),
+        ];
         let plan = build_rex_launch_plan(
             HandoffTarget::SameTab {
                 server: Some("unix:///run/user/1000/rex/server.sock".into()),
@@ -512,16 +674,21 @@ mod tests {
                 "--focus=true",
                 "--json",
                 "--",
-                "/bin/sh",
-                "-c",
-                "echo next",
+                "/usr/bin/AskHuman",
+                "__agent-launch",
+                "launch-1",
             ]
         );
+        assert!(!plan.args.iter().any(|a| a == "--env"));
     }
 
     #[test]
-    fn fallback_plans_build_window_new_and_session_new() {
-        let cmd = vec!["/bin/sh".into(), "-c".into(), "claude".into()];
+    fn fallback_plans_build_window_new_and_session_new_without_env() {
+        let cmd = vec![
+            "/usr/bin/AskHuman".into(),
+            "__agent-launch".into(),
+            "launch-2".into(),
+        ];
         let win = build_rex_launch_plan(
             HandoffTarget::NewWindowInSession {
                 server: None,
@@ -538,6 +705,7 @@ mod tests {
             &["window", "new", "-s", "session:s2", "Handoff"]
         );
         assert!(!win.target.is_same_tab());
+        assert!(!win.args.iter().any(|a| a == "--env"));
 
         let sess = build_rex_launch_plan(
             HandoffTarget::NewSession {
@@ -552,39 +720,6 @@ mod tests {
         assert_eq!(sess.action, "session new");
         assert_eq!(&sess.args[..3], &["session", "new", "app"]);
         assert!(!sess.args.iter().any(|a| a == "--env"));
-    }
-
-    #[test]
-    fn build_command_argv_handles_all_three_modes_without_env_flag() {
-        let launch_only =
-            build_handoff_command_argv(None, None, Some(("/usr/bin/AskHuman", "launch-1")))
-                .unwrap();
-        assert_eq!(
-            launch_only,
-            vec!["/usr/bin/AskHuman", "__agent-launch", "launch-1"]
-        );
-
-        let cmd_only = build_handoff_command_argv(Some("codex exec 'hi'"), None, None).unwrap();
-        assert_eq!(cmd_only, vec!["/bin/sh", "-c", "codex exec 'hi'"]);
-
-        let cmd_with_prompt = build_handoff_command_argv(
-            Some("cat \"$ASKHUMAN_HANDOFF_PROMPT_FILE\""),
-            Some(Path::new("/tmp/h/p'q.md")),
-            None,
-        )
-        .unwrap();
-        assert_eq!(cmd_with_prompt[0], "/bin/sh");
-        assert_eq!(cmd_with_prompt[1], "-c");
-        assert_eq!(cmd_with_prompt[3], "askhuman-handoff");
-        assert_eq!(cmd_with_prompt[4], "/tmp/h/p'q.md");
-        assert_eq!(cmd_with_prompt[5], "cat \"$ASKHUMAN_HANDOFF_PROMPT_FILE\"");
-    }
-
-    #[test]
-    fn build_command_argv_rejects_empty_and_nul() {
-        assert!(build_handoff_command_argv(None, None, None).is_err());
-        assert!(build_handoff_command_argv(Some("   "), None, None).is_err());
-        assert!(build_handoff_command_argv(Some("echo\0bad"), None, None).is_err());
     }
 
     #[test]
