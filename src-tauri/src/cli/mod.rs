@@ -1011,12 +1011,13 @@ pub fn dispatch() {
                 if parsed.whats_next {
                     crate::todo_sync::service::before_whats_next(&project);
                 }
-                // whats-next (spec D2): fixed question + suggestions + todo chips + a final end
-                // option. The human always decides which todo runs next.
+                // whats-next (spec D2): fixed question + suggestions + todo chips + optional
+                // "Approve & Hand Off" + final end option. The human always decides what runs next.
                 let questions: Vec<crate::models::Question> = if parsed.whats_next {
-                    vec![whats_next_question(
+                    vec![whats_next_question_with_handoff(
                         &project,
                         &parsed.whats_next_options,
+                        parsed.whats_next_handoff.is_some(),
                         lang,
                     )]
                 } else if parsed.is_async {
@@ -1088,6 +1089,27 @@ pub fn dispatch() {
                     perf_id,
                     perf_autodismiss: crate::perf::autodismiss(),
                     whats_next: parsed.whats_next,
+                    whats_next_handoff: parsed.whats_next_handoff,
+                    rex_block: std::env::var("REX_BLOCK")
+                        .ok()
+                        .and_then(|raw| {
+                            crate::integrations::terminal_focus::validate_rex_arg(
+                                &raw,
+                                "REX_BLOCK",
+                            )
+                            .ok()
+                            .map(str::to_owned)
+                        }),
+                    rex_server: std::env::var("REX_SERVER")
+                        .ok()
+                        .and_then(|raw| {
+                            crate::integrations::terminal_focus::validate_rex_arg(
+                                &raw,
+                                "REX_SERVER",
+                            )
+                            .ok()
+                            .map(str::to_owned)
+                        }),
                     r#async: parsed.is_async,
                     note_id: None,
                     ask_user_question: false,
@@ -1160,10 +1182,12 @@ const SPURIOUS_WHATS_NEXT_END_KEYS: &[&str] = &[
     "done",
     "finish",
     "finished",
+    "approveandhandoff",
+    "批准并交接",
 ];
 
-/// True when a caller `-o` / MCP option is a mistaken "end this turn" stand-in and must be
-/// dropped so only AskHuman's built-in end option remains.
+/// True when a caller `-o` / MCP option is a mistaken "end this turn" or "Approve & Hand Off"
+/// stand-in and must be dropped so only AskHuman's built-in terminal option(s) remain.
 fn is_spurious_whats_next_end_option(text: &str) -> bool {
     let key = normalize_whats_next_option_key(text);
     if key.is_empty() {
@@ -1174,25 +1198,43 @@ fn is_spurious_whats_next_end_option(text: &str) -> bool {
     }
     // Built-in labels in both UI languages (agent lang may disagree with current UI lang).
     for lang in [Lang::Zh, Lang::En] {
-        if key == normalize_whats_next_option_key(i18n::tr(lang, "whatsNext.endOption")) {
-            return true;
+        for key_name in ["whatsNext.endOption", "whatsNext.handoffOption"] {
+            if key == normalize_whats_next_option_key(i18n::tr(lang, key_name)) {
+                return true;
+            }
         }
     }
     false
 }
 
 /// Build the fixed whats-next question (spec todo-whats-next D2): `-o`/`-o!` suggestions first,
-/// project todo chips next, and the end option last. Suggestions consume the ten-option capacity
-/// first and are silently truncated; todos fill the remainder in FIFO order.
+/// project todo chips next, optional "Approve & Hand Off" choice, and the end option last.
+/// Suggestions consume the available task capacity first and are silently truncated; todos fill
+/// the remainder in FIFO order.
 ///
-/// Caller suggestions that look like an end/stop/no-more-work choice are dropped: the protocol
-/// forbids agents from supplying those; AskHuman always appends the sole built-in end option.
+/// Caller suggestions that look like an end/stop/handoff/no-more-work choice are dropped: the
+/// protocol forbids agents from supplying those; AskHuman always appends the built-in choice(s).
+#[cfg(test)]
 fn whats_next_question(
     project: &str,
     suggestions: &[args::OptArg],
     lang: Lang,
 ) -> crate::models::Question {
-    whats_next_question_from_entries(suggestions, crate::todos::list(project), lang)
+    whats_next_question_with_handoff(project, suggestions, false, lang)
+}
+
+fn whats_next_question_with_handoff(
+    project: &str,
+    suggestions: &[args::OptArg],
+    include_handoff: bool,
+    lang: Lang,
+) -> crate::models::Question {
+    whats_next_question_from_entries_with_handoff(
+        suggestions,
+        crate::todos::list(project),
+        include_handoff,
+        lang,
+    )
 }
 
 pub(crate) fn whats_next_question_from_entries(
@@ -1200,8 +1242,18 @@ pub(crate) fn whats_next_question_from_entries(
     entries: Vec<crate::todos::TodoEntry>,
     lang: Lang,
 ) -> crate::models::Question {
+    whats_next_question_from_entries_with_handoff(suggestions, entries, false, lang)
+}
+
+pub(crate) fn whats_next_question_from_entries_with_handoff(
+    suggestions: &[args::OptArg],
+    entries: Vec<crate::todos::TodoEntry>,
+    include_handoff: bool,
+    lang: Lang,
+) -> crate::models::Question {
     let total = entries.len();
-    let task_slots = WHATS_NEXT_MAX_OPTIONS - 1;
+    let terminal_slots = if include_handoff { 2 } else { 1 };
+    let task_slots = WHATS_NEXT_MAX_OPTIONS - terminal_slots;
     let mut options: Vec<crate::models::OptionItem> = suggestions
         .iter()
         .filter(|option| !is_spurious_whats_next_end_option(&option.text))
@@ -1213,6 +1265,12 @@ pub(crate) fn whats_next_question_from_entries(
     options.extend(entries.into_iter().take(todo_slots).map(|entry| {
         crate::models::OptionItem::with_todo_entry(crate::todos::option_label(lang, &entry), &entry)
     }));
+    if include_handoff {
+        options.push(crate::models::OptionItem::handoff(i18n::tr(
+            lang,
+            "whatsNext.handoffOption",
+        )));
+    }
     options.push(crate::models::OptionItem::new(
         i18n::tr(lang, "whatsNext.endOption"),
         false,
@@ -1884,6 +1942,37 @@ mod tests {
         );
         assert_eq!(question.predefined_options.len(), 1);
         assert_eq!(question.predefined_options[0].text, "End this turn");
+    }
+
+    #[test]
+    fn whats_next_with_handoff_reserves_two_terminal_slots_and_filters_duplicates() {
+        let question = whats_next_question_from_entries_with_handoff(
+            &[
+                suggestion("Write docs", false),
+                suggestion("Approve & Hand Off", true),
+                suggestion("批准并交接新会话", false),
+            ],
+            (1..=10).map(todo).collect(),
+            true,
+            Lang::En,
+        );
+        assert_eq!(question.predefined_options.len(), WHATS_NEXT_MAX_OPTIONS);
+        assert_eq!(question.predefined_options[0].text, "Write docs");
+        let handoff = &question.predefined_options[WHATS_NEXT_MAX_OPTIONS - 2];
+        assert_eq!(handoff.text, "Approve & Hand Off");
+        assert!(handoff.handoff);
+        let end = question.predefined_options.last().unwrap();
+        assert_eq!(end.text, "End this turn");
+        assert!(!end.handoff);
+        assert_eq!(
+            question
+                .predefined_options
+                .iter()
+                .filter(|o| o.handoff)
+                .count(),
+            1
+        );
+        assert_eq!(question.omitted_todos, 3);
     }
 }
 

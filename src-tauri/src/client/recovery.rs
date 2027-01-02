@@ -465,6 +465,7 @@ fn recovered_ask_result(outcome: Outcome) -> crate::app::RenderOutcome {
             "AskHuman: {reason}. The question may already have been delivered. Check show_last (--show-last) before retrying."
         )),
         exit_code: 3,
+        whats_next_handoff_approved: false,
     }
 }
 

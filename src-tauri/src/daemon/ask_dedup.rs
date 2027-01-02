@@ -102,6 +102,7 @@ fn fingerprint_of(task: &TaskRequest, ignore_todo_queue: bool) -> String {
             feed(&option.text);
             feed(if option.recommended { "1" } else { "0" });
             feed(option.todo_id.as_deref().unwrap_or(""));
+            feed(if option.handoff { "1" } else { "0" });
         }
         feed("/q");
     }
@@ -115,6 +116,11 @@ fn fingerprint_of(task: &TaskRequest, ignore_todo_queue: bool) -> String {
     feed(if task.select_only { "1" } else { "0" });
     feed(if task.single { "1" } else { "0" });
     feed(if task.whats_next { "1" } else { "0" });
+    if let Some(handoff) = task.whats_next_handoff.as_ref() {
+        feed("handoff");
+        feed(handoff.prompt.as_deref().unwrap_or(""));
+        feed(handoff.cmd.as_deref().unwrap_or(""));
+    }
     feed(match task.output_format {
         crate::models::OutputFormat::Text => "text",
         crate::models::OutputFormat::Json => "json",
@@ -234,6 +240,7 @@ pub fn mark_replayed(
         stdout,
         stderr: outcome.stderr.clone(),
         exit_code: outcome.exit_code,
+        whats_next_handoff_approved: false,
     }
 }
 
@@ -273,6 +280,7 @@ mod tests {
                     todo_id: None,
                     todo_text: None,
                     todo_attachments: Vec::new(),
+                    handoff: false,
                 }],
             )],
             is_markdown: true,
@@ -293,6 +301,9 @@ mod tests {
             caller_pid: 0,
             from_mcp: false,
             whats_next: false,
+            whats_next_handoff: None,
+            rex_block: None,
+            rex_server: None,
             r#async: false,
             note_id: None,
             ask_user_question: false,
@@ -308,6 +319,7 @@ mod tests {
             stdout: text.into(),
             stderr: None,
             exit_code: 0,
+            whats_next_handoff_approved: false,
         }
     }
 
@@ -454,6 +466,7 @@ mod tests {
             todo_id: Some(id.into()),
             todo_text: Some(id.into()),
             todo_attachments: Vec::new(),
+            handoff: false,
         }
     }
 
@@ -464,6 +477,7 @@ mod tests {
             todo_id: None,
             todo_text: None,
             todo_attachments: Vec::new(),
+            handoff: false,
         }
     }
 
@@ -664,6 +678,25 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&marked.stdout).expect("valid json");
         assert_eq!(value["action"], "answer");
         assert!(value["status"].as_str().unwrap().contains("3s ago"));
+    }
+
+    #[test]
+    fn fingerprint_distinguishes_whats_next_handoff_payloads() {
+        let mut a = task();
+        a.whats_next = true;
+        a.whats_next_handoff = Some(crate::models::WhatsNextHandoff {
+            prompt: Some("Step A".into()),
+            cmd: None,
+        });
+        let mut b = a.clone();
+        b.whats_next_handoff = Some(crate::models::WhatsNextHandoff {
+            prompt: Some("Step B".into()),
+            cmd: None,
+        });
+        assert_ne!(fingerprint(&a), fingerprint(&b));
+        let mut c = a.clone();
+        c.questions[0].predefined_options[0].handoff = true;
+        assert_ne!(fingerprint(&a), fingerprint(&c));
     }
 
     #[test]

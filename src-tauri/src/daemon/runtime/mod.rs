@@ -5572,6 +5572,7 @@ async fn handle_submit_recoverable(
         .map(|o| finish_with_directive(state, &entry, o))
         .unwrap_or_else(|| interrupted_ask("The daemon's reply channel closed without a result"));
     let outcome = collab::finish_answer(state, &entry, outcome);
+    let outcome = maybe_launch_whats_next_handoff(&entry, outcome).await;
     let outcome = live_update::save_ask(&entry, outcome).await;
 
     // Deliver to followers before finishing the original connection.
@@ -5776,6 +5777,84 @@ async fn dispatch_entry_to_human(
     }
 }
 
+async fn maybe_launch_whats_next_handoff(
+    entry: &Arc<RequestEntry>,
+    mut outcome: RenderOutcome,
+) -> RenderOutcome {
+    if !outcome.whats_next_handoff_approved
+        || outcome.exit_code != 0
+        || entry.coordinator.winner_channel_id().as_deref() == Some("supervisor")
+    {
+        return outcome;
+    }
+    let Some(handoff) = entry.request().whats_next_handoff.clone() else {
+        return outcome;
+    };
+    let lang = Lang::resolve(&entry.show.lang);
+    let cwd = entry
+        .show
+        .caller_cwd
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            let p = entry.show.project.as_str();
+            (!p.trim().is_empty()).then_some(p)
+        })
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let agent_pid = entry
+        .resolved_agent
+        .lock()
+        .ok()
+        .and_then(|slot| slot.as_ref().and_then(|a| a.pid))
+        .or(entry.show.agent_pid);
+    let agent_kind = entry.agent_family();
+    let req = crate::integrations::rex_handoff::HandoffExecutionRequest {
+        request_id: entry.request_id.clone(),
+        handoff,
+        cwd,
+        agent_kind,
+        agent_pid,
+        rex_block: entry.rex_block.clone(),
+        rex_server: entry.rex_server.clone(),
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        crate::integrations::rex_handoff::launch_handoff(req)
+    })
+    .await;
+    let status = match result {
+        Ok(Ok(launched)) => {
+            log(&format!(
+                "request {} whats_next handoff launched (same_tab={}, session={}, window={:?}, block={:?})",
+                entry.request_id,
+                launched.same_tab,
+                launched.session_id,
+                launched.window_id,
+                launched.block_id
+            ));
+            crate::i18n::tr(lang, "whatsNext.handoffLaunched")
+                .replace("{target}", launched.display_target())
+        }
+        Ok(Err(err)) => {
+            log(&format!(
+                "request {} whats_next handoff launch failed: {err}",
+                entry.request_id
+            ));
+            crate::i18n::tr(lang, "whatsNext.handoffFailed").replace("{error}", &err.to_string())
+        }
+        Err(join_err) => {
+            log(&format!(
+                "request {} whats_next handoff task panicked: {join_err}",
+                entry.request_id
+            ));
+            crate::i18n::tr(lang, "whatsNext.handoffFailed")
+                .replace("{error}", &join_err.to_string())
+        }
+    };
+    outcome.stdout = crate::cli::output::append_whats_next_status(&outcome.stdout, &status);
+    outcome
+}
+
 fn interrupted_ask(reason: &str) -> RenderOutcome {
     RenderOutcome {
         stdout: String::new(),
@@ -5783,6 +5862,7 @@ fn interrupted_ask(reason: &str) -> RenderOutcome {
             "AskHuman: {reason}. The question may already have been delivered. Check show_last (--show-last) before retrying."
         )),
         exit_code: 3,
+        whats_next_handoff_approved: false,
     }
 }
 

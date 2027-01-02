@@ -1549,6 +1549,7 @@ mod codex_flow_tests {
             serde_json::json!({"whats_next": {}}),
             serde_json::json!({"message": "done", "whats_next": {}}),
             serde_json::json!({"whats_next": {"options": [{"text": "Next", "recommended": true}]}}),
+            serde_json::json!({"whats_next": {"handoff_prompt": "Resume", "handoff_cmd": "codex"}}),
             serde_json::json!({"message": "done", "whats_next": {}, "files": ["/tmp/r.md"]}),
         ] {
             assert!(input_shape_matches("ask", &input), "{input}");

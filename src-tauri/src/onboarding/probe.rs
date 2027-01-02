@@ -296,6 +296,9 @@ fn probe_task(
         ask_user_question: false,
         escalate: false,
         escalation_reason: None,
+        whats_next_handoff: None,
+        rex_block: None,
+        rex_server: None,
     }
 }
 

@@ -25,6 +25,8 @@ export interface AskRequest {
   outputFormat: OutputFormat;
   /** whats-next 提问（spec todo-whats-next D2/D7）：待办已是问题选项，折叠待办区只留增删。 */
   whatsNext?: boolean;
+  /** Optional handoff payload enabling "Approve & Hand Off" on a `whatsNext` card. */
+  whatsNextHandoff?: WhatsNextHandoff;
   /**
    * The todo options of this question are the project's live queue, not a snapshot: a Stop confirmation of a project
    * (What's next says so with `whatsNext`). The popup lists the queue itself, with the complete / delete / add actions,
@@ -372,6 +374,11 @@ export interface DevAgentSupport {
   reason: string | null;
 }
 
+export interface WhatsNextHandoff {
+  prompt?: string | null;
+  cmd?: string | null;
+}
+
 /** 单个预定义选项：文本 + 是否为提问方（AI）的推荐答案。 */
 export interface OptionItem {
   text: string;
@@ -380,6 +387,8 @@ export interface OptionItem {
   todoId?: string | null;
   todoText?: string | null;
   todoAttachments?: TodoAttachmentSnapshot[];
+  /** Built-in "Approve & Hand Off" terminal option on a `whatsNext` card. */
+  handoff?: boolean;
 }
 
 export type TodoAttachmentStorage = "managed" | "reference";

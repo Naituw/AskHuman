@@ -462,8 +462,7 @@ pub struct AskParams {
     session_token: Option<String>,
 }
 
-// The `whats_next` parameter of `ask`: the one special question (fixed text, exclusive). Its only
-// field is the options, which work like the options of any question.
+// The `whats_next` parameter of `ask`: the one special question (fixed text, exclusive).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[schemars(inline)]
 pub struct WhatsNextSpec {
@@ -471,6 +470,16 @@ pub struct WhatsNextSpec {
     /// tasks. NEVER include an end, stop, or no-more-work option: AskHuman adds the ending choice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<Vec<AskOption>>,
+    /// Optional prompt for a fresh follow-up session launched in the same Rex tab when the human
+    /// chooses "Approve & Hand Off". Supplying `handoff_prompt` or `handoff_cmd` adds the
+    /// "Approve & Hand Off" terminal option alongside "End this turn".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_prompt: Option<String>,
+    /// Optional command to launch the fresh follow-up session in the same Rex tab when the human
+    /// chooses "Approve & Hand Off". When omitted and `handoff_prompt` is set, AskHuman starts a
+    /// fresh session of the calling Agent CLI with `handoff_prompt`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_cmd: Option<String>,
 }
 
 // Input for `set_session_title` (same effect as CLI `AskHuman agents title`).
@@ -517,6 +526,10 @@ pub struct WhatsNextParams {
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub escalate: Option<EscalationInput>,
+    #[serde(default, rename = "handoff_prompt", skip_serializing_if = "Option::is_none")]
+    pub handoff_prompt: Option<String>,
+    #[serde(default, rename = "handoff_cmd", skip_serializing_if = "Option::is_none")]
+    pub handoff_cmd: Option<String>,
     #[serde(default, rename = "__askhuman_session_token_v1")]
     #[schemars(skip)]
     session_token: Option<String>,
@@ -697,6 +710,9 @@ fn check_ask_params(params: &AskParams, notes: bool) -> Result<(), McpError> {
                 },
                 None,
             ));
+        }
+        if let Some(spec) = params.whats_next.as_ref() {
+            validate_handoff_fields(spec.handoff_prompt.as_deref(), spec.handoff_cmd.as_deref())?;
         }
     } else if !has_questions && !has_message {
         return Err(McpError::invalid_params(
@@ -1546,6 +1562,12 @@ pub(crate) fn whats_next_arguments_value(params: &WhatsNextParams) -> Value {
     {
         object.insert("escalate".into(), value);
     }
+    if let Some(value) = &params.handoff_prompt {
+        object.insert("handoff_prompt".into(), Value::String(value.clone()));
+    }
+    if let Some(value) = &params.handoff_cmd {
+        object.insert("handoff_cmd".into(), Value::String(value.clone()));
+    }
     Value::Object(object)
 }
 
@@ -1726,6 +1748,11 @@ fn build_argv(params: &AskParams) -> Vec<String> {
     if let Some(handoff) = params.whats_next.as_ref() {
         argv.push("--whats-next".to_string());
         push_options(&mut argv, handoff.options.as_deref());
+        push_handoff_args(
+            &mut argv,
+            handoff.handoff_prompt.as_deref(),
+            handoff.handoff_cmd.as_deref(),
+        );
     }
 
     if let Some(questions) = params.questions.as_ref() {
@@ -1758,6 +1785,66 @@ fn push_options(argv: &mut Vec<String>, options: Option<&[AskOption]>) {
     }
 }
 
+fn validate_handoff_fields(
+    handoff_prompt: Option<&str>,
+    handoff_cmd: Option<&str>,
+) -> Result<(), McpError> {
+    if let Some(raw) = handoff_prompt {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(McpError::invalid_params(
+                "`whats_next.handoff_prompt` must not be empty",
+                None,
+            ));
+        }
+        if raw.contains('\0') {
+            return Err(McpError::invalid_params(
+                "`whats_next.handoff_prompt` must not contain NUL bytes",
+                None,
+            ));
+        }
+        if trimmed.chars().count() > crate::integrations::agent_launch::MAX_LAUNCH_PROMPT_CHARS {
+            return Err(McpError::invalid_params(
+                format!(
+                    "`whats_next.handoff_prompt` exceeds {} characters",
+                    crate::integrations::agent_launch::MAX_LAUNCH_PROMPT_CHARS
+                ),
+                None,
+            ));
+        }
+    }
+    if let Some(raw) = handoff_cmd {
+        if raw.trim().is_empty() {
+            return Err(McpError::invalid_params(
+                "`whats_next.handoff_cmd` must not be empty",
+                None,
+            ));
+        }
+        if raw.contains('\0') {
+            return Err(McpError::invalid_params(
+                "`whats_next.handoff_cmd` must not contain NUL bytes",
+                None,
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn push_handoff_args(
+    argv: &mut Vec<String>,
+    handoff_prompt: Option<&str>,
+    handoff_cmd: Option<&str>,
+) {
+    if let Some(prompt) = handoff_prompt.map(str::trim).filter(|s| !s.is_empty()) {
+        argv.push("--handoff-prompt".to_string());
+        argv.push(prompt.to_string());
+    }
+    if let Some(cmd) = handoff_cmd.map(str::trim).filter(|s| !s.is_empty()) {
+        argv.push("--handoff-cmd".to_string());
+        argv.push(cmd.to_string());
+    }
+}
+
 /// 把 [`WhatsNextParams`] 翻译成 `AskHuman --whats-next` 的 argv（纯函数，便于单测）。
 /// 输出保持文本模式（结果本身就是一段纯文本，spec D3），不追加 `--output json`。
 fn build_whats_next_argv(params: &WhatsNextParams) -> Vec<String> {
@@ -1769,6 +1856,11 @@ fn build_whats_next_argv(params: &WhatsNextParams) -> Vec<String> {
     }
     argv.push("--whats-next".to_string());
     push_options(&mut argv, params.options.as_deref());
+    push_handoff_args(
+        &mut argv,
+        params.handoff_prompt.as_deref(),
+        params.handoff_cmd.as_deref(),
+    );
     if let Some(files) = params.files.as_ref() {
         for f in files {
             argv.push("-f".to_string());
@@ -4096,5 +4188,72 @@ becomes the single question. With `whats_next` it is your completion report."
             &lookup,
         )
         .is_none());
+    }
+
+    #[test]
+    fn whats_next_handoff_schema_validation_and_argv_mapping() {
+        let server = AskServer::new();
+        let tool = server.tool_router.get("ask").unwrap();
+        let schema = Value::Object((*tool.input_schema).clone());
+        for field in ["handoff_prompt", "handoff_cmd"] {
+            let prop = schema
+                .pointer(&format!("/properties/whats_next/properties/{field}"))
+                .unwrap_or_else(|| panic!("missing schema property for {field}"));
+            assert!(prop["type"].to_string().contains("string"), "{prop}");
+        }
+
+        let params: AskParams = serde_json::from_value(json!({
+            "message": "Phase 1 complete",
+            "whats_next": {
+                "options": [{"text": "Tune tests", "recommended": true}],
+                "handoff_prompt": "Start Phase 2 from summary.md",
+                "handoff_cmd": "claude -p next"
+            }
+        }))
+        .unwrap();
+        check_ask_params(&params, true).unwrap();
+        assert_eq!(
+            build_argv(&params),
+            vec![
+                "Phase 1 complete",
+                "--whats-next",
+                "-o!",
+                "Tune tests",
+                "--handoff-prompt",
+                "Start Phase 2 from summary.md",
+                "--handoff-cmd",
+                "claude -p next",
+            ]
+        );
+
+        let blank_prompt: AskParams = serde_json::from_value(json!({
+            "whats_next": { "handoff_prompt": "   " }
+        }))
+        .unwrap();
+        assert!(check_ask_params(&blank_prompt, true).is_err());
+
+        let blank_cmd: AskParams = serde_json::from_value(json!({
+            "whats_next": { "handoff_cmd": "" }
+        }))
+        .unwrap();
+        assert!(check_ask_params(&blank_cmd, true).is_err());
+
+        let legacy: WhatsNextParams = serde_json::from_value(json!({
+            "message": "Done",
+            "handoff_prompt": "Next",
+            "handoff_cmd": "codex"
+        }))
+        .unwrap();
+        assert_eq!(
+            build_whats_next_argv(&legacy),
+            vec![
+                "Done",
+                "--whats-next",
+                "--handoff-prompt",
+                "Next",
+                "--handoff-cmd",
+                "codex",
+            ]
+        );
     }
 }

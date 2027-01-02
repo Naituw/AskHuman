@@ -566,6 +566,7 @@ impl Runtime {
                             stdout,
                             stderr: warning.take(),
                             exit_code,
+                            whats_next_handoff_approved: false,
                         })
                     }
                     Ok(Some(ServerMsg::ConfirmFinal { result })) => Outcome::Confirm(result),
@@ -846,6 +847,7 @@ pub(super) async fn commit_stop_outcome(context: &RequestContext, stdout: &str) 
                 stdout: stdout.to_owned(),
                 stderr: None,
                 exit_code: 0,
+                whats_next_handoff_approved: false,
             }),
         )
         .await,
@@ -1858,6 +1860,7 @@ mod replay_entries_tests {
                 stdout: id.into(),
                 stderr: None,
                 exit_code: 0,
+                whats_next_handoff_approved: false,
             })),
         }
     }

@@ -132,4 +132,64 @@ describe("SequentialPane todo badge", () => {
     expect(wrapper.get(".markdown-stub").text()).toContain("flowchart TD");
     expect(wrapper.find(".plain-body").exists()).toBe(false);
   });
+
+  it("renders the handoff badge and command preview for Approve & Hand Off options", () => {
+    const ctx = {
+      request: ref({
+        whatsNext: true,
+        isMarkdown: false,
+        whatsNextHandoff: { cmd: "claude --resume next", prompt: "ignored when cmd is set" },
+      }),
+      showQuestionHeader: ref(false),
+      showDescription: ref(false),
+      questionHeaderLabel: ref("Question"),
+      qHeaderRef: ref<HTMLElement | null>(null),
+      transitionName: ref("none"),
+      onQuestionEntered: vi.fn(),
+      current: ref(0),
+      currentQuestion: ref({
+        message: "What should we do next?",
+        predefinedOptions: [
+          { text: "Approve & Hand Off", recommended: false, handoff: true },
+          { text: "End this turn", recommended: false },
+        ],
+      }),
+      renderedHtml: ref(""),
+      viewSource: ref(false),
+      onContentClick: vi.fn(),
+      chosenByQ: ref<string[][]>([[]]),
+      verticalMode: ref(false),
+      single: ref(false),
+      selectOnly: ref(false),
+      optionHotkey: vi.fn(() => null),
+      toggle: vi.fn(),
+      liveTodoOptions: ref(true),
+      todoClaims: ref(new Map<string, string>()),
+      todoDiscussions: ref(new Map<string, number>()),
+      isTodoCompleting: vi.fn(() => false),
+      addedTodoId: ref<string | null>(null),
+      liveTodoLayout: ref("whatsNext"),
+      hasTodoList: ref(false),
+      completingTodoIds: ref(new Set<string>()),
+      confirmDeleteTodoId: ref<string | null>(null),
+      submitting: ref(false),
+      completeTodo: vi.fn(),
+      undoCompleteTodo: vi.fn(),
+      askDeleteTodo: vi.fn(),
+      removeTodo: vi.fn(),
+    } as unknown as PopupContext;
+
+    const wrapper = mount(SequentialPane, {
+      global: {
+        plugins: [i18n],
+        provide: { [PopupCtxKey as symbol]: ctx },
+        stubs: { AnswerComposer: true, MarkdownContent: true, Transition: false },
+      },
+    });
+    const rows = wrapper.findAll(".option");
+    expect(rows[0].classes()).toContain("handoff-option");
+    expect(rows[0].get(".handoff-badge").text()).toBe("New session");
+    expect(rows[0].get(".handoff-preview").text()).toBe("Runs: claude --resume next");
+    expect(rows[1].find(".handoff-badge").exists()).toBe(false);
+  });
 });

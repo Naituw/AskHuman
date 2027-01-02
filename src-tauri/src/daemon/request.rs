@@ -91,6 +91,10 @@ pub struct RequestEntry {
     pub ask_user_question: bool,
     /// Setup wizard self-test scope, if this request is a setup probe.
     pub probe: Option<crate::onboarding::probe::ProbeTarget>,
+    /// Caller's `REX_BLOCK` captured at submission time for same-tab handoff placement.
+    pub rex_block: Option<String>,
+    /// Caller's `REX_SERVER` captured at submission time for same-tab handoff placement.
+    pub rex_server: Option<String>,
     /// CLI 断开 / 请求结束时通知 GUI 连接处理器收尾。
     pub cancel: Arc<Notify>,
 }
@@ -889,7 +893,10 @@ impl RequestRegistry {
         request.select_only = task.select_only;
         request.single = task.single;
         request.output_format = task.output_format;
+        let rex_block = task.rex_block.clone();
+        let rex_server = task.rex_server.clone();
         request.whats_next = task.whats_next;
+        request.whats_next_handoff = task.whats_next_handoff.clone();
         request.r#async = task.r#async;
         request.note_id = task.r#async.then(|| task.note_id.clone()).flatten();
         // A Stop confirmation of a project lists the project's live todo queue like What's next does
@@ -1022,6 +1029,8 @@ impl RequestRegistry {
             quiet_feedback,
             ask_user_question,
             probe,
+            rex_block,
+            rex_server,
             cancel: Arc::new(Notify::new()),
         });
 
@@ -2426,6 +2435,7 @@ mod tests {
             stdout: "[user_input]\nyes".into(),
             stderr: None,
             exit_code: 0,
+            whats_next_handoff_approved: false,
         };
         entry.broadcast_outcome(&outcome);
         assert_eq!(rx.try_recv().unwrap().stdout, "[user_input]\nyes");

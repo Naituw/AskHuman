@@ -7,8 +7,10 @@ import type { OptionItem, TodoEntry } from "../../lib/types";
 import {
   LIVE_TODO_COLLAPSED_COUNT,
   addRowPosition,
+  isWhatsNextTerminalOption,
   refreshWhatsNextTodos,
   selectedWhatsNextTodos,
+  trailingFixedCount,
 } from "./whatsNextTodos";
 
 const suggestion: OptionItem = {
@@ -298,6 +300,32 @@ describe("addRowPosition", () => {
     expect(addRowPosition([suggestion, end])).toBe(1);
     expect(addRowPosition([end])).toBe(0);
     expect(addRowPosition([])).toBe(0);
+  });
+
+  it("keeps both Approve & Hand Off and End this turn pinned after todos", () => {
+    const handoff: OptionItem = { text: "Approve & Hand Off", recommended: false, handoff: true };
+    const refreshed = refreshWhatsNextTodos(
+      [suggestion, handoff, end],
+      [suggestion, handoff, end],
+      [todo("a"), todo("b")],
+      [handoff.text],
+      "Run todo: ",
+      (count) => `【${count} attachments】`,
+    );
+    expect(refreshed.options.map((option) => option.text)).toEqual([
+      "Add tests",
+      "Run todo: task a",
+      "Run todo: task b",
+      "Approve & Hand Off",
+      "End this turn",
+    ]);
+    expect(refreshed.selectedOptions).toEqual(["Approve & Hand Off"]);
+    expect(trailingFixedCount(refreshed.options)).toBe(2);
+    expect(addRowPosition(refreshed.options)).toBe(3);
+    expect(isWhatsNextTerminalOption(refreshed.options, "Approve & Hand Off")).toBe(true);
+    expect(isWhatsNextTerminalOption(refreshed.options, "End this turn")).toBe(true);
+    expect(isWhatsNextTerminalOption(refreshed.options, "Add tests")).toBe(false);
+    expect(isWhatsNextTerminalOption(refreshed.options, "Run todo: a")).toBe(false);
   });
 
   it("sits after the last todo and before the fixed options on a Stop card", () => {

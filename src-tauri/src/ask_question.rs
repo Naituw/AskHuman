@@ -187,6 +187,9 @@ fn run_inner(agent: Option<&str>) -> Option<String> {
         // exercise the cancel branch without a human clicking.
         perf_autodismiss: crate::perf::autodismiss(),
         whats_next: false,
+        whats_next_handoff: None,
+        rex_block: None,
+        rex_server: None,
         r#async: false,
         note_id: None,
         ask_user_question: true,

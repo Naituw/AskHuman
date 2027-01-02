@@ -693,6 +693,50 @@ describe("the todo lists of a request page", () => {
       expect(calls("submit_popup")).toEqual([]);
     });
 
+    it("treats Approve & Hand Off and End this turn as mutually exclusive terminal choices", async () => {
+      interaction = (id) => ask(id, {
+        whatsNext: true,
+        whatsNextHandoff: { cmd: "claude -p resume" },
+        questions: [{
+          message: "What next?",
+          predefinedOptions: [
+            { text: "Add tests", recommended: true },
+            { text: "Approve & Hand Off", recommended: false, handoff: true },
+            { text: "End this turn", recommended: false },
+          ],
+        }],
+      });
+      const { wrapper } = await mountRequest();
+      const fixedOptions = () => wrapper.findAll(".options + .options .option");
+      expect(fixedOptions()).toHaveLength(2);
+      const handoff = () => fixedOptions()[0];
+      const end = () => fixedOptions()[1];
+      expect(handoff().get(".handoff-badge").text()).toBe("New session");
+      expect(handoff().get(".handoff-preview").text()).toBe("Runs: claude -p resume");
+
+      await liveRow(wrapper, "first").trigger("click");
+      expect(liveRow(wrapper, "first").classes()).toContain("selected");
+
+      await handoff().trigger("click");
+      expect(wrapper.findAll(".option.selected")).toHaveLength(1);
+      expect(handoff().classes()).toContain("selected");
+      expect(liveRow(wrapper, "first").classes()).not.toContain("selected");
+
+      await end().trigger("click");
+      expect(wrapper.findAll(".option.selected")).toHaveLength(1);
+      expect(end().classes()).toContain("selected");
+      expect(handoff().classes()).not.toContain("selected");
+
+      await handoff().trigger("click");
+      expect(wrapper.findAll(".option.selected")).toHaveLength(1);
+      expect(handoff().classes()).toContain("selected");
+      expect(end().classes()).not.toContain("selected");
+
+      await liveRow(wrapper, "first").trigger("click");
+      expect(handoff().classes()).not.toContain("selected");
+      expect(liveRow(wrapper, "first").classes()).toContain("selected");
+    });
+
     it("leaves no empty task group when the only option is end and there is no project", async () => {
       overrides = { project: "", projectName: "" };
       interaction = (id) => ask(id, { whatsNext: true, questions: [{ message: "What next?", predefinedOptions: [

@@ -320,6 +320,16 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "--whats-next cannot be combined with {opt}",
             "--whats-next 不能与 {opt} 同时使用",
         ),
+        "cli.handoffRequiresWhatsNext" => pick(
+            lang,
+            "{opt} can only be used with --whats-next",
+            "{opt} 只能与 --whats-next 同时使用",
+        ),
+        "cli.handoffEmptyValue" => pick(
+            lang,
+            "{opt} must not be empty",
+            "{opt} 不能为空",
+        ),
         "cli.noReplyDisabled" => pick(
             lang,
             "--no-reply is disabled in settings; omit --no-reply or send a normal question",
@@ -340,7 +350,18 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
 
         // —— whats-next 固定提问（spec todo-whats-next D2）——
         "whatsNext.question" => pick(lang, "What should we do next?", "接下来做什么？"),
+        "whatsNext.handoffOption" => pick(lang, "Approve & Hand Off", "批准并交接新会话"),
         "whatsNext.endOption" => pick(lang, "End this turn", "结束本轮"),
+        "whatsNext.handoffLaunched" => pick(
+            lang,
+            "Approved and handed off: a fresh session has been started in Rex ({target}). End this turn cleanly now without starting more work.",
+            "已批准并交接：已在 Rex（{target}）拉起新会话。现在请干净结束本轮，不要再继续执行新工作。",
+        ),
+        "whatsNext.handoffFailed" => pick(
+            lang,
+            "Approved handoff could not launch the fresh session ({error}). Report this launch failure to the human before ending.",
+            "已选择批准并交接，但拉起新会话失败（{error}）。结束前请先向用户说明失败原因。",
+        ),
         // 待办选项的展示前缀（whats-next / Stop 卡共用）；发给 agent 的任务文本会剥掉它
         // （`output::strip_todo_prefix`，两种语言都尝试）。
         "whatsNext.todoPrefix" => pick(lang, "Run todo: ", "执行待办："),
